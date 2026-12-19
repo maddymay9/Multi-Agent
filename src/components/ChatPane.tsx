@@ -38,9 +38,22 @@ import {
   Play,
   Square,
   CornerDownLeft,
+  Reply,
+  Quote,
+  Maximize2,
+  Minimize2,
+  Palette,
+  ClipboardList,
+  FileDown,
+  HelpCircle,
+  Globe,
+  ExternalLink,
+  Layers,
+  MoreHorizontal,
 } from 'lucide-react';
 import {
   AgentMember,
+  ApiPreset,
   AppliedFileOp,
   AutoDebateState,
   ChatMessage,
@@ -51,11 +64,15 @@ import {
   FileIntentMode,
   PatchFailure,
   ProjectFile,
+  ReplyQuoteRef,
   SelectionSnippet,
+  SkillItem,
   TeamPreset,
+  UiPreferences,
   WorkshopPhase,
 } from '../types';
 import { getAgentColorInlineStyles } from '../data/presets';
+import { STUDIO_THEMES } from '../data/themes';
 import { WORKSHOP_PHASES } from '../services/geminiService';
 import { formatTokenCount } from '../utils/tokens';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -78,6 +95,20 @@ interface ChatPaneProps {
   activeSpeaker: { speaker: string; role?: string; modelUsed?: string } | null;
   autoDebate: AutoDebateState;
   attachedSnippet: SelectionSnippet | null;
+  replyTo: ReplyQuoteRef | null;
+  skills: SkillItem[];
+  activeSkillIds: string[];
+  uiPrefs: UiPreferences;
+  apiPresets: ApiPreset[];
+  activeApiPresetId?: string;
+  onSelectApiPreset: (presetId: string) => void;
+  onUpdateUiPrefs: (patch: Partial<UiPreferences>) => void;
+  onToggleSkill: (skillId: string) => void;
+  onOpenSkillsModal: () => void;
+  onOpenMeetingMinutes: () => void;
+  onOpenChatExport: () => void;
+  onOpenHandbook: (topic?: string) => void;
+  onSetReplyTo: (ref: ReplyQuoteRef | null) => void;
   onChangeEngineMode: (mode: EngineMode) => void;
   onCycleFileIntentMode: () => void;
   onChangeWorkshopPhase: (phase: WorkshopPhase) => void;
@@ -389,6 +420,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   activeSpeaker,
   autoDebate,
   attachedSnippet,
+  replyTo,
+  skills,
+  activeSkillIds,
+  uiPrefs,
+  apiPresets,
+  activeApiPresetId,
+  onSelectApiPreset,
+  onUpdateUiPrefs,
+  onToggleSkill,
+  onOpenSkillsModal,
+  onOpenMeetingMinutes,
+  onOpenChatExport,
+  onOpenHandbook,
+  onSetReplyTo,
   onChangeEngineMode,
   onCycleFileIntentMode,
   onChangeWorkshopPhase,
@@ -428,19 +473,35 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [showHistoryMenu, setShowHistoryMenu] = useState(false);
   const [showAutoDebateMenu, setShowAutoDebateMenu] = useState(false);
+  const [showDisplayMenu, setShowDisplayMenu] = useState(false);
+  const [showZenToolsMenu, setShowZenToolsMenu] = useState(false);
+  const [showMoreActionsMenu, setShowMoreActionsMenu] = useState(false);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
   const [pinnedFeedbackId, setPinnedFeedbackId] = useState<string | null>(null);
+  const [expandedMsgIds, setExpandedMsgIds] = useState<Record<string, boolean>>({});
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+
+  // Highlight/select text inside any message to quote & reply
+  const [selectionCandidate, setSelectionCandidate] = useState<ReplyQuoteRef | null>(null);
 
   // @Mention autocomplete state
   const [mentionQuery, setMentionQuery] = useState<{ start: number; end: number; query: string } | null>(null);
   const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
 
+  // /Slash skill autocomplete state
+  const [slashQuery, setSlashQuery] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [slashActiveIdx, setSlashActiveIdx] = useState(0);
+
+  const feedContainerRef = useRef<HTMLDivElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
   const autoDebateMenuRef = useRef<HTMLDivElement>(null);
+  const displayMenuRef = useRef<HTMLDivElement>(null);
+  const zenToolsRef = useRef<HTMLDivElement>(null);
+  const moreActionsRef = useRef<HTMLDivElement>(null);
 
   const sessionTree = useMemo(() => buildSessionTree(sessions), [sessions]);
   const parentSession = useMemo(
@@ -449,6 +510,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         ? sessions.find((s) => s.id === activeSession.parentSessionId) || null
         : null,
     [sessions, activeSession.parentSessionId]
+  );
+
+  const activeSkills = useMemo(
+    () => skills.filter((s) => activeSkillIds.includes(s.id)),
+    [skills, activeSkillIds]
   );
 
   const mentionCandidates = useMemo(() => {
@@ -460,11 +526,26 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     );
   }, [mentionQuery, team.members]);
 
+  const slashCandidates = useMemo(() => {
+    if (!slashQuery) return [];
+    const q = slashQuery.query.trim().toLowerCase();
+    if (!q) return skills;
+    return skills.filter(
+      (s) =>
+        s.slug.toLowerCase().includes(q) ||
+        s.name.toLowerCase().includes(q) ||
+        s.description.toLowerCase().includes(q)
+    );
+  }, [slashQuery, skills]);
+
   useEffect(() => {
     setMentionActiveIdx(0);
   }, [mentionQuery?.query]);
 
-  // Auto-grow textarea cleanly for multi-line messages (Enter inserts newline)
+  useEffect(() => {
+    setSlashActiveIdx(0);
+  }, [slashQuery?.query]);
+
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -473,7 +554,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     el.style.height = `${nextHeight}px`;
   }, [input]);
 
-  // Track the last message index for each turnGroupId so Swipe/Regenerate sits cleanly at turn end
   const lastIndexOfTurnGroup = useMemo(() => {
     const map = new Map<string, number>();
     messages.forEach((m, idx) => {
@@ -508,26 +588,49 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   }, [inputFocusTrigger]);
 
   useEffect(() => {
-    if (!showHistoryMenu && !showAutoDebateMenu) return;
+    if (
+      !showHistoryMenu &&
+      !showAutoDebateMenu &&
+      !showDisplayMenu &&
+      !showZenToolsMenu &&
+      !showMoreActionsMenu
+    )
+      return;
     const handleOutside = (e: MouseEvent) => {
-      if (
-        showHistoryMenu &&
-        historyMenuRef.current &&
-        !historyMenuRef.current.contains(e.target as Node)
-      ) {
+      const target = e.target as Node;
+      if (showHistoryMenu && historyMenuRef.current && !historyMenuRef.current.contains(target)) {
         setShowHistoryMenu(false);
       }
       if (
         showAutoDebateMenu &&
         autoDebateMenuRef.current &&
-        !autoDebateMenuRef.current.contains(e.target as Node)
+        !autoDebateMenuRef.current.contains(target)
       ) {
         setShowAutoDebateMenu(false);
+      }
+      if (showDisplayMenu && displayMenuRef.current && !displayMenuRef.current.contains(target)) {
+        setShowDisplayMenu(false);
+      }
+      if (showZenToolsMenu && zenToolsRef.current && !zenToolsRef.current.contains(target)) {
+        setShowZenToolsMenu(false);
+      }
+      if (
+        showMoreActionsMenu &&
+        moreActionsRef.current &&
+        !moreActionsRef.current.contains(target)
+      ) {
+        setShowMoreActionsMenu(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
-  }, [showHistoryMenu, showAutoDebateMenu]);
+  }, [
+    showHistoryMenu,
+    showAutoDebateMenu,
+    showDisplayMenu,
+    showZenToolsMenu,
+    showMoreActionsMenu,
+  ]);
 
   const activeCount = team.members.filter((m) => !m.muted).length;
   const canContinue =
@@ -536,22 +639,83 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     activeCount > 0 &&
     messages.some((m) => m.senderType === 'user' || m.senderType === 'agent');
 
-  const updateMentionStateFromCursor = (value: string, cursorPos: number) => {
+  const handleFeedSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      setSelectionCandidate(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 4) {
+      setSelectionCandidate(null);
+      return;
+    }
+    let node: Node | null = sel.anchorNode;
+    let msgEl: HTMLElement | null = null;
+    while (node) {
+      if (node instanceof HTMLElement && node.dataset.msgId) {
+        msgEl = node;
+        break;
+      }
+      node = node.parentNode;
+    }
+    if (!msgEl) {
+      setSelectionCandidate(null);
+      return;
+    }
+    const msgId = msgEl.dataset.msgId;
+    const found = messages.find((m) => m.id === msgId);
+    if (!found) {
+      setSelectionCandidate(null);
+      return;
+    }
+    setSelectionCandidate({
+      messageId: found.id,
+      speaker: found.speaker,
+      role: found.role,
+      color: found.color,
+      excerpt: text.slice(0, 360),
+      isSelection: true,
+    });
+  };
+
+  const scrollToMessage = (messageId: string) => {
+    const el = feedContainerRef.current?.querySelector(`[data-msg-id="${messageId}"]`);
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMsgId(messageId);
+      window.setTimeout(() => setHighlightedMsgId(null), 1800);
+    }
+  };
+
+  const updateTriggersFromCursor = (value: string, cursorPos: number) => {
     const beforeCursor = value.slice(0, cursorPos);
-    const match = beforeCursor.match(/(?:^|[\s(\[{"'])@([^\s@]*)$/);
-    if (match) {
-      const query = match[1];
+    const atMatch = beforeCursor.match(/(?:^|[\s(\[{"'])@([^\s@]*)$/);
+    if (atMatch) {
+      const query = atMatch[1];
       const atStart = cursorPos - query.length - 1;
       setMentionQuery({ start: atStart, end: cursorPos, query });
-    } else {
-      setMentionQuery(null);
+      setSlashQuery(null);
+      return;
     }
+
+    const slashMatch = beforeCursor.match(/(?:^|\s)\/([a-zA-Z0-9_-]*)$/);
+    if (slashMatch) {
+      const query = slashMatch[1];
+      const slashStart = cursorPos - query.length - 1;
+      setSlashQuery({ start: slashStart, end: cursorPos, query });
+      setMentionQuery(null);
+      return;
+    }
+
+    setMentionQuery(null);
+    setSlashQuery(null);
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
     setInput(val);
-    updateMentionStateFromCursor(val, e.target.selectionStart ?? val.length);
+    updateTriggersFromCursor(val, e.target.selectionStart ?? val.length);
   };
 
   const handleInsertMention = (member: AgentMember) => {
@@ -571,6 +735,21 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     });
   };
 
+  const handleSelectSlashSkill = (skill: SkillItem) => {
+    if (!slashQuery) return;
+    if (!activeSkillIds.includes(skill.id)) {
+      onToggleSkill(skill.id);
+    }
+    const before = input.slice(0, slashQuery.start);
+    const after = input.slice(slashQuery.end);
+    const nextValue = `${before}${after}`.replace(/^\s+/, '');
+    setInput(nextValue);
+    setSlashQuery(null);
+    window.requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  };
+
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = input.trim();
@@ -579,19 +758,21 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       onInterjectAutoDebate(trimmed);
       setInput('');
       setMentionQuery(null);
+      setSlashQuery(null);
       return;
     }
-    if ((!trimmed && !attachedSnippet) || isGenerating) return;
+    if ((!trimmed && !attachedSnippet && !replyTo) || isGenerating) return;
     onSendMessage(
       trimmed ||
-        `ช่วยตรวจสอบและเสนอแนวทางปรับปรุงท่อนข้อความจากไฟล์ ${attachedSnippet?.filename} นี้หน่อย`
+        (replyTo
+          ? `ช่วยขยายความและวิเคราะห์เพิ่มเติมในประเด็นที่อ้างอิงจาก ${replyTo.speaker} นี้หน่อย`
+          : `ช่วยตรวจสอบและเสนอแนวทางปรับปรุงท่อนข้อความจากไฟล์ ${attachedSnippet?.filename} นี้หน่อย`)
     );
     setInput('');
     setMentionQuery(null);
+    setSlashQuery(null);
   };
 
-  // Enter ALWAYS inserts a newline so users on desktop & mobile can format multi-line prompts freely.
-  // Use Ctrl+Enter / Cmd+Enter or the Send button to submit.
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (mentionQuery && mentionCandidates.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -601,7 +782,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setMentionActiveIdx((prev) => (prev - 1 + mentionCandidates.length) % mentionCandidates.length);
+        setMentionActiveIdx(
+          (prev) => (prev - 1 + mentionCandidates.length) % mentionCandidates.length
+        );
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
@@ -613,6 +796,32 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       if (e.key === 'Escape') {
         e.preventDefault();
         setMentionQuery(null);
+        return;
+      }
+    }
+
+    if (slashQuery && slashCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashActiveIdx((prev) => (prev + 1) % slashCandidates.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashActiveIdx(
+          (prev) => (prev - 1 + slashCandidates.length) % slashCandidates.length
+        );
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const chosen = slashCandidates[slashActiveIdx] || slashCandidates[0];
+        if (chosen) handleSelectSlashSkill(chosen);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashQuery(null);
         return;
       }
     }
@@ -637,6 +846,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     window.setTimeout(() => setPinnedFeedbackId(null), 1600);
   };
 
+  const startReplyToMessage = (msg: ChatMessage) => {
+    const cleanExcerpt = msg.content.replace(/\s+/g, ' ').trim().slice(0, 220);
+    onSetReplyTo({
+      messageId: msg.id,
+      speaker: msg.speaker,
+      role: msg.role,
+      color: msg.color,
+      excerpt: cleanExcerpt,
+      isSelection: false,
+    });
+    textareaRef.current?.focus();
+  };
+
   const fileIntentLabel =
     fileIntentMode === 'auto'
       ? 'Auto คิดเอง'
@@ -651,6 +873,32 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       ? 'โหมดคุยอย่างเดียว: ปิดการสร้าง/เสนอไฟล์ทั้งหมด (คลิกเพื่อเปลี่ยนโหมด)'
       : 'โหมดแก้ไฟล์ทันที: เขียน/อัปเดตไฟล์ลง Workbench ทันที (คลิกเพื่อเปลี่ยนโหมด)';
 
+  const fontSizeClass =
+    uiPrefs.fontSize === 'sm'
+      ? 'text-[13px]'
+      : uiPrefs.fontSize === 'lg'
+      ? 'text-[15.5px]'
+      : 'text-sm';
+
+  const densitySpacing = uiPrefs.density === 'compact' ? 'space-y-3 py-3' : 'space-y-5 py-5';
+
+  const renderReplyQuoteChip = (ref: ReplyQuoteRef) => (
+    <button
+      type="button"
+      onClick={() => scrollToMessage(ref.messageId)}
+      className="mb-2 flex w-full items-start gap-2 rounded-lg border-l-2 border-sky-400 bg-[#0B1120]/80 px-2.5 py-1.5 text-left hover:bg-[#0B1120] transition-colors"
+    >
+      <Quote className="h-3 w-3 text-sky-400 shrink-0 mt-0.5" />
+      <div className="min-w-0 flex-1">
+        <div className="text-[10.5px] font-semibold text-sky-300 truncate">
+          อ้างอิง {ref.speaker}
+          {ref.isSelection ? ' (ท่อนที่เลือก)' : ''}
+        </div>
+        <div className="text-[11px] text-slate-400 line-clamp-2">{ref.excerpt}</div>
+      </div>
+    </button>
+  );
+
   const renderAgentCard = (msg: ChatMessage, idx: number, isLiveStream = false) => {
     const colorStyles = getAgentColorInlineStyles(msg.color);
     const turnId = msg.turnGroupId;
@@ -660,8 +908,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     const totalVariants = variantGroup?.variants.length ?? 0;
     const currentVariantIdx = variantGroup?.activeIndex ?? 0;
 
+    const isLongFoldable =
+      !isLiveStream && uiPrefs.foldLongMessages && msg.content.length > 900;
+    const isExpanded = Boolean(expandedMsgIds[msg.id]);
+    const shownContent =
+      isLongFoldable && !isExpanded ? `${msg.content.slice(0, 620)}\n\n...` : msg.content;
+
     return (
-      <div key={msg.id} className="group animate-message-enter flex items-start gap-3">
+      <div
+        key={msg.id}
+        data-msg-id={msg.id}
+        className={`group animate-message-enter flex items-start gap-3 rounded-xl transition-all ${
+          highlightedMsgId === msg.id ? 'ring-2 ring-sky-400/70 bg-sky-500/5 p-1.5 -m-1.5' : ''
+        }`}
+      >
         <div
           style={colorStyles.avatarStyle}
           className="mt-0.5 flex h-8 w-8 items-center justify-center rounded-lg border text-xs font-bold shrink-0"
@@ -701,6 +961,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
             {!isLiveStream && (
               <div className="flex items-center gap-0.5 opacity-85 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity shrink-0">
+                <button
+                  type="button"
+                  onClick={() => startReplyToMessage(msg)}
+                  title="Reply อ้างอิงข้อความนี้"
+                  aria-label="Reply ข้อความนี้"
+                  className="p-1 rounded text-slate-500 hover:bg-slate-800 hover:text-sky-300 transition-colors"
+                >
+                  <Reply className="h-3.5 w-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={() => triggerPin(msg)}
@@ -754,18 +1023,41 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
 
           <div
-            className={`rounded-xl border px-4 py-3 ${
+            className={`rounded-xl border px-4 py-3 ${fontSizeClass} ${
               isLiveStream
                 ? 'border-sky-500/35 bg-[#162033]/90'
                 : 'border-slate-800/90 bg-[#162033]/75'
             }`}
           >
             {msg.content ? (
-              <MarkdownRenderer
-                content={msg.content}
-                compact
-                onSaveCodeToFile={isLiveStream ? undefined : onSaveCodeBlockToFile}
-              />
+              <>
+                <MarkdownRenderer
+                  content={shownContent}
+                  compact={uiPrefs.fontSize === 'sm'}
+                  onSaveCodeToFile={isLiveStream ? undefined : onSaveCodeBlockToFile}
+                />
+                {isLongFoldable && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedMsgIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                    }
+                    className="mt-2 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-slate-700/80"
+                  >
+                    {isExpanded ? (
+                      <>
+                        <ChevronUp className="h-3 w-3" />
+                        <span>พับเก็บข้อความยาว</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="h-3 w-3" />
+                        <span>อ่านฉบับเต็ม ({msg.content.length.toLocaleString()} ตัวอักษร)</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </>
             ) : (
               <div className="flex items-center gap-1.5 py-1 text-xs text-slate-400">
                 <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-bounce [animation-delay:-0.2s]" />
@@ -777,6 +1069,30 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
             {isLiveStream && msg.isStreaming && msg.content && (
               <span className="inline-block ml-1 h-3.5 w-1.5 align-middle bg-sky-400 animate-pulse" />
+            )}
+
+            {/* Live Google Search Grounding Sources */}
+            {msg.sources && msg.sources.length > 0 && (
+              <div className="mt-3 pt-2.5 border-t border-slate-800/80 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-emerald-400">
+                  <Globe className="h-3 w-3" />
+                  <span>แหล่งอ้างอิงจาก Google Search ({msg.sources.length})</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {msg.sources.map((src, sIdx) => (
+                    <a
+                      key={sIdx}
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-200 hover:bg-emerald-500/20 max-w-[260px]"
+                    >
+                      <span className="truncate">{src.title || src.url}</span>
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-80" />
+                    </a>
+                  ))}
+                </div>
+              </div>
             )}
 
             {/* Decision / Option Voting Cards */}
@@ -794,7 +1110,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 />
               ))}
 
-            {/* Proposal Diff Staging Cards (Accept / Reject before modifying files) */}
+            {/* Proposal Diff Staging Cards */}
             {!isLiveStream && msg.proposals && msg.proposals.length > 0 && (
               <ProposalStagingCard
                 proposals={msg.proposals}
@@ -812,7 +1128,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             )}
           </div>
 
-          {/* Turn Swipe Bar & Quick Regenerate */}
+          {/* Turn Swipe Bar */}
           {isTurnEnd && totalVariants > 1 && turnId && (
             <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400">
               <div className="inline-flex items-center rounded-md border border-slate-800 bg-[#0D1424] px-1 py-0.5 font-mono tabular-nums">
@@ -846,30 +1162,336 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     );
   };
 
+  const renderComposerTools = (inPopover = false) => (
+    <div className={inPopover ? 'flex flex-col gap-1.5' : 'flex flex-wrap items-center gap-1.5'}>
+      <button
+        type="button"
+        onClick={() => {
+          fileInputRef.current?.click();
+          setShowZenToolsMenu(false);
+        }}
+        disabled={isGenerating || autoDebate.active}
+        className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/90 bg-slate-800/70 px-2.5 py-1.5 text-[11.5px] font-medium text-slate-300 hover:border-slate-600 hover:text-slate-100 disabled:opacity-45 transition-colors whitespace-nowrap"
+      >
+        <Paperclip className="h-3.5 w-3.5 shrink-0" />
+        <span>แนบไฟล์</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          onOpenSkillsModal();
+          setShowZenToolsMenu(false);
+        }}
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+          activeSkills.length > 0
+            ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+            : 'border-slate-700/90 bg-slate-800/70 text-slate-300 hover:text-sky-300'
+        }`}
+      >
+        <Sparkles className="h-3.5 w-3.5 shrink-0" />
+        <span>Skills{activeSkills.length > 0 ? ` (${activeSkills.length})` : ''}</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          onContinueDebate();
+          setShowZenToolsMenu(false);
+        }}
+        disabled={!canContinue}
+        className="inline-flex items-center gap-1.5 rounded-md border border-violet-500/35 bg-violet-500/12 px-2.5 py-1.5 text-[11.5px] font-medium text-violet-200 hover:bg-violet-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+      >
+        <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+        <span>ถกกันต่อ</span>
+      </button>
+
+      {/* Auto-Debate 2-5 Rounds */}
+      {inPopover ? (
+        <div className="rounded-lg border border-fuchsia-500/30 bg-fuchsia-500/10 p-2 space-y-1.5">
+          <div className="text-[10.5px] font-semibold text-fuchsia-200 flex items-center gap-1">
+            <Repeat className="h-3 w-3" />
+            <span>Auto-Debate ต่อเนื่อง</span>
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {[2, 3, 4, 5].map((rounds) => (
+              <button
+                key={rounds}
+                type="button"
+                disabled={!canContinue}
+                onClick={() => {
+                  setShowZenToolsMenu(false);
+                  onStartAutoDebate(rounds);
+                }}
+                className="rounded border border-fuchsia-500/35 bg-fuchsia-500/15 py-1 text-[11px] font-mono text-fuchsia-200 hover:bg-fuchsia-500/30 disabled:opacity-40"
+              >
+                {rounds}x
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="relative" ref={autoDebateMenuRef}>
+          <button
+            type="button"
+            onClick={() => setShowAutoDebateMenu((prev) => !prev)}
+            disabled={!canContinue}
+            title="สั่งทีมถกเถียงต่อเนื่องอัตโนมัติ 2–5 รอบ"
+            className="inline-flex items-center gap-1 rounded-md border border-fuchsia-500/35 bg-fuchsia-500/12 px-2 py-1.5 text-[11.5px] font-medium text-fuchsia-200 hover:bg-fuchsia-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+          >
+            <Repeat className="h-3.5 w-3.5 shrink-0" />
+            <span>Auto ถก</span>
+            <ChevronUp
+              className={`h-3 w-3 transition-transform ${showAutoDebateMenu ? 'rotate-180' : ''}`}
+            />
+          </button>
+
+          {showAutoDebateMenu && (
+            <div className="absolute left-0 bottom-full mb-1.5 z-40 w-64 rounded-xl border border-slate-700 bg-[#0F172A] p-3 shadow-2xl space-y-2">
+              <div className="text-[11px] font-semibold text-slate-200">
+                Auto-Debate ต่อเนื่อง (แทรกได้ตลอด)
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[2, 3, 4, 5].map((rounds) => (
+                  <button
+                    key={rounds}
+                    type="button"
+                    onClick={() => {
+                      setShowAutoDebateMenu(false);
+                      onStartAutoDebate(rounds);
+                    }}
+                    className="rounded-lg border border-fuchsia-500/35 bg-fuchsia-500/12 py-1.5 text-xs font-semibold text-fuchsia-200 hover:bg-fuchsia-500/25 hover:border-fuchsia-400 transition-colors font-mono tabular-nums"
+                  >
+                    {rounds} รอบ
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10.5px] leading-relaxed text-slate-400">
+                ทีมจะถกเจาะลึก โต้แย้งจุดอ่อน และสรุปข้อเสนอในรอบสุดท้าย คุณสามารถกดพักหรือพิมพ์แทรกกลางวงได้ทันที
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Engine Mode Toggle */}
+      <button
+        type="button"
+        onClick={() => {
+          onChangeEngineMode(engineMode === 'xml-stream' ? 'roundtable' : 'xml-stream');
+        }}
+        title={
+          engineMode === 'xml-stream'
+            ? 'โหมด XML Stream: ไหลสดเร็ว ประหยัด โต้เถียงหลายจังหวะใน 1 คอล'
+            : 'โหมด Deep Roundtable: เรียก AI ผลัดกันคิดทีละตัวละคร ใช้โมเดลแยกได้'
+        }
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+          engineMode === 'roundtable'
+            ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+            : 'border-sky-500/35 bg-sky-500/12 text-sky-200 hover:bg-sky-500/20'
+        }`}
+      >
+        {engineMode === 'roundtable' ? (
+          <>
+            <Users2 className="h-3.5 w-3.5 shrink-0" />
+            <span>Roundtable</span>
+          </>
+        ) : (
+          <>
+            <Zap className="h-3.5 w-3.5 shrink-0" />
+            <span>XML Stream</span>
+          </>
+        )}
+      </button>
+
+      {/* Auto-Intent File Director 3-State Toggle */}
+      <button
+        type="button"
+        onClick={onCycleFileIntentMode}
+        title={fileIntentTitle}
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+          fileIntentMode === 'auto'
+            ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+            : fileIntentMode === 'auto-apply'
+            ? 'border-amber-500/35 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20'
+            : 'border-slate-700/90 bg-slate-800/70 text-slate-300 hover:border-slate-600'
+        }`}
+      >
+        {fileIntentMode === 'auto' ? (
+          <Sparkles className="h-3.5 w-3.5 shrink-0" />
+        ) : fileIntentMode === 'auto-apply' ? (
+          <FilePenLine className="h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+        )}
+        <span>{fileIntentLabel}</span>
+      </button>
+    </div>
+  );
+
   return (
     <section className="flex h-full flex-col bg-[#0F172A] min-w-0 overflow-hidden">
       {/* Top Header */}
-      <header className="flex items-center justify-between gap-2 px-3.5 sm:px-5 h-13 border-b border-slate-800/90 shrink-0">
+      <header className="flex items-center justify-between gap-2 px-3 sm:px-4 h-13 border-b border-slate-800/90 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <h1 className="text-sm font-semibold text-slate-100 truncate">{team.name}</h1>
-          <span className="text-xs text-slate-600 shrink-0" aria-hidden="true">
-            ·
-          </span>
           <span className="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">
             {activeCount}/{team.members.length}
           </span>
+
+          {/* Quick API Preset Cartridge Switcher */}
+          {apiPresets.length > 0 && (
+            <div className="hidden xl:flex items-center gap-1 rounded-md border border-slate-800 bg-[#0B1120] px-1.5 py-0.5 ml-1">
+              <Layers className="h-3 w-3 text-sky-400 shrink-0" />
+              <select
+                value={activeApiPresetId || apiPresets[0].id}
+                onChange={(e) => onSelectApiPreset(e.target.value)}
+                title="สลับตลับ API อย่างรวดเร็ว"
+                className="bg-transparent text-[11px] font-medium text-slate-300 focus:outline-none max-w-[140px] cursor-pointer"
+              >
+                {apiPresets.map((p) => (
+                  <option key={p.id} value={p.id} className="bg-[#0F172A] text-slate-100">
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {/* Focus / Zen Mode Toggle */}
+          <button
+            type="button"
+            onClick={() => onUpdateUiPrefs({ zenMode: !uiPrefs.zenMode })}
+            title={
+              uiPrefs.zenMode
+                ? 'ออกจาก Focus Mode (แสดงแถบเครื่องมือเต็ม)'
+                : 'เปิด Focus Mode (ซ่อนแถบเสริมเพื่อให้พื้นที่อ่านแชทโล่งสูงสุด)'
+            }
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 min-h-[34px] text-xs font-medium transition-colors whitespace-nowrap ${
+              uiPrefs.zenMode
+                ? 'border-sky-500/50 bg-sky-500/20 text-sky-200'
+                : 'border-slate-800 bg-slate-900/50 text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+            }`}
+          >
+            {uiPrefs.zenMode ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden 2xl:inline">Focus</span>
+          </button>
+
+          {/* Theme & Display Popover */}
+          <div className="relative" ref={displayMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowDisplayMenu((prev) => !prev)}
+              title="เปลี่ยนธีมสี ขนาดตัวอักษร และการพับข้อความยาว"
+              className="inline-flex items-center justify-center rounded-md px-2 py-1.5 min-h-[34px] text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+            >
+              <Palette className="h-3.5 w-3.5" />
+            </button>
+            {showDisplayMenu && (
+              <div className="absolute right-0 top-full mt-1.5 z-40 w-72 rounded-xl border border-slate-700 bg-[#0F172A] p-3.5 shadow-2xl space-y-3">
+                <div className="text-xs font-semibold text-slate-100">ธีมและการแสดงผล</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {STUDIO_THEMES.map((t) => {
+                    const active = uiPrefs.theme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onUpdateUiPrefs({ theme: t.id })}
+                        className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-[11px] transition-colors ${
+                          active
+                            ? 'border-sky-500 bg-sky-500/15 text-sky-200 font-semibold'
+                            : 'border-slate-800 bg-[#0B1120] text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <span
+                          style={{
+                            background: `linear-gradient(135deg, ${t.swatches[0]} 50%, ${t.swatches[2]} 50%)`,
+                          }}
+                          className="h-3.5 w-3.5 rounded-full border border-slate-600 shrink-0"
+                        />
+                        <span className="truncate">{t.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs">
+                  <span className="text-slate-400">ขนาดตัวอักษร</span>
+                  <div className="inline-flex rounded-md border border-slate-800 bg-[#0B1120] p-0.5">
+                    {(['sm', 'md', 'lg'] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => onUpdateUiPrefs({ fontSize: sz })}
+                        className={`rounded px-2 py-0.5 text-[11px] uppercase ${
+                          uiPrefs.fontSize === sz
+                            ? 'bg-sky-500/20 text-sky-300 font-semibold'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">ความหนาแน่นแชท</span>
+                  <div className="inline-flex rounded-md border border-slate-800 bg-[#0B1120] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateUiPrefs({ density: 'compact' })}
+                      className={`rounded px-2 py-0.5 text-[11px] ${
+                        uiPrefs.density === 'compact'
+                          ? 'bg-sky-500/20 text-sky-300 font-semibold'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      กระชับ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateUiPrefs({ density: 'cozy' })}
+                      className={`rounded px-2 py-0.5 text-[11px] ${
+                        uiPrefs.density === 'cozy'
+                          ? 'bg-sky-500/20 text-sky-300 font-semibold'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      สบายตา
+                    </button>
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800 text-xs text-slate-300 cursor-pointer">
+                  <span>พับข้อความยาวอัตโนมัติ (Smart Fold)</span>
+                  <input
+                    type="checkbox"
+                    checked={uiPrefs.foldLongMessages}
+                    onChange={(e) => onUpdateUiPrefs({ foldLongMessages: e.target.checked })}
+                    className="rounded border-slate-600 bg-slate-900 text-sky-500"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
           {/* Project Bible Button */}
           <button
             type="button"
             onClick={onOpenBible}
             title="เปิด Project Bible (ความจำหลักข้ามแชทและข้าม Branch)"
-            className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 sm:px-2.5 py-1.5 min-h-[34px] text-xs font-medium text-amber-200 hover:bg-amber-500/20 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 min-h-[34px] text-xs font-medium text-amber-200 hover:bg-amber-500/20 transition-colors whitespace-nowrap"
           >
             <BookMarked className="h-3.5 w-3.5 text-amber-300" />
-            <span className="hidden sm:inline">Bible</span>
+            <span className="hidden md:inline">Bible</span>
             <span className="font-mono text-[11px] tabular-nums">({bibleCount})</span>
           </button>
 
@@ -878,10 +1500,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             type="button"
             onClick={onNewChatSession}
             title="ขึ้นแชทใหม่ (เก็บประวัติแชทเดิมไว้)"
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-800/60 px-2 sm:px-2.5 py-1.5 min-h-[34px] text-xs font-medium text-sky-300 hover:border-sky-500/50 hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-800/60 px-2 py-1.5 min-h-[34px] text-xs font-medium text-sky-300 hover:border-sky-500/50 hover:bg-slate-800 transition-colors whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">แชทใหม่</span>
+            <span className="hidden lg:inline">แชทใหม่</span>
           </button>
 
           {/* Branch Tree Chat History Dropdown */}
@@ -890,10 +1512,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               type="button"
               onClick={() => setShowHistoryMenu((prev) => !prev)}
               title="ประวัติแชทและ Branch Tree ทั้งหมดของทีมนี้"
-              className="inline-flex items-center gap-1 rounded-md px-2 sm:px-2.5 py-1.5 min-h-[34px] text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-slate-100 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 min-h-[34px] text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-slate-100 transition-colors whitespace-nowrap"
             >
               <History className="h-3.5 w-3.5 text-slate-400" />
-              <span className="hidden md:inline">ประวัติ</span>
               <span className="font-mono text-[11px] text-slate-500 tabular-nums">
                 ({sessions.length})
               </span>
@@ -984,113 +1605,185 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onEditTeam}
-            title="ตั้งค่าสมาชิก สี โมเดลแยกตัวละคร และ System Prompt"
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 min-h-[34px] text-xs font-medium text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors whitespace-nowrap"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-          </button>
+          {/* More Chat Tools Dropdown (Meeting Minutes, Export Chat, Team Settings, Handbook) */}
+          <div className="relative" ref={moreActionsRef}>
+            <button
+              type="button"
+              onClick={() => setShowMoreActionsMenu((prev) => !prev)}
+              title="เครื่องมือแชทเพิ่มเติม (Meeting Minutes, Export Chat, คู่มือ, ตั้งค่าทีม)"
+              className="inline-flex items-center justify-center rounded-md px-2 py-1.5 min-h-[34px] text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+            {showMoreActionsMenu && (
+              <div className="absolute right-0 top-full mt-1.5 z-40 w-60 rounded-xl border border-slate-700 bg-[#0F172A] p-1.5 shadow-2xl space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreActionsMenu(false);
+                    onOpenMeetingMinutes();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-200 hover:bg-slate-800"
+                >
+                  <ClipboardList className="h-3.5 w-3.5 text-violet-400" />
+                  <span>สรุป Meeting Minutes (1 คลิก)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreActionsMenu(false);
+                    onOpenChatExport();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-200 hover:bg-slate-800"
+                >
+                  <FileDown className="h-3.5 w-3.5 text-sky-400" />
+                  <span>Export แชท & AI Handoff</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreActionsMenu(false);
+                    onOpenSkillsModal();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-200 hover:bg-slate-800"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>คลังสกิล Studio Skills ({activeSkills.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreActionsMenu(false);
+                    onEditTeam();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-200 hover:bg-slate-800"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
+                  <span>ตั้งค่าสมาชิก & System Prompt</span>
+                </button>
+                <div className="my-1 border-t border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreActionsMenu(false);
+                    onOpenHandbook('modes');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-sky-300 hover:bg-slate-800"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                  <span>สมุดคู่มือ Studio Handbook</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* Member Mute / Unmute + Direct Summon Roster Strip */}
-      <div className="flex items-center gap-2 px-3.5 sm:px-5 py-2 border-b border-slate-800/80 bg-[#0D1424]/70 overflow-x-auto shrink-0">
-        <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0 mr-1">
-          สมาชิก:
-        </span>
-        {team.members.map((member) => {
-          const colorStyles = getAgentColorInlineStyles(member.color);
-          return (
-            <div
-              key={member.id}
-              className={`inline-flex items-center rounded-md border text-xs transition-colors whitespace-nowrap shrink-0 overflow-hidden ${
-                member.muted
-                  ? 'border-slate-800 bg-slate-900/50 text-slate-500 opacity-65 hover:opacity-95'
-                  : 'border-slate-700/80 bg-slate-800/60 text-slate-200 hover:border-slate-600'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => onToggleMemberMute(member.id)}
-                title={
-                  member.muted
-                    ? `คลิกเพื่อเปิดเสียง ${member.name} (${member.role})`
-                    : `คลิกเพื่อ Mute ${member.name} (${member.role})${
-                        member.modelOverride ? ` · Model: ${member.modelOverride}` : ''
-                      }`
-                }
-                className="inline-flex items-center gap-1.5 px-2 py-1 hover:bg-slate-700/40 transition-colors"
-              >
-                <span
-                  style={member.muted ? undefined : colorStyles.avatarStyle}
-                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px] font-semibold ${
-                    member.muted ? 'bg-slate-800 text-slate-500 border-slate-700' : ''
+      {/* Member Roster & Workshop Phase Strips — hidden cleanly when Focus / Zen Mode is ON */}
+      {!uiPrefs.zenMode && (
+        <>
+          <div className="flex items-center gap-2 px-3.5 sm:px-5 py-2 border-b border-slate-800/80 bg-[#0D1424]/70 overflow-x-auto shrink-0">
+            <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0 mr-1">
+              สมาชิก:
+            </span>
+            {team.members.map((member) => {
+              const colorStyles = getAgentColorInlineStyles(member.color);
+              return (
+                <div
+                  key={member.id}
+                  className={`inline-flex items-center rounded-md border text-xs transition-colors whitespace-nowrap shrink-0 overflow-hidden ${
+                    member.muted
+                      ? 'border-slate-800 bg-slate-900/50 text-slate-500 opacity-65 hover:opacity-95'
+                      : 'border-slate-700/80 bg-slate-800/60 text-slate-200 hover:border-slate-600'
                   }`}
                 >
-                  {member.name.slice(0, 1).toUpperCase()}
-                </span>
-                <span className={member.muted ? 'line-through' : 'font-medium'}>
-                  {member.name}
-                </span>
-                <span className="text-[11px] text-slate-500">{member.role}</span>
-                {member.muted ? (
-                  <VolumeX className="h-3 w-3 text-rose-400/80 ml-0.5" />
-                ) : (
-                  <Volume2 className="h-3 w-3 text-slate-400 ml-0.5" />
-                )}
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleMemberMute(member.id)}
+                    title={
+                      member.muted
+                        ? `คลิกเพื่อเปิดเสียง ${member.name} (${member.role})`
+                        : `คลิกเพื่อ Mute ${member.name} (${member.role})`
+                    }
+                    className="inline-flex items-center gap-1.5 px-2 py-1 hover:bg-slate-700/40 transition-colors"
+                  >
+                    <span
+                      style={member.muted ? undefined : colorStyles.avatarStyle}
+                      className={`inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px] font-semibold ${
+                        member.muted ? 'bg-slate-800 text-slate-500 border-slate-700' : ''
+                      }`}
+                    >
+                      {member.name.slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className={member.muted ? 'line-through' : 'font-medium'}>
+                      {member.name}
+                    </span>
+                    <span className="text-[11px] text-slate-500">{member.role}</span>
+                    {member.muted ? (
+                      <VolumeX className="h-3 w-3 text-rose-400/80 ml-0.5" />
+                    ) : (
+                      <Volume2 className="h-3 w-3 text-slate-400 ml-0.5" />
+                    )}
+                  </button>
 
+                  <button
+                    type="button"
+                    onClick={() => onSummonMember(member.id)}
+                    disabled={isGenerating || autoDebate.active}
+                    title={`เรียก ${member.name} ออกมาขยายความ/โต้แย้งแทรกกลางวงทันที`}
+                    aria-label={`เรียก ${member.name} พูดแทรกทันที`}
+                    className="inline-flex items-center justify-center border-l border-slate-700/70 px-1.5 py-1 text-slate-400 hover:bg-sky-500/20 hover:text-sky-300 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <AtSign className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 px-3.5 sm:px-5 py-1.5 border-b border-slate-800/80 bg-[#0B1120]/70 overflow-x-auto shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
+              {WORKSHOP_PHASES.map((phase) => {
+                const isActive = workshopPhase === phase.id;
+                return (
+                  <button
+                    key={phase.id}
+                    type="button"
+                    onClick={() => onChangeWorkshopPhase(phase.id)}
+                    title={phase.description}
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      isActive
+                        ? 'bg-sky-500/20 text-sky-200 border border-sky-500/45'
+                        : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    {phase.shortLabel}
+                  </button>
+                );
+              })}
               <button
                 type="button"
-                onClick={() => onSummonMember(member.id)}
-                disabled={isGenerating || autoDebate.active}
-                title={`เรียก ${member.name} ออกมาขยายความ/โต้แย้งแทรกกลางวงทันที`}
-                aria-label={`เรียก ${member.name} พูดแทรกทันที`}
-                className="inline-flex items-center justify-center border-l border-slate-700/70 px-1.5 py-1 text-slate-400 hover:bg-sky-500/20 hover:text-sky-300 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                onClick={() => onOpenHandbook('modes')}
+                title="อ่านความแตกต่างของแต่ละโหมด Workshop"
+                className="rounded p-1 text-slate-500 hover:text-sky-300"
               >
-                <AtSign className="h-3 w-3" />
+                <HelpCircle className="h-3.5 w-3.5" />
               </button>
             </div>
-          );
-        })}
-      </div>
 
-      {/* Workshop Phase Pipeline Strip */}
-      <div className="flex items-center justify-between gap-2 px-3.5 sm:px-5 py-1.5 border-b border-slate-800/80 bg-[#0B1120]/70 overflow-x-auto shrink-0">
-        <div className="flex items-center gap-1 shrink-0">
-          {WORKSHOP_PHASES.map((phase) => {
-            const isActive = workshopPhase === phase.id;
-            return (
-              <button
-                key={phase.id}
-                type="button"
-                onClick={() => onChangeWorkshopPhase(phase.id)}
-                title={phase.description}
-                className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  isActive
-                    ? 'bg-sky-500/20 text-sky-200 border border-sky-500/45'
-                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200 border border-transparent'
-                }`}
-              >
-                {phase.shortLabel}
-              </button>
-            );
-          })}
-        </div>
-
-        <button
-          type="button"
-          onClick={onSynthesizeBlueprint}
-          disabled={isGenerating || activeCount === 0}
-          title="ให้ทีมสังเคราะห์บทสนทนา + Project Bible ทั้งหมดออกมาเป็นเอกสาร Blueprint เต็มรูปแบบ"
-          className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/12 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
-        >
-          <FileText className="h-3 w-3" />
-          <span>สรุป Blueprint</span>
-        </button>
-      </div>
+            <button
+              type="button"
+              onClick={onSynthesizeBlueprint}
+              disabled={isGenerating || activeCount === 0}
+              title="ให้ทีมสังเคราะห์บทสนทนา + Project Bible ทั้งหมดออกมาเป็นเอกสาร Blueprint เต็มรูปแบบ"
+              className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/12 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileText className="h-3 w-3" />
+              <span>สรุป Blueprint</span>
+            </button>
+          </div>
+        </>
+      )}
 
       {/* Active Branch Banner */}
       {parentSession && (
@@ -1112,12 +1805,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       )}
 
       {/* Group Chat Feed */}
-      <div className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-5 space-y-5">
+      <div
+        ref={feedContainerRef}
+        onMouseUp={handleFeedSelection}
+        onTouchEnd={handleFeedSelection}
+        className={`flex-1 overflow-y-auto px-3.5 sm:px-5 ${densitySpacing}`}
+      >
         {messages.map((msg, idx) => {
           if (msg.senderType === 'system') {
             return (
               <div
                 key={msg.id}
+                data-msg-id={msg.id}
                 className={`group animate-message-enter flex items-start justify-between gap-2 rounded-lg border px-4 py-3 text-xs leading-relaxed ${
                   msg.isError
                     ? 'border-rose-500/35 bg-rose-500/10 text-rose-200'
@@ -1141,16 +1840,42 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           if (msg.senderType === 'user') {
             const isEditing = editingMsgId === msg.id;
             return (
-              <div key={msg.id} className="group animate-message-enter flex justify-end">
+              <div
+                key={msg.id}
+                data-msg-id={msg.id}
+                className={`group animate-message-enter flex justify-end rounded-xl transition-all ${
+                  highlightedMsgId === msg.id ? 'ring-2 ring-sky-400/70 p-1 -m-1' : ''
+                }`}
+              >
                 <div className="max-w-[90%] sm:max-w-[85%] rounded-xl border border-sky-500/25 bg-sky-500/10 px-4 py-3">
                   <div className="flex items-center justify-between gap-4 mb-1">
-                    <span className="text-xs font-semibold text-sky-300">คุณ (Director)</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-semibold text-sky-300">คุณ (Director)</span>
+                      {msg.usedSkillSlugs &&
+                        msg.usedSkillSlugs.map((slug) => (
+                          <span
+                            key={slug}
+                            className="rounded bg-sky-500/20 px-1.5 py-0.2 text-[10px] font-mono text-sky-200"
+                          >
+                            /{slug}
+                          </span>
+                        ))}
+                    </div>
                     <div className="flex items-center gap-1">
                       <span className="text-[11px] text-slate-500 font-mono tabular-nums mr-1">
                         {formatTime(msg.timestamp)}
                       </span>
                       {!isEditing && (
                         <div className="flex items-center gap-0.5 opacity-85 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity">
+                          <button
+                            type="button"
+                            onClick={() => startReplyToMessage(msg)}
+                            title="Reply อ้างอิงข้อความนี้"
+                            aria-label="Reply ข้อความนี้"
+                            className="p-1 rounded text-slate-400 hover:bg-slate-800 hover:text-sky-300 transition-colors"
+                          >
+                            <Reply className="h-3.5 w-3.5" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -1211,6 +1936,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     </div>
                   </div>
 
+                  {msg.replyTo && renderReplyQuoteChip(msg.replyTo)}
+
                   {msg.snippetRef && (
                     <div className="mb-2.5 rounded-md border border-slate-700/80 bg-[#0B1120]/90 p-2.5">
                       <div className="flex items-center gap-1.5 text-[11px] font-mono text-sky-300 mb-1">
@@ -1270,7 +1997,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="text-[13.5px] leading-relaxed text-slate-100 whitespace-pre-wrap break-words">
+                    <div
+                      className={`${fontSizeClass} leading-relaxed text-slate-100 whitespace-pre-wrap break-words`}
+                    >
                       {renderUserTextWithMentions(msg.content, team.members)}
                     </div>
                   )}
@@ -1322,6 +2051,48 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
       {/* Bottom Composer */}
       <div className="border-t border-slate-800/90 bg-[#0D1424]/90 p-3 sm:p-3.5 shrink-0 space-y-2">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.mmd,.csv,.xml,.yaml,.yml"
+          onChange={handleFilePicked}
+          className="hidden"
+        />
+
+        {/* Floating Selection Quote Action Bar */}
+        {selectionCandidate && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <Quote className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+              <span className="text-sky-100 truncate">
+                คลุมข้อความจาก <strong>{selectionCandidate.speaker}</strong>: &ldquo;
+                {selectionCandidate.excerpt.slice(0, 72)}&rdquo;
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  onSetReplyTo(selectionCandidate);
+                  setSelectionCandidate(null);
+                  window.getSelection()?.removeAllRanges();
+                  textareaRef.current?.focus();
+                }}
+                className="rounded-md bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
+              >
+                อ้างอิง/ถามเจาะท่อนนี้
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectionCandidate(null)}
+                className="rounded p-1 text-slate-400 hover:text-slate-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Live Auto-Debate Control Banner */}
         {autoDebate.active && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-500/40 bg-violet-500/12 px-3 py-2 text-xs">
@@ -1375,6 +2146,70 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         )}
 
+        {/* Active Reply Quote Banner */}
+        {replyTo && (
+          <div className="flex items-start justify-between gap-2.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-[11px] font-semibold text-sky-300">
+                <Reply className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  กำลัง Reply ถึง {replyTo.speaker}
+                  {replyTo.isSelection ? ' (ท่อนที่เลือก)' : ''}
+                </span>
+                {team.members.some((m) => m.name === replyTo.speaker) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!input.includes(`@${replyTo.speaker}`)) {
+                        setInput((prev) => `@${replyTo.speaker} ${prev}`);
+                        textareaRef.current?.focus();
+                      }
+                    }}
+                    className="rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.2 text-[10px] font-mono text-sky-200 hover:bg-sky-500/25"
+                  >
+                    +@{replyTo.speaker}
+                  </button>
+                )}
+              </div>
+              <p className="mt-0.5 text-[11.5px] text-slate-300 line-clamp-2">{replyTo.excerpt}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSetReplyTo(null)}
+              aria-label="ยกเลิกการ Reply"
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Active Skills Chips */}
+        {activeSkills.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {activeSkills.map((sk) => (
+              <span
+                key={sk.id}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-200"
+              >
+                {sk.enableGoogleSearch ? (
+                  <Globe className="h-3 w-3 text-emerald-400" />
+                ) : (
+                  <Sparkles className="h-3 w-3 text-sky-400" />
+                )}
+                <span className="font-mono">/{sk.slug}</span>
+                <button
+                  type="button"
+                  onClick={() => onToggleSkill(sk.id)}
+                  className="ml-0.5 rounded hover:bg-emerald-500/20 p-0.5"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
         {attachedSnippet && (
           <div className="flex items-start justify-between gap-3 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2">
             <div className="min-w-0 flex-1">
@@ -1400,142 +2235,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         )}
 
-        {/* Composer Action Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".txt,.md,.json,.js,.html,.py"
-              onChange={handleFilePicked}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isGenerating || autoDebate.active}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-700/90 bg-slate-800/70 px-2 py-1.5 text-[11.5px] font-medium text-slate-300 hover:border-slate-600 hover:text-slate-100 disabled:opacity-45 transition-colors whitespace-nowrap"
+        {/* Composer Action Controls — full bar normally, tucked into '+' popover in Focus/Zen mode */}
+        {!uiPrefs.zenMode && (
+          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+            {renderComposerTools(false)}
+            <span
+              title="ขนาดบริบทโดยประมาณที่จะส่งในรอบถัดไป (ประวัติแชท + Bible + ไฟล์ที่เลือก)"
+              className="hidden sm:inline font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap"
             >
-              <Paperclip className="h-3.5 w-3.5 shrink-0" />
-              <span>แนบไฟล์</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onContinueDebate}
-              disabled={!canContinue}
-              className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/12 px-2 py-1.5 text-[11.5px] font-medium text-violet-200 hover:bg-violet-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
-            >
-              <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
-              <span>ถกกันต่อ</span>
-            </button>
-
-            {/* Auto-Debate 2-5 Rounds Popover */}
-            <div className="relative" ref={autoDebateMenuRef}>
-              <button
-                type="button"
-                onClick={() => setShowAutoDebateMenu((prev) => !prev)}
-                disabled={!canContinue}
-                title="สั่งทีมถกเถียงต่อเนื่องอัตโนมัติ 2–5 รอบ (กดพักหรือพิมพ์แทรกกลางวงได้ทุกเมื่อ)"
-                className="inline-flex items-center gap-1 rounded-md border border-fuchsia-500/35 bg-fuchsia-500/12 px-2 py-1.5 text-[11.5px] font-medium text-fuchsia-200 hover:bg-fuchsia-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
-              >
-                <Repeat className="h-3.5 w-3.5 shrink-0" />
-                <span>Auto ถก</span>
-                <ChevronUp
-                  className={`h-3 w-3 transition-transform ${showAutoDebateMenu ? 'rotate-180' : ''}`}
-                />
-              </button>
-
-              {showAutoDebateMenu && (
-                <div className="absolute left-0 bottom-full mb-1.5 z-40 w-64 rounded-xl border border-slate-700 bg-[#0F172A] p-3 shadow-2xl space-y-2">
-                  <div className="text-[11px] font-semibold text-slate-200">
-                    Auto-Debate ต่อเนื่อง (แทรกได้ตลอด)
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {[2, 3, 4, 5].map((rounds) => (
-                      <button
-                        key={rounds}
-                        type="button"
-                        onClick={() => {
-                          setShowAutoDebateMenu(false);
-                          onStartAutoDebate(rounds);
-                        }}
-                        className="rounded-lg border border-fuchsia-500/35 bg-fuchsia-500/12 py-1.5 text-xs font-semibold text-fuchsia-200 hover:bg-fuchsia-500/25 hover:border-fuchsia-400 transition-colors font-mono tabular-nums"
-                      >
-                        {rounds} รอบ
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-[10.5px] leading-relaxed text-slate-400">
-                    ทีมจะถกเจาะลึก โต้แย้งจุดอ่อน และสรุปข้อเสนอในรอบสุดท้าย คุณสามารถกดพักหรือพิมพ์แทรกกลางวงได้ทันที
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {/* Engine Mode Toggle: XML Stream vs Deep Roundtable */}
-            <button
-              type="button"
-              onClick={() =>
-                onChangeEngineMode(engineMode === 'xml-stream' ? 'roundtable' : 'xml-stream')
-              }
-              title={
-                engineMode === 'xml-stream'
-                  ? 'โหมด XML Stream: ไหลสดเร็ว ประหยัด โต้เถียงหลายจังหวะใน 1 คอล (คลิกเพื่อสลับเป็น Deep Roundtable)'
-                  : 'โหมด Deep Roundtable: เรียก AI ผลัดกันคิดทีละตัวละคร ใช้โมเดล/Temperature แยกตามตัวละครได้ (คลิกเพื่อสลับกลับ)'
-              }
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
-                engineMode === 'roundtable'
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                  : 'border-sky-500/35 bg-sky-500/12 text-sky-200 hover:bg-sky-500/20'
-              }`}
-            >
-              {engineMode === 'roundtable' ? (
-                <>
-                  <Users2 className="h-3.5 w-3.5 shrink-0" />
-                  <span>Roundtable</span>
-                </>
-              ) : (
-                <>
-                  <Zap className="h-3.5 w-3.5 shrink-0" />
-                  <span>XML Stream</span>
-                </>
-              )}
-            </button>
-
-            {/* Auto-Intent File Director 3-State Toggle */}
-            <button
-              type="button"
-              onClick={onCycleFileIntentMode}
-              title={fileIntentTitle}
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
-                fileIntentMode === 'auto'
-                  ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
-                  : fileIntentMode === 'auto-apply'
-                  ? 'border-amber-500/35 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20'
-                  : 'border-slate-700/90 bg-slate-800/70 text-slate-300 hover:border-slate-600'
-              }`}
-            >
-              {fileIntentMode === 'auto' ? (
-                <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              ) : fileIntentMode === 'auto-apply' ? (
-                <FilePenLine className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span>{fileIntentLabel}</span>
-            </button>
+              ~{formatTokenCount(totalContextTokens)} tok
+            </span>
           </div>
+        )}
 
-          <span
-            title="ขนาดบริบทโดยประมาณที่จะส่งในรอบถัดไป (ประวัติแชท + Bible + ไฟล์ที่เลือก)"
-            className="hidden sm:inline font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap"
-          >
-            ~{formatTokenCount(totalContextTokens)} tok
-          </span>
-        </div>
-
-        {/* Input Box with @Mention Autocomplete & Multi-Line Enter Support */}
+        {/* Input Box with @Mention & /Slash Skills Autocomplete */}
         <div className="relative">
           {mentionQuery && mentionCandidates.length > 0 && (
             <div
@@ -1584,14 +2297,79 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           )}
 
+          {slashQuery && slashCandidates.length > 0 && (
+            <div
+              role="listbox"
+              aria-label="เลือกสกิล /Slash"
+              className="absolute left-0 right-0 bottom-full mb-1.5 z-40 max-h-56 overflow-y-auto rounded-xl border border-slate-700 bg-[#0F172A] p-1.5 shadow-2xl"
+            >
+              <div className="px-2.5 py-1 text-[10.5px] font-medium text-emerald-400">
+                เปิดใช้งาน Studio Skill (/slug)
+              </div>
+              {slashCandidates.map((sk, idx) => {
+                const isSelected = idx === slashActiveIdx;
+                const isActive = activeSkillIds.includes(sk.id);
+                return (
+                  <button
+                    key={sk.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectSlashSkill(sk);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      isSelected
+                        ? 'bg-sky-500/20 text-sky-100'
+                        : 'text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-semibold text-sky-400">/{sk.slug}</span>
+                        <span className="font-medium truncate">{sk.name}</span>
+                        {sk.enableGoogleSearch && (
+                          <Globe className="h-3 w-3 text-emerald-400 shrink-0" />
+                        )}
+                      </div>
+                      <div className="text-[10.5px] text-slate-400 truncate">{sk.description}</div>
+                    </div>
+                    {isActive && (
+                      <span className="text-[10px] text-emerald-400 shrink-0">เปิดอยู่</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="flex items-end gap-2">
+            {uiPrefs.zenMode && (
+              <div className="relative" ref={zenToolsRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowZenToolsMenu((prev) => !prev)}
+                  title="เปิดเครื่องมือแชท (แนบไฟล์, Skills, Auto ถก, โหมด)"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-700 bg-slate-800/80 text-slate-300 hover:border-sky-500/50 hover:text-sky-300 shrink-0"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+                {showZenToolsMenu && (
+                  <div className="absolute left-0 bottom-full mb-2 z-40 w-60 rounded-xl border border-slate-700 bg-[#0F172A] p-2.5 shadow-2xl">
+                    {renderComposerTools(true)}
+                  </div>
+                )}
+              </div>
+            )}
+
             <textarea
               ref={textareaRef}
               rows={2}
               value={input}
               onChange={handleInputChange}
               onClick={(e) =>
-                updateMentionStateFromCursor(
+                updateTriggersFromCursor(
                   e.currentTarget.value,
                   e.currentTarget.selectionStart ?? e.currentTarget.value.length
                 )
@@ -1603,7 +2381,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   e.key === 'Home' ||
                   e.key === 'End'
                 ) {
-                  updateMentionStateFromCursor(
+                  updateTriggersFromCursor(
                     e.currentTarget.value,
                     e.currentTarget.selectionStart ?? e.currentTarget.value.length
                   );
@@ -1616,7 +2394,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   ? `พิมพ์แทรกกลางวงได้เลย (เช่น @${team.members[0]?.name || 'สมาชิก'} ลองมองมุมกลับดู...)`
                   : activeCount === 0
                   ? 'เปิดเสียงสมาชิกอย่างน้อย 1 คนด้านบนก่อนพิมพ์...'
-                  : `คุยปรึกษา ระดมสมอง หรือพิมพ์ @ชื่อสมาชิก เพื่อเรียกเจาะจง...`
+                  : `พิมพ์คุย, @ชื่อสมาชิก หรือ /สกิล เพื่อเรียกใช้...`
               }
               className="flex-1 min-h-[52px] max-h-[180px] overflow-y-auto rounded-lg border border-slate-700/90 bg-[#0B1120] px-3.5 py-2.5 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 resize-none disabled:opacity-50"
             />
@@ -1625,7 +2403,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               disabled={
                 autoDebate.active
                   ? !input.trim()
-                  : isGenerating || activeCount === 0 || (!input.trim() && !attachedSnippet)
+                  : isGenerating ||
+                    activeCount === 0 ||
+                    (!input.trim() && !attachedSnippet && !replyTo)
               }
               aria-label={autoDebate.active ? 'แทรกกลางวง' : 'ส่งข้อความ'}
               className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3.5 sm:px-4 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 ${
@@ -1642,7 +2422,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <div className="mt-1 flex items-center justify-between gap-2 px-0.5 text-[10.5px] text-slate-500">
             <span className="inline-flex items-center gap-1 truncate">
               <CornerDownLeft className="h-3 w-3 shrink-0" />
-              <span>Enter ขึ้นบรรทัดใหม่ · พิมพ์ @ เรียกชื่อสมาชิก</span>
+              <span>Enter ขึ้นบรรทัดใหม่ · @ เรียกชื่อ · / เปิดสกิล · คลุมข้อความเพื่ออ้างอิง</span>
             </span>
             <span className="hidden sm:inline font-mono shrink-0">Ctrl+Enter ส่ง</span>
           </div>

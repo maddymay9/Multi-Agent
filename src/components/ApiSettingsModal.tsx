@@ -11,8 +11,12 @@ import {
   KeyRound,
   Cpu,
   Server,
+  Plus,
+  Trash2,
+  ShieldCheck,
+  Layers,
 } from 'lucide-react';
-import { ApiSettings, BackendProvider, GeminiModelInfo } from '../types';
+import { ApiPreset, ApiSettings, BackendProvider, GeminiModelInfo } from '../types';
 import {
   DEFAULT_FALLBACK_MODELS,
   syncBackendModels,
@@ -34,6 +38,17 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   onSave,
   onClose,
 }) => {
+  const [presets, setPresets] = useState<ApiPreset[]>(settings.presets || []);
+  const [activePresetId, setActivePresetId] = useState<string>(
+    settings.activePresetId || settings.presets?.[0]?.id || 'preset-default-main'
+  );
+  const [fallbackPresetId, setFallbackPresetId] = useState<string>(
+    settings.fallbackPresetId || ''
+  );
+  const [presetName, setPresetName] = useState<string>(
+    settings.presets?.find((p) => p.id === settings.activePresetId)?.name || 'ตลับ API หลัก'
+  );
+
   const [provider, setProvider] = useState<BackendProvider>(settings.provider || 'gemini');
   const [baseUrl, setBaseUrl] = useState(settings.baseUrl || '');
   const [apiKey, setApiKey] = useState(settings.apiKey);
@@ -66,10 +81,37 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setProvider(settings.provider || 'gemini');
-      setBaseUrl(settings.baseUrl || '');
-      setApiKey(settings.apiKey);
-      setSelectedModel(settings.selectedModel);
+      const list =
+        settings.presets && settings.presets.length > 0
+          ? settings.presets
+          : [
+              {
+                id: 'preset-default-main',
+                name: 'ตลับ API หลัก',
+                provider: settings.provider || 'gemini',
+                baseUrl: settings.baseUrl || '',
+                apiKey: settings.apiKey,
+                selectedModel: settings.selectedModel,
+                syncedModels:
+                  settings.syncedModels.length > 0
+                    ? settings.syncedModels
+                    : DEFAULT_FALLBACK_MODELS,
+              },
+            ];
+      const activeId =
+        settings.activePresetId && list.some((p) => p.id === settings.activePresetId)
+          ? settings.activePresetId
+          : list[0].id;
+      const activeObj = list.find((p) => p.id === activeId) || list[0];
+
+      setPresets(list);
+      setActivePresetId(activeId);
+      setFallbackPresetId(settings.fallbackPresetId || '');
+      setPresetName(activeObj.name);
+      setProvider(settings.provider || activeObj.provider || 'gemini');
+      setBaseUrl(settings.baseUrl ?? activeObj.baseUrl ?? '');
+      setApiKey(settings.apiKey ?? activeObj.apiKey ?? '');
+      setSelectedModel(settings.selectedModel || activeObj.selectedModel);
       setSyncedModels(
         settings.syncedModels.length > 0 ? settings.syncedModels : DEFAULT_FALLBACK_MODELS
       );
@@ -93,6 +135,128 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       ? baseUrl.trim().length > 0
       : apiKey.trim().length > 0 || serverKeyConfigured || baseUrl.trim().length > 0;
 
+  const buildUpdatedPresets = (overrides?: Partial<ApiPreset>): ApiPreset[] => {
+    const cleanModel =
+      (overrides?.selectedModel ?? selectedModel).trim() ||
+      syncedModels[0]?.id ||
+      'gemini-3.5-flash-lite';
+    const updatedItem: ApiPreset = {
+      id: activePresetId,
+      name: (overrides?.name ?? presetName).trim() || 'API Cartridge',
+      provider: overrides?.provider ?? provider,
+      baseUrl: (overrides?.baseUrl ?? baseUrl).trim(),
+      apiKey: (overrides?.apiKey ?? apiKey).trim(),
+      selectedModel: cleanModel,
+      syncedModels: overrides?.syncedModels ?? syncedModels,
+      lastTestedAt: overrides?.lastTestedAt,
+      lastTestStatus: overrides?.lastTestStatus,
+      lastTestLatencyMs: overrides?.lastTestLatencyMs,
+      lastTestMessage: overrides?.lastTestMessage,
+    };
+
+    const exists = presets.some((p) => p.id === activePresetId);
+    if (!exists) {
+      return [...presets, updatedItem];
+    }
+    return presets.map((p) => (p.id === activePresetId ? { ...p, ...updatedItem } : p));
+  };
+
+  const handleSelectPreset = (preset: ApiPreset) => {
+    // Save current edits into previous active preset in local state first
+    const saved = buildUpdatedPresets();
+    setPresets(saved);
+    setActivePresetId(preset.id);
+    setPresetName(preset.name);
+    setProvider(preset.provider);
+    setBaseUrl(preset.baseUrl);
+    setApiKey(preset.apiKey);
+    setSelectedModel(preset.selectedModel);
+    setSyncedModels(
+      preset.syncedModels.length > 0 ? preset.syncedModels : DEFAULT_FALLBACK_MODELS
+    );
+    setSyncMessage(null);
+    setTestResult(
+      preset.lastTestStatus
+        ? {
+            status: preset.lastTestStatus,
+            latencyMs: preset.lastTestLatencyMs ?? 0,
+            text: preset.lastTestMessage ?? '',
+          }
+        : null
+    );
+  };
+
+  const handleAddNewPreset = () => {
+    const saved = buildUpdatedPresets();
+    const newPreset: ApiPreset = {
+      id: `preset-${Date.now()}`,
+      name: `ตลับใหม่ #${saved.length + 1}`,
+      provider: 'gemini',
+      baseUrl: '',
+      apiKey: '',
+      selectedModel: 'gemini-3.5-flash-lite',
+      syncedModels: DEFAULT_FALLBACK_MODELS,
+    };
+    const nextList = [...saved, newPreset];
+    setPresets(nextList);
+    setActivePresetId(newPreset.id);
+    setPresetName(newPreset.name);
+    setProvider(newPreset.provider);
+    setBaseUrl(newPreset.baseUrl);
+    setApiKey(newPreset.apiKey);
+    setSelectedModel(newPreset.selectedModel);
+    setSyncedModels(newPreset.syncedModels);
+    setSyncMessage(null);
+    setTestResult(null);
+  };
+
+  const handleDeletePreset = (id: string) => {
+    if (presets.length <= 1) return;
+    const remaining = presets.filter((p) => p.id !== id);
+    setPresets(remaining);
+    if (fallbackPresetId === id) {
+      setFallbackPresetId('');
+    }
+    if (activePresetId === id) {
+      const next = remaining[0];
+      setActivePresetId(next.id);
+      setPresetName(next.name);
+      setProvider(next.provider);
+      setBaseUrl(next.baseUrl);
+      setApiKey(next.apiKey);
+      setSelectedModel(next.selectedModel);
+      setSyncedModels(
+        next.syncedModels.length > 0 ? next.syncedModels : DEFAULT_FALLBACK_MODELS
+      );
+      setTestResult(null);
+    }
+  };
+
+  const commitSettings = (
+    nextPresets: ApiPreset[],
+    activeId: string,
+    extra?: Partial<ApiSettings>
+  ) => {
+    const activeObj = nextPresets.find((p) => p.id === activeId) || nextPresets[0];
+    onSave({
+      ...settings,
+      provider: activeObj.provider,
+      baseUrl: activeObj.baseUrl,
+      apiKey: activeObj.apiKey,
+      selectedModel: activeObj.selectedModel,
+      syncedModels: activeObj.syncedModels,
+      lastTestedAt: activeObj.lastTestedAt,
+      lastTestStatus: activeObj.lastTestStatus,
+      lastTestLatencyMs: activeObj.lastTestLatencyMs,
+      lastTestMessage: activeObj.lastTestMessage,
+      presets: nextPresets,
+      activePresetId: activeObj.id,
+      fallbackPresetId:
+        fallbackPresetId && fallbackPresetId !== activeObj.id ? fallbackPresetId : undefined,
+      ...extra,
+    });
+  };
+
   const handleSyncModels = async () => {
     setIsSyncing(true);
     setSyncMessage(null);
@@ -114,14 +278,12 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
         type: 'ok',
         text: `ซิงก์สำเร็จ พบ ${models.length} โมเดลพร้อมใช้งาน`,
       });
-      onSave({
-        ...settings,
-        provider,
-        baseUrl: baseUrl.trim(),
-        apiKey: apiKey.trim(),
+      const nextPresets = buildUpdatedPresets({
         selectedModel: nextModel,
         syncedModels: models,
       });
+      setPresets(nextPresets);
+      commitSettings(nextPresets, activePresetId);
     } catch (err) {
       setSyncMessage({
         type: 'error',
@@ -151,30 +313,22 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       text: resultText,
     });
 
-    onSave({
-      provider,
-      baseUrl: baseUrl.trim(),
-      apiKey: apiKey.trim(),
-      selectedModel,
-      syncedModels,
+    const nextPresets = buildUpdatedPresets({
       lastTestedAt: Date.now(),
       lastTestStatus: res.ok ? 'ok' : 'error',
       lastTestLatencyMs: res.latencyMs,
       lastTestMessage: resultText,
     });
+    setPresets(nextPresets);
+    commitSettings(nextPresets, activePresetId);
     setIsTesting(false);
   };
 
   const handleSaveAndClose = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave({
-      ...settings,
-      provider,
-      baseUrl: baseUrl.trim(),
-      apiKey: apiKey.trim(),
-      selectedModel: selectedModel.trim() || syncedModels[0]?.id || 'gemini-3.5-flash-lite',
-      syncedModels,
-    });
+    const nextPresets = buildUpdatedPresets();
+    setPresets(nextPresets);
+    commitSettings(nextPresets, activePresetId);
     onClose();
   };
 
@@ -185,15 +339,15 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       aria-modal="true"
       aria-labelledby="api-settings-title"
     >
-      <div className="w-full max-w-lg max-h-[90dvh] flex flex-col rounded-xl border border-slate-800 bg-[#0F172A] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-xl border border-slate-800 bg-[#0F172A] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4 shrink-0">
           <div>
             <h2 id="api-settings-title" className="text-base font-semibold text-slate-100">
-              API & Backend Settings
+              API Presets & Backend Settings
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              รองรับทั้ง Gemini API, Custom Gemini Proxy และ OpenAI-Compatible Proxy
+              บันทึกและสลับตลับ API ได้หลายชุด พร้อมระบบ Auto-Fallback สำรองอัตโนมัติ
             </p>
           </div>
           <button
@@ -207,6 +361,106 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
         </div>
 
         <form onSubmit={handleSaveAndClose} className="overflow-y-auto p-4 sm:p-5 space-y-4">
+          {/* API Preset Cartridges Strip */}
+          <div className="rounded-xl border border-slate-800 bg-[#0B1120]/80 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                <Layers className="h-3.5 w-3.5 text-sky-400" />
+                <span>ตลับ API ที่บันทึกไว้ (API Cartridges)</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleAddNewPreset}
+                className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 transition-colors"
+              >
+                <Plus className="h-3 w-3" />
+                <span>เพิ่มตลับใหม่</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {presets.map((p) => {
+                const isActive = p.id === activePresetId;
+                const isFallback = p.id === fallbackPresetId;
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => handleSelectPreset(p)}
+                    className={`group flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 cursor-pointer transition-colors ${
+                      isActive
+                        ? 'border-sky-500/60 bg-sky-500/15 text-slate-100'
+                        : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold truncate">{p.name}</span>
+                        {isFallback && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300 shrink-0">
+                            Fallback
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                        {p.provider === 'openai-compatible' ? 'OpenAI Proxy' : 'Gemini'} ·{' '}
+                        {p.selectedModel}
+                      </div>
+                    </div>
+                    {presets.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeletePreset(p.id);
+                        }}
+                        title="ลบตลับนี้"
+                        className="rounded p-1 text-slate-500 opacity-70 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100 transition-colors shrink-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Preset Name & Auto-Fallback Selector */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-slate-800/80">
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-slate-400">
+                  ชื่อตลับที่กำลังแก้ไข
+                </label>
+                <input
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  placeholder="เช่น Flash Lite ฟรี / OpenRouter Claude"
+                  className="w-full rounded-lg border border-slate-700/80 bg-[#0F172A] px-3 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="flex items-center gap-1 text-[11px] font-medium text-slate-400">
+                  <ShieldCheck className="h-3 w-3 text-amber-400" />
+                  <span>Auto-Fallback เมื่อหลักล่ม/429</span>
+                </label>
+                <select
+                  value={fallbackPresetId}
+                  onChange={(e) => setFallbackPresetId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700/80 bg-[#0F172A] px-2.5 py-1.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+                >
+                  <option value="">ปิด Auto-Fallback</option>
+                  {presets
+                    .filter((p) => p.id !== activePresetId)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        สลับไป: {p.name} ({p.selectedModel})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
           {/* Backend Provider Mode */}
           <div className="space-y-2">
             <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
@@ -271,11 +525,6 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
               spellCheck={false}
               className="w-full rounded-lg border border-slate-700/90 bg-[#0B1120] px-3.5 py-2 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
             />
-            <p className="text-[11px] text-slate-500">
-              {provider === 'openai-compatible'
-                ? 'ระบบจะเรียก {Base URL}/models เพื่อดึงโมเดล และ {Base URL}/chat/completions สำหรับแชท'
-                : 'ใส่ URL ของ Reverse Proxy ที่รองรับ Gemini v1beta ได้ หรือปล่อยว่างเพื่อใช้ Official Endpoint'}
-            </p>
           </div>
 
           {/* API Key Input */}
@@ -373,7 +622,6 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
               )}
             </select>
 
-            {/* Manual Model ID Override */}
             <input
               type="text"
               value={selectedModel}
@@ -405,9 +653,9 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
           <div className="rounded-lg border border-slate-800 bg-[#0B1120]/70 p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="text-xs font-medium text-slate-200">ทดสอบการเชื่อมต่อ</div>
+                <div className="text-xs font-medium text-slate-200">ทดสอบการเชื่อมต่อตลับนี้</div>
                 <div className="text-[11px] text-slate-400">
-                  ส่ง prompt สั้นๆ ("Reply with OK") เพื่อตรวจเช็ค Backend และเวลาตอบสนอง
+                  ส่ง prompt สั้นๆ ("Reply with OK") เพื่อตรวจเช็คความเร็วและความพร้อมใช้งาน
                 </div>
               </div>
               <button
@@ -463,7 +711,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
               type="submit"
               className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 transition-colors"
             >
-              บันทึกการตั้งค่า
+              บันทึก & ใช้งานตลับนี้
             </button>
           </div>
         </form>

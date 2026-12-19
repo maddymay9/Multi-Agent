@@ -5,6 +5,15 @@
   :root {
     color-scheme: dark;
     font-family: 'Plus Jakarta Sans', 'Noto Sans Thai', system-ui, -apple-system, sans-serif;
+    --studio-bg-deep: #080d1a;
+    --studio-bg-app: #0b1120;
+    --studio-bg-panel: #0d1424;
+    --studio-bg-main: #0f172a;
+    --studio-bg-card: #162033;
+    --studio-border: rgba(30, 41, 59, 0.92);
+    --studio-text-main: #f1f5f9;
+    --studio-text-body: #e2e8f0;
+    --studio-text-muted: #94a3b8;
   }
 
   code,
@@ -16,10 +25,183 @@
   body {
     margin: 0;
     overflow: hidden;
-    background-color: #0b1120;
-    color: #e2e8f0;
+    background-color: var(--studio-bg-app);
+    color: var(--studio-text-body);
   }
 }
+
+/* =========================================================
+   Multi-Theme Palette Overrides (6 Curated Studio Themes)
+   ========================================================= */
+
+/* Nord Frost */
+html[data-theme="nord"] {
+  --studio-bg-deep: #181e28;
+  --studio-bg-app: #1d2430;
+  --studio-bg-panel: #242b38;
+  --studio-bg-main: #293140;
+  --studio-bg-card: #313a4b;
+}
+html[data-theme="nord"] .bg-\[\#080D1A\] { background-color: #181e28 !important; }
+html[data-theme="nord"] .bg-\[\#0B1120\],
+html[data-theme="nord"] .bg-\[\#0B1120\]\/80,
+html[data-theme="nord"] .bg-\[\#0B1120\]\/90,
+html[data-theme="nord"] .bg-\[\#0B1120\]\/70 { background-color: #1d2430 !important; }
+html[data-theme="nord"] .bg-\[\#0D1424\],
+html[data-theme="nord"] .bg-\[\#0D1424\]\/70,
+html[data-theme="nord"] .bg-\[\#0D1424\]\/90,
+html[data-theme="nord"] .bg-\[\#0D1424\]\/95 { background-color: #242b38 !important; }
+html[data-theme="nord"] .bg-\[\#0F172A\],
+html[data-theme="nord"] .bg-\[\#0F172A\]\/85 { background-color: #293140 !important; }
+html[data-theme="nord"] .bg-\[\#162033\],
+html[data-theme="nord"] .bg-\[\#162033\]\/75,
+html[data-theme="nord"] .bg-\[\#162033\]\/90 { background-color: #313a4b !important; }
+
+/* Tokyo Violet */
+html[data-theme="tokyo"] {
+  --studio-bg-deep: #0e0c16;
+  --studio-bg-app: #13111c;
+  --studio-bg-panel: #181524;
+  --studio-bg-main: #1b1829;
+  --studio-bg-card: #242038;
+}
+html[data-theme="tokyo"] .bg-\[\#080D1A\] { background-color: #0e0c16 !important; }
+html[data-theme="tokyo"] .bg-\[\#0B1120\],
+html[data-theme="tokyo"] .bg-\[\#0B1120\]\/80,
+html[data-theme="tokyo"] .bg-\[\#0B1120\]\/90,
+html[data-theme="tokyo"] .bg-\[\#0B1120\]\/70 { background-color: #13111c !important; }
+html[data-theme="tokyo"] .bg-\[\#0D1424\],
+html[data-theme="tokyo"] .bg-\[\#0D1424\]\/70,
+html[data-theme="tokyo"] .bg-\[\#0D1424\]\/90,
+html[data-theme="tokyo"] .bg-\[\#0D1424\]\/95 { background-color: #181524 !important; }
+html[data-theme="tokyo"] .bg-\[\#0F172A\],
+html[data-theme="tokyo"] .bg-\[\#0F172A\]\/85 { background-color: #1b1829 !important; }
+html[data-theme="tokyo"] .bg-\[\#162033\],
+html[data-theme="tokyo"] .bg-\[\#162033\]\/75,
+html[data-theme="tokyo"] .bg-\[\#162033\]\/90 { background-color: #242038 !important; }
+
+/* Espresso Warm */
+html[data-theme="espresso"] {
+  --studio-bg-deep: #110e0b;
+  --studio-bg-app: #16120f;
+  --studio-bg-panel: #1c1713;
+  --studio-bg-main: #211b16;
+  --studio-bg-card: #2b231d;
+}
+html[data-theme="espresso"] .bg-\[\#080D1A\] { background-color: #110e0b !important; }
+html[data-theme="espresso"] .bg-\[\#0B1120\],
+html[data-theme="espresso"] .bg-\[\#0B1120\]\/80,
+html[data-theme="espresso"] .bg-\[\#0B1120\]\/90,
+html[data-theme="espresso"] .bg-\[\#0B1120\]\/70 { background-color: #16120f !important; }
+html[data-theme="espresso"] .bg-\[\#0D1424\],
+html[data-theme="espresso"] .bg-\[\#0D1424\]\/70,
+html[data-theme="espresso"] .bg-\[\#0D1424\]\/90,
+html[data-theme="espresso"] .bg-\[\#0D1424\]\/95 { background-color: #1c1713 !important; }
+html[data-theme="espresso"] .bg-\[\#0F172A\],
+html[data-theme="espresso"] .bg-\[\#0F172A\]\/85 { background-color: #211b16 !important; }
+html[data-theme="espresso"] .bg-\[\#162033\],
+html[data-theme="espresso"] .bg-\[\#162033\]\/75,
+html[data-theme="espresso"] .bg-\[\#162033\]\/90 { background-color: #2b231d !important; }
+
+/* Forest Terminal */
+html[data-theme="forest"] {
+  --studio-bg-deep: #07100d;
+  --studio-bg-app: #0b1512;
+  --studio-bg-panel: #0f1d18;
+  --studio-bg-main: #12231d;
+  --studio-bg-card: #182e26;
+}
+html[data-theme="forest"] .bg-\[\#080D1A\] { background-color: #07100d !important; }
+html[data-theme="forest"] .bg-\[\#0B1120\],
+html[data-theme="forest"] .bg-\[\#0B1120\]\/80,
+html[data-theme="forest"] .bg-\[\#0B1120\]\/90,
+html[data-theme="forest"] .bg-\[\#0B1120\]\/70 { background-color: #0b1512 !important; }
+html[data-theme="forest"] .bg-\[\#0D1424\],
+html[data-theme="forest"] .bg-\[\#0D1424\]\/70,
+html[data-theme="forest"] .bg-\[\#0D1424\]\/90,
+html[data-theme="forest"] .bg-\[\#0D1424\]\/95 { background-color: #0f1d18 !important; }
+html[data-theme="forest"] .bg-\[\#0F172A\],
+html[data-theme="forest"] .bg-\[\#0F172A\]\/85 { background-color: #12231d !important; }
+html[data-theme="forest"] .bg-\[\#162033\],
+html[data-theme="forest"] .bg-\[\#162033\]\/75,
+html[data-theme="forest"] .bg-\[\#162033\]\/90 { background-color: #182e26 !important; }
+
+/* Paper Light Mode (Crisp Warm Daylight Theme) */
+html[data-theme="paper"] {
+  color-scheme: light;
+  --studio-bg-deep: #f1f5f9;
+  --studio-bg-app: #f8fafc;
+  --studio-bg-panel: #f1f5f9;
+  --studio-bg-main: #ffffff;
+  --studio-bg-card: #f8fafc;
+  --studio-text-main: #0f172a;
+  --studio-text-body: #1e293b;
+  --studio-text-muted: #64748b;
+}
+html[data-theme="paper"] body {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+html[data-theme="paper"] .bg-\[\#080D1A\] { background-color: #f1f5f9 !important; }
+html[data-theme="paper"] .bg-\[\#0B1120\],
+html[data-theme="paper"] .bg-\[\#0B1120\]\/80,
+html[data-theme="paper"] .bg-\[\#0B1120\]\/90,
+html[data-theme="paper"] .bg-\[\#0B1120\]\/70 { background-color: #f8fafc !important; }
+html[data-theme="paper"] .bg-\[\#0D1424\],
+html[data-theme="paper"] .bg-\[\#0D1424\]\/70,
+html[data-theme="paper"] .bg-\[\#0D1424\]\/90,
+html[data-theme="paper"] .bg-\[\#0D1424\]\/95 { background-color: #f1f5f9 !important; }
+html[data-theme="paper"] .bg-\[\#0F172A\],
+html[data-theme="paper"] .bg-\[\#0F172A\]\/85,
+html[data-theme="paper"] .bg-\[\#0F172A\]\/95 { background-color: #ffffff !important; }
+html[data-theme="paper"] .bg-\[\#111A2E\] { background-color: #eef2f6 !important; }
+html[data-theme="paper"] .bg-\[\#162033\],
+html[data-theme="paper"] .bg-\[\#162033\]\/75,
+html[data-theme="paper"] .bg-\[\#162033\]\/90 { background-color: #f8fafc !important; }
+html[data-theme="paper"] .bg-slate-900,
+html[data-theme="paper"] .bg-slate-900\/40,
+html[data-theme="paper"] .bg-slate-900\/50,
+html[data-theme="paper"] .bg-slate-900\/60,
+html[data-theme="paper"] .bg-slate-900\/70,
+html[data-theme="paper"] .bg-slate-900\/90 { background-color: #eef2f7 !important; }
+html[data-theme="paper"] .bg-slate-800,
+html[data-theme="paper"] .bg-slate-800\/60,
+html[data-theme="paper"] .bg-slate-800\/70,
+html[data-theme="paper"] .bg-slate-800\/75,
+html[data-theme="paper"] .bg-slate-800\/80,
+html[data-theme="paper"] .bg-slate-800\/95 { background-color: #e2e8f0 !important; }
+html[data-theme="paper"] .border-slate-800,
+html[data-theme="paper"] .border-slate-800\/80,
+html[data-theme="paper"] .border-slate-800\/90,
+html[data-theme="paper"] .border-slate-700,
+html[data-theme="paper"] .border-slate-700\/70,
+html[data-theme="paper"] .border-slate-700\/80,
+html[data-theme="paper"] .border-slate-700\/90 { border-color: #cbd5e1 !important; }
+html[data-theme="paper"] .divide-slate-800\/80 > :not(:first-child),
+html[data-theme="paper"] .divide-slate-800\/70 > :not(:first-child) { border-color: #e2e8f0 !important; }
+html[data-theme="paper"] .text-slate-50,
+html[data-theme="paper"] .text-slate-100 { color: #0f172a !important; }
+html[data-theme="paper"] .text-slate-200 { color: #1e293b !important; }
+html[data-theme="paper"] .text-slate-300 { color: #334155 !important; }
+html[data-theme="paper"] .text-slate-400 { color: #475569 !important; }
+html[data-theme="paper"] .text-slate-500 { color: #64748b !important; }
+html[data-theme="paper"] .text-sky-200,
+html[data-theme="paper"] .text-sky-300 { color: #0369a1 !important; }
+html[data-theme="paper"] .text-violet-200,
+html[data-theme="paper"] .text-violet-300 { color: #6d28d9 !important; }
+html[data-theme="paper"] .text-fuchsia-200,
+html[data-theme="paper"] .text-fuchsia-300 { color: #a21caf !important; }
+html[data-theme="paper"] .text-emerald-200,
+html[data-theme="paper"] .text-emerald-300 { color: #047857 !important; }
+html[data-theme="paper"] .text-amber-200,
+html[data-theme="paper"] .text-amber-300 { color: #b45309 !important; }
+html[data-theme="paper"] .text-rose-200,
+html[data-theme="paper"] .text-rose-300 { color: #be123c !important; }
+
+/* Chat font sizing helpers */
+.studio-font-sm { font-size: 13px; }
+.studio-font-md { font-size: 14px; }
+.studio-font-lg { font-size: 15.5px; }
 
 /* Refined IDE scrollbars */
 ::-webkit-scrollbar {
@@ -32,12 +214,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.2);
+  background: rgba(148, 163, 184, 0.24);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.38);
+  background: rgba(148, 163, 184, 0.44);
 }
 
 /* Smooth message reveal */

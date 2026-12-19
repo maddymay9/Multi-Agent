@@ -1,19 +1,28 @@
 import {
+  ApiPreset,
   ApiSettings,
+  ApiUsageRecord,
   ChatMessage,
+  SkillItem,
+  StudioThemeId,
   TeamPreset,
   TeamWorkspace,
+  UiPreferences,
   WorkshopPhase,
   WorkspaceBackupPayload,
 } from '../types';
 import { createInitialWorkspace, DEFAULT_TEAMS } from '../data/presets';
 import { DEFAULT_FALLBACK_MODELS } from '../services/geminiService';
+import { BUILTIN_SKILLS } from '../data/skills';
 
 const STORAGE_KEYS = {
   API_SETTINGS: 'ma_studio_api_settings_v1',
   TEAMS: 'ma_studio_teams_v1',
   WORKSPACES: 'ma_studio_workspaces_v1',
   ACTIVE_TEAM_ID: 'ma_studio_active_team_v1',
+  SKILLS: 'ma_studio_skills_v1',
+  UI_PREFS: 'ma_studio_ui_prefs_v1',
+  USAGE_RECORDS: 'ma_studio_usage_records_v1',
 };
 
 const VALID_PHASES: WorkshopPhase[] = [
@@ -23,6 +32,66 @@ const VALID_PHASES: WorkshopPhase[] = [
   'blueprint',
   'production',
 ];
+
+const VALID_THEMES: StudioThemeId[] = [
+  'midnight',
+  'paper',
+  'nord',
+  'tokyo',
+  'espresso',
+  'forest',
+];
+
+export const DEFAULT_UI_PREFS: UiPreferences = {
+  theme: 'midnight',
+  fontSize: 'md',
+  density: 'cozy',
+  zenMode: false,
+  foldLongMessages: false,
+};
+
+function ensureDefaultPresets(settings: ApiSettings): ApiSettings {
+  const existing = Array.isArray(settings.presets) ? settings.presets : [];
+  if (existing.length > 0) {
+    const activeId =
+      settings.activePresetId && existing.some((p) => p.id === settings.activePresetId)
+        ? settings.activePresetId
+        : existing[0].id;
+    const fallbackId =
+      settings.fallbackPresetId && existing.some((p) => p.id === settings.fallbackPresetId)
+        ? settings.fallbackPresetId
+        : undefined;
+    return {
+      ...settings,
+      presets: existing,
+      activePresetId: activeId,
+      fallbackPresetId: fallbackId,
+    };
+  }
+
+  const defaultPreset: ApiPreset = {
+    id: 'preset-default-main',
+    name:
+      settings.provider === 'openai-compatible'
+        ? 'Proxy หลัก'
+        : `Gemini (${settings.selectedModel})`,
+    provider: settings.provider,
+    baseUrl: settings.baseUrl,
+    apiKey: settings.apiKey,
+    selectedModel: settings.selectedModel,
+    syncedModels: settings.syncedModels,
+    lastTestedAt: settings.lastTestedAt,
+    lastTestStatus: settings.lastTestStatus,
+    lastTestLatencyMs: settings.lastTestLatencyMs,
+    lastTestMessage: settings.lastTestMessage,
+  };
+
+  return {
+    ...settings,
+    presets: [defaultPreset],
+    activePresetId: defaultPreset.id,
+  };
+}
 
 export function loadApiSettings(): ApiSettings {
   try {
@@ -35,7 +104,7 @@ export function loadApiSettings(): ApiSettings {
         parsed.selectedModel !== 'gemini-2.5-flash'
           ? parsed.selectedModel
           : DEFAULT_FALLBACK_MODELS[0].id;
-      return {
+      const base: ApiSettings = {
         provider:
           parsed.provider === 'openai-compatible' ? 'openai-compatible' : 'gemini',
         baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '',
@@ -49,23 +118,29 @@ export function loadApiSettings(): ApiSettings {
         lastTestStatus: parsed.lastTestStatus,
         lastTestLatencyMs: parsed.lastTestLatencyMs,
         lastTestMessage: parsed.lastTestMessage,
+        presets: Array.isArray(parsed.presets) ? parsed.presets : undefined,
+        activePresetId:
+          typeof parsed.activePresetId === 'string' ? parsed.activePresetId : undefined,
+        fallbackPresetId:
+          typeof parsed.fallbackPresetId === 'string' ? parsed.fallbackPresetId : undefined,
       };
+      return ensureDefaultPresets(base);
     }
   } catch {
     // ignore storage parse error
   }
-  return {
+  return ensureDefaultPresets({
     provider: 'gemini',
     baseUrl: '',
     apiKey: '',
     selectedModel: DEFAULT_FALLBACK_MODELS[0].id,
     syncedModels: DEFAULT_FALLBACK_MODELS,
-  };
+  });
 }
 
 export function saveApiSettings(settings: ApiSettings): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.API_SETTINGS, JSON.stringify(settings));
+    localStorage.setItem(STORAGE_KEYS.API_SETTINGS, JSON.stringify(ensureDefaultPresets(settings)));
   } catch {
     // ignore quota error
   }
@@ -188,11 +263,40 @@ export function loadWorkspaces(teams: TeamPreset[]): Record<string, TeamWorkspac
   return result;
 }
 
+/**
+ * Quota-safe localStorage writer.
+ * Full multi-MB Workbench files are always persisted in IndexedDB (idbStorage.ts),
+ * so if localStorage hits quota we automatically store lightweight metadata stubs for huge files.
+ */
 export function saveWorkspaces(workspaces: Record<string, TeamWorkspace>): void {
   try {
     localStorage.setItem(STORAGE_KEYS.WORKSPACES, JSON.stringify(workspaces));
+    return;
   } catch {
-    // ignore
+    // Fallback: strip large file payloads (> 28KB) from localStorage mirror; IndexedDB holds full files
+  }
+
+  try {
+    const slim: Record<string, TeamWorkspace> = {};
+    for (const [teamId, ws] of Object.entries(workspaces)) {
+      slim[teamId] = {
+        ...ws,
+        files: ws.files.map((f) => {
+          if (f.content.length <= 28000) return f;
+          return {
+            ...f,
+            content: f.content.slice(0, 2000),
+            versions: f.versions.slice(-1).map((v) => ({
+              ...v,
+              content: v.content.slice(0, 2000),
+            })),
+          };
+        }),
+      };
+    }
+    localStorage.setItem(STORAGE_KEYS.WORKSPACES, JSON.stringify(slim));
+  } catch {
+    // ignore if even slim exceeds storage
   }
 }
 
@@ -216,17 +320,144 @@ export function saveActiveTeamId(teamId: string): void {
   }
 }
 
+export function loadSkills(): SkillItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SKILLS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const byId = new Map<string, SkillItem>();
+        for (const b of BUILTIN_SKILLS) {
+          byId.set(b.id, b);
+        }
+        for (const item of parsed as SkillItem[]) {
+          if (item && typeof item.id === 'string' && typeof item.slug === 'string') {
+            byId.set(item.id, item);
+          }
+        }
+        return Array.from(byId.values());
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return BUILTIN_SKILLS;
+}
+
+export function saveSkills(skills: SkillItem[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SKILLS, JSON.stringify(skills));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadUiPrefs(): UiPreferences {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.UI_PREFS);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<UiPreferences>;
+      return {
+        theme:
+          parsed.theme && VALID_THEMES.includes(parsed.theme)
+            ? parsed.theme
+            : DEFAULT_UI_PREFS.theme,
+        fontSize:
+          parsed.fontSize === 'sm' || parsed.fontSize === 'md' || parsed.fontSize === 'lg'
+            ? parsed.fontSize
+            : DEFAULT_UI_PREFS.fontSize,
+        density:
+          parsed.density === 'compact' || parsed.density === 'cozy'
+            ? parsed.density
+            : DEFAULT_UI_PREFS.density,
+        zenMode: Boolean(parsed.zenMode),
+        foldLongMessages: Boolean(parsed.foldLongMessages),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_UI_PREFS;
+}
+
+export function saveUiPrefs(prefs: UiPreferences): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.UI_PREFS, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadUsageRecords(): ApiUsageRecord[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.USAGE_RECORDS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.slice(0, 300);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function saveUsageRecords(records: ApiUsageRecord[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.USAGE_RECORDS, JSON.stringify(records.slice(0, 300)));
+  } catch {
+    // ignore
+  }
+}
+
+export interface BackupSelectionOptions {
+  includeChatsAndTeams: boolean;
+  includeBible: boolean;
+  includeFiles: boolean;
+  includeSkillsAndUi: boolean;
+  includeApiSettings: boolean;
+}
+
 export function createWorkspaceBackup(params: {
   teams: TeamPreset[];
   workspaces: Record<string, TeamWorkspace>;
   activeTeamId: string;
+  skills?: SkillItem[];
+  uiPrefs?: UiPreferences;
+  apiSettings?: ApiSettings;
+  usageRecords?: ApiUsageRecord[];
+  options?: BackupSelectionOptions;
 }): WorkspaceBackupPayload {
+  const opts: BackupSelectionOptions = params.options ?? {
+    includeChatsAndTeams: true,
+    includeBible: true,
+    includeFiles: true,
+    includeSkillsAndUi: true,
+    includeApiSettings: false,
+  };
+
+  const filteredWorkspaces: Record<string, TeamWorkspace> = {};
+  for (const [teamId, ws] of Object.entries(params.workspaces)) {
+    filteredWorkspaces[teamId] = {
+      ...ws,
+      sessions: opts.includeChatsAndTeams ? ws.sessions : [ws.sessions[0]].filter(Boolean),
+      bible: opts.includeBible ? ws.bible : [],
+      files: opts.includeFiles ? ws.files : [],
+      activeFileId: opts.includeFiles ? ws.activeFileId : null,
+    };
+  }
+
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: Date.now(),
     teams: params.teams,
-    workspaces: params.workspaces,
+    workspaces: filteredWorkspaces,
     activeTeamId: params.activeTeamId,
+    skills: opts.includeSkillsAndUi ? params.skills : undefined,
+    uiPrefs: opts.includeSkillsAndUi ? params.uiPrefs : undefined,
+    apiSettings: opts.includeApiSettings ? params.apiSettings : undefined,
+    usageRecords: opts.includeSkillsAndUi ? params.usageRecords : undefined,
   };
 }
 
@@ -261,10 +492,84 @@ export function parseWorkspaceBackup(rawJson: string): WorkspaceBackupPayload {
       : teams[0].id;
 
   return {
-    schemaVersion: 2,
+    schemaVersion: parsed.schemaVersion === 3 ? 3 : 2,
     exportedAt: typeof parsed.exportedAt === 'number' ? parsed.exportedAt : Date.now(),
     teams,
     workspaces: normalizedWorkspaces,
     activeTeamId,
+    skills: Array.isArray(parsed.skills) ? (parsed.skills as SkillItem[]) : undefined,
+    uiPrefs:
+      parsed.uiPrefs && typeof parsed.uiPrefs === 'object'
+        ? (parsed.uiPrefs as UiPreferences)
+        : undefined,
+    apiSettings:
+      parsed.apiSettings && typeof parsed.apiSettings === 'object'
+        ? ensureDefaultPresets(parsed.apiSettings as ApiSettings)
+        : undefined,
+    usageRecords: Array.isArray(parsed.usageRecords)
+      ? (parsed.usageRecords as ApiUsageRecord[])
+      : undefined,
+  };
+}
+
+export function mergeBackupIntoCurrent(
+  current: {
+    teams: TeamPreset[];
+    workspaces: Record<string, TeamWorkspace>;
+    skills: SkillItem[];
+  },
+  incoming: WorkspaceBackupPayload
+): {
+  teams: TeamPreset[];
+  workspaces: Record<string, TeamWorkspace>;
+  skills: SkillItem[];
+} {
+  // Merge teams by ID
+  const teamMap = new Map<string, TeamPreset>();
+  for (const t of current.teams) teamMap.set(t.id, t);
+  for (const t of incoming.teams) {
+    if (!teamMap.has(t.id)) teamMap.set(t.id, t);
+  }
+  const mergedTeams = Array.from(teamMap.values());
+
+  // Merge workspaces (append non-duplicate sessions, files, bible items)
+  const mergedWorkspaces: Record<string, TeamWorkspace> = { ...current.workspaces };
+  for (const [teamId, incWs] of Object.entries(incoming.workspaces)) {
+    const curWs = mergedWorkspaces[teamId];
+    if (!curWs) {
+      mergedWorkspaces[teamId] = incWs;
+      continue;
+    }
+
+    const existingSessionIds = new Set(curWs.sessions.map((s) => s.id));
+    const addedSessions = incWs.sessions.filter((s) => !existingSessionIds.has(s.id));
+
+    const existingFileNames = new Set(curWs.files.map((f) => f.filename.toLowerCase()));
+    const addedFiles = incWs.files.filter(
+      (f) => !existingFileNames.has(f.filename.toLowerCase())
+    );
+
+    const existingBibleIds = new Set(curWs.bible.map((b) => b.id));
+    const addedBible = incWs.bible.filter((b) => !existingBibleIds.has(b.id));
+
+    mergedWorkspaces[teamId] = {
+      ...curWs,
+      sessions: [...curWs.sessions, ...addedSessions],
+      files: [...curWs.files, ...addedFiles],
+      bible: [...curWs.bible, ...addedBible],
+    };
+  }
+
+  // Merge skills by ID
+  const skillMap = new Map<string, SkillItem>();
+  for (const s of current.skills) skillMap.set(s.id, s);
+  for (const s of incoming.skills || []) {
+    if (!skillMap.has(s.id)) skillMap.set(s.id, s);
+  }
+
+  return {
+    teams: mergedTeams,
+    workspaces: mergedWorkspaces,
+    skills: Array.from(skillMap.values()),
   };
 }

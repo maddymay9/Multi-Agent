@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, FilePlus2 } from 'lucide-react';
+import { MermaidBlock } from './MermaidBlock';
 
 interface MarkdownRendererProps {
   content: string;
@@ -199,14 +200,26 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         i++;
       }
       if (i < lines.length) i++; // skip closing fence
-      elements.push(
-        <CodeBlockCard
-          key={blockKey++}
-          code={codeLines.join('\n')}
-          lang={lang}
-          onSaveCodeToFile={onSaveCodeToFile}
-        />
-      );
+      const rawBlock = codeLines.join('\n');
+      const normalizedLang = lang.toLowerCase();
+      if (normalizedLang === 'mermaid' || normalizedLang === 'mmd') {
+        elements.push(
+          <MermaidBlock
+            key={blockKey++}
+            code={rawBlock}
+            onSaveCodeToFile={onSaveCodeToFile}
+          />
+        );
+      } else {
+        elements.push(
+          <CodeBlockCard
+            key={blockKey++}
+            code={rawBlock}
+            lang={lang}
+            onSaveCodeToFile={onSaveCodeToFile}
+          />
+        );
+      }
       continue;
     }
 

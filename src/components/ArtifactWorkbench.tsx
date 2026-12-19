@@ -22,12 +22,23 @@ import {
   Check,
   Trash2,
   Sliders,
+  Folder,
+  FolderOpen,
+  FolderTree,
+  Archive,
+  Gauge,
+  ChevronRight,
+  ChevronDown,
 } from 'lucide-react';
 import { ProjectFile, SelectionSnippet, WorkbenchViewMode } from '../types';
 import { computeLineDiff } from '../utils/diff';
 import { detectLanguage, TOKEN_CLASSES, tokenizeLine } from '../utils/syntax';
 import { estimateTextTokens, formatTokenCount } from '../utils/tokens';
+import { isLargeFile } from '../utils/largeFileEngine';
+import { downloadProjectAsZip } from '../utils/exporters';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { MermaidBlock } from './MermaidBlock';
+import { VirtualizedCodeEditor } from './VirtualizedCodeEditor';
 
 interface ArtifactWorkbenchProps {
   files: ProjectFile[];
@@ -35,6 +46,7 @@ interface ArtifactWorkbenchProps {
   contextFileIds?: string[] | null;
   totalContextTokens: number;
   viewMode: WorkbenchViewMode;
+  teamName?: string;
   onChangeViewMode: (mode: WorkbenchViewMode) => void;
   onSelectFile: (fileId: string) => void;
   onCreateFile: (filename: string) => void;
@@ -54,7 +66,7 @@ function getFileIcon(filename: string) {
   if (lower.endsWith('.json')) return <FileJson className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
   if (lower.endsWith('.html') || lower.endsWith('.htm'))
     return <Globe className="h-3.5 w-3.5 text-emerald-400 shrink-0" />;
-  if (lower.endsWith('.md') || lower.endsWith('.txt'))
+  if (lower.endsWith('.md') || lower.endsWith('.txt') || lower.endsWith('.mmd'))
     return <FileText className="h-3.5 w-3.5 text-sky-400 shrink-0" />;
   return <FileCode2 className="h-3.5 w-3.5 text-violet-400 shrink-0" />;
 }
@@ -67,12 +79,45 @@ function formatVersionTime(ts: number): string {
   });
 }
 
+interface FolderNode {
+  name: string;
+  path: string;
+  folders: Map<string, FolderNode>;
+  files: ProjectFile[];
+}
+
+function buildVirtualFolderTree(files: ProjectFile[]): FolderNode {
+  const root: FolderNode = { name: '', path: '', folders: new Map(), files: [] };
+  for (const f of files) {
+    const clean = f.filename.replace(/^\/+/, '');
+    const parts = clean.split('/').filter(Boolean);
+    if (parts.length <= 1) {
+      root.files.push(f);
+      continue;
+    }
+    let current = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      const nextPath = current.path ? `${current.path}/${seg}` : seg;
+      let child = current.folders.get(seg);
+      if (!child) {
+        child = { name: seg, path: nextPath, folders: new Map(), files: [] };
+        current.folders.set(seg, child);
+      }
+      current = child;
+    }
+    current.files.push(f);
+  }
+  return root;
+}
+
 export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   files,
   activeFileId,
   contextFileIds,
   totalContextTokens,
   viewMode,
+  teamName = 'project',
   onChangeViewMode,
   onSelectFile,
   onCreateFile,
@@ -91,6 +136,12 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     [files, activeFileId]
   );
 
+  const [showFolderTree, setShowFolderTree] = useState(false);
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [isZipping, setIsZipping] = useState(false);
+  const [forceVirtualMode, setForceVirtualMode] = useState<boolean | null>(null);
+
   const [isCreatingFile, setIsCreatingFile] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [newFilename, setNewFilename] = useState('');
@@ -103,7 +154,6 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // Selection-to-Chat floating toolbar state
   const [selectionState, setSelectionState] = useState<{
     snippet: SelectionSnippet;
     x: number;
@@ -118,6 +168,16 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   const versionMenuRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
 
+  const folderTree = useMemo(() => buildVirtualFolderTree(files), [files]);
+  const hasAnyFolders = folderTree.folders.size > 0;
+
+  // Auto-open folder tree if project actually uses subfolders
+  useEffect(() => {
+    if (hasAnyFolders) {
+      setShowFolderTree(true);
+    }
+  }, [hasAnyFolders]);
+
   const isFileInContext = (fileId: string) =>
     contextFileIds === null || contextFileIds === undefined
       ? true
@@ -125,15 +185,14 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
 
   const selectedContextCount = files.filter((f) => isFileInContext(f.id)).length;
 
-  // Clear transient states when active file switches
   useEffect(() => {
     setJsonStatus(null);
     setSelectionState(null);
     setShowVersionMenu(false);
     setDiffBaseVersion(null);
+    setForceVirtualMode(null);
   }, [activeFile?.id]);
 
-  // Close dropdowns on outside click
   useEffect(() => {
     if (!showVersionMenu && !showContextMenu) return;
     const handleOutside = (e: MouseEvent) => {
@@ -164,6 +223,10 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     activeFile && latestVersion && activeFile.content !== latestVersion.content
   );
 
+  const activeIsLarge = Boolean(activeFile && isLargeFile(activeFile.content));
+  const useVirtualizedEditor =
+    forceVirtualMode !== null ? forceVirtualMode : activeIsLarge;
+
   const isJsonFile = Boolean(
     activeFile && activeFile.filename.toLowerCase().endsWith('.json')
   );
@@ -177,23 +240,25 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
       (activeFile.filename.toLowerCase().endsWith('.md') ||
         activeFile.filename.toLowerCase().endsWith('.markdown'))
   );
+  const isMermaidFile = Boolean(
+    activeFile &&
+      (activeFile.filename.toLowerCase().endsWith('.mmd') ||
+        activeFile.filename.toLowerCase().endsWith('.mermaid'))
+  );
 
-  // Compute lines and tokens for Code Editor
+  // Skip heavy tokenizing when file is in Virtualized Large-File Mode
   const editorLines = useMemo(() => {
-    if (!activeFile) return [];
+    if (!activeFile || useVirtualizedEditor) return [];
     const lang = detectLanguage(activeFile.filename);
     return activeFile.content.split('\n').map((line) => tokenizeLine(line, lang));
-  }, [activeFile]);
+  }, [activeFile, useVirtualizedEditor]);
 
-  // Compute Diff
   const diffComparison = useMemo(() => {
     if (!activeFile) return null;
     const versions = activeFile.versions;
     if (versions.length === 0) return null;
 
-    // Default base: if user has unsaved manual edits, compare against latest saved version;
-    // otherwise compare against previous version (v_{n-1}) vs latest version (v_n)
-    let baseVerObj =
+    const baseVerObj =
       diffBaseVersion !== null
         ? versions.find((v) => v.version === diffBaseVersion) || versions[0]
         : hasUnsavedManualChanges
@@ -293,11 +358,28 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   };
 
   const handleUploadPicked = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      onUploadFile(file);
+    const list = e.target.files;
+    if (list && list.length > 0) {
+      Array.from(list).forEach((f) => onUploadFile(f));
     }
     e.target.value = '';
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    if (!isDraggingOver) setIsDraggingOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+    setIsDraggingOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingOver(false);
+    const dropped = Array.from(e.dataTransfer.files || []);
+    dropped.forEach((f) => onUploadFile(f));
   };
 
   const handleDownloadActiveFile = () => {
@@ -306,11 +388,21 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = activeFile.filename;
+    link.download = activeFile.filename.split('/').pop() || activeFile.filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadZip = async () => {
+    if (files.length === 0 || isZipping) return;
+    setIsZipping(true);
+    try {
+      await downloadProjectAsZip(teamName, files);
+    } finally {
+      setIsZipping(false);
+    }
   };
 
   const handleValidateAndFormatJson = () => {
@@ -342,11 +434,136 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     }
   };
 
+  const renderFolderNode = (node: FolderNode, depth = 0): React.ReactNode => {
+    const sortedFolders = Array.from(node.folders.values()).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    const sortedFiles = [...node.files].sort((a, b) => a.filename.localeCompare(b.filename));
+
+    return (
+      <div key={node.path || 'root'}>
+        {sortedFolders.map((sub) => {
+          const isCollapsed = Boolean(collapsedFolders[sub.path]);
+          return (
+            <div key={sub.path}>
+              <div
+                style={{ paddingLeft: `${8 + depth * 12}px` }}
+                className="group flex items-center justify-between gap-1 rounded px-1.5 py-1 text-[11.5px] text-slate-300 hover:bg-slate-800/60"
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsedFolders((prev) => ({ ...prev, [sub.path]: !prev[sub.path] }))
+                  }
+                  className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                >
+                  {isCollapsed ? (
+                    <ChevronRight className="h-3 w-3 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3 text-slate-500 shrink-0" />
+                  )}
+                  {isCollapsed ? (
+                    <Folder className="h-3.5 w-3.5 text-amber-400/90 shrink-0" />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  )}
+                  <span className="font-mono truncate">{sub.name}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewFilename(`${sub.path}/`);
+                    setIsCreatingFile(true);
+                  }}
+                  title={`สร้างไฟล์ใหม่ในโฟลเดอร์ ${sub.path}/`}
+                  className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-slate-400 hover:text-sky-300"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+              </div>
+              {!isCollapsed && renderFolderNode(sub, depth + 1)}
+            </div>
+          );
+        })}
+
+        {sortedFiles.map((file) => {
+          const isActive = activeFile?.id === file.id;
+          const shortName = file.filename.split('/').pop() || file.filename;
+          const large = isLargeFile(file.content);
+          return (
+            <div
+              key={file.id}
+              style={{ paddingLeft: `${12 + depth * 12}px` }}
+              className={`group flex items-center justify-between gap-1 rounded pr-1.5 py-1 text-[11.5px] transition-colors ${
+                isActive
+                  ? 'bg-sky-500/20 text-sky-200 font-medium'
+                  : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => onSelectFile(file.id)}
+                className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+              >
+                {getFileIcon(file.filename)}
+                <span className="font-mono truncate">{shortName}</span>
+                {large && (
+                  <span className="rounded bg-emerald-500/20 px-1 text-[9px] font-mono text-emerald-300 shrink-0">
+                    L
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onDeleteFile(file.id)}
+                title={`ลบไฟล์ ${file.filename}`}
+                className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-slate-500 hover:text-rose-400"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
-    <section className="flex h-full flex-col bg-[#0B1120] lg:border-l border-slate-800/90 min-w-0 overflow-hidden">
+    <section
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="relative flex h-full flex-col bg-[#0B1120] lg:border-l border-slate-800/90 min-w-0 overflow-hidden"
+    >
+      {/* Drag & Drop Full Overlay */}
+      {isDraggingOver && (
+        <div className="pointer-events-none absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 border-2 border-dashed border-sky-400 bg-slate-950/85 backdrop-blur-xs">
+          <Upload className="h-9 w-9 text-sky-400 animate-bounce" />
+          <div className="text-sm font-semibold text-sky-200">
+            ปล่อยไฟล์ตรงนี้เพื่ออัปโหลดเข้า Workbench
+          </div>
+          <div className="text-xs text-slate-400">
+            รองรับหลายไฟล์พร้อมกัน และรองรับไฟล์ขนาดใหญ่ผ่าน IndexedDB
+          </div>
+        </div>
+      )}
+
       {/* File Tabs & File Operations Strip */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0D1424] px-2.5 h-13 shrink-0">
         <div className="flex items-center gap-1 overflow-x-auto min-w-0 py-1">
+          <button
+            type="button"
+            onClick={() => setShowFolderTree((p) => !p)}
+            title="เปิด/ซ่อนแถบโฟลเดอร์โปรเจค (Virtual Folder Tree)"
+            className={`rounded-md p-1.5 mr-0.5 shrink-0 transition-colors ${
+              showFolderTree
+                ? 'bg-sky-500/20 text-sky-300'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+            }`}
+          >
+            <FolderTree className="h-4 w-4" />
+          </button>
+
           {files.map((file) => {
             const isActive = activeFile?.id === file.id;
             const latest = file.versions[file.versions.length - 1];
@@ -390,7 +607,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
           })}
         </div>
 
-        {/* File Actions: New, Upload, Download, Delete All */}
+        {/* File Actions: New, Upload, Download File, Download .ZIP, Delete All */}
         <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-slate-800/80">
           <button
             type="button"
@@ -398,7 +615,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
               setIsCreatingFile((prev) => !prev);
               setConfirmClearAll(false);
             }}
-            title="สร้างไฟล์ใหม่"
+            title="สร้างไฟล์ใหม่ (พิมพ์ชื่อโฟลเดอร์ได้ เช่น docs/spec.md)"
             aria-label="สร้างไฟล์ใหม่"
             className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-sky-300 transition-colors"
           >
@@ -408,14 +625,15 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
           <input
             ref={uploadInputRef}
             type="file"
-            accept=".txt,.md,.json,.js,.html,.py"
+            multiple
+            accept=".txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.mmd,.csv,.xml,.yaml,.yml"
             onChange={handleUploadPicked}
             className="hidden"
           />
           <button
             type="button"
             onClick={() => uploadInputRef.current?.click()}
-            title="อัปโหลดไฟล์ (.txt, .md, .json, .js, .html, .py)"
+            title="อัปโหลดไฟล์ (เลือกหลายไฟล์หรือลากมาวางก็ได้)"
             aria-label="อัปโหลดไฟล์"
             className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
           >
@@ -426,11 +644,22 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
             type="button"
             onClick={handleDownloadActiveFile}
             disabled={!activeFile}
-            title="ดาวน์โหลดไฟล์นี้"
+            title="ดาวน์โหลดไฟล์ที่เปิดอยู่"
             aria-label="ดาวน์โหลดไฟล์นี้"
             className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-300 disabled:opacity-35 transition-colors"
           >
             <Download className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadZip}
+            disabled={files.length === 0 || isZipping}
+            title="ดาวน์โหลดทั้งโปรเจคเป็น .zip (คงโครงสร้างโฟลเดอร์ทั้งหมด)"
+            aria-label="ดาวน์โหลดทั้งโปรเจคเป็น .zip"
+            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-sky-300 disabled:opacity-35 transition-colors"
+          >
+            <Archive className="h-4 w-4" />
           </button>
 
           {files.length > 0 && (
@@ -488,7 +717,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
             type="text"
             value={newFilename}
             onChange={(e) => setNewFilename(e.target.value)}
-            placeholder="ชื่อไฟล์ใหม่ เช่น dialogue.json, prototype.html, notes.md"
+            placeholder="ชื่อไฟล์หรือโฟลเดอร์ เช่น docs/GDD.md, src/engine.ts, data/cards.json"
             autoFocus
             className="flex-1 rounded-md border border-slate-700 bg-[#0B1120] px-2.5 py-1 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
           />
@@ -511,10 +740,9 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
         </form>
       )}
 
-      {/* Workbench Secondary Toolbar: View Toggle, Version History, JSON Validator */}
+      {/* Workbench Secondary Toolbar */}
       {activeFile && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0F172A]/85 px-3.5 py-2 shrink-0">
-          {/* Segmented View Toggle */}
           <div className="inline-flex items-center rounded-lg border border-slate-800 bg-[#0B1120] p-0.5">
             <button
               type="button"
@@ -526,7 +754,9 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
               }`}
             >
               <Code2 className="h-3.5 w-3.5" />
-              <span>Code<span className="hidden sm:inline"> / Edit</span></span>
+              <span>
+                Code<span className="hidden sm:inline"> / Edit</span>
+              </span>
             </button>
             <button
               type="button"
@@ -550,12 +780,36 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
               }`}
             >
               <GitCompare className="h-3.5 w-3.5" />
-              <span>Diff<span className="hidden sm:inline"> View</span></span>
+              <span>
+                Diff<span className="hidden sm:inline"> View</span>
+              </span>
             </button>
           </div>
 
-          {/* Right Utilities: JSON Validate, Manual Save Version, Version History Dropdown */}
           <div className="flex items-center gap-1.5">
+            {/* Toggle Virtualized Large-File Mode */}
+            {viewMode === 'code' && (
+              <button
+                type="button"
+                onClick={() => setForceVirtualMode(!useVirtualizedEditor)}
+                title={
+                  useVirtualizedEditor
+                    ? 'กำลังใช้โหมดไฟล์ใหญ่ความเร็วสูง (Virtualized) — คลิกเพื่อสลับเป็น Editor ปกติ'
+                    : 'สลับเป็นโหมด Virtualized สำหรับค้นหา RegEx / Go-to-Line / ส่งช่วงบรรทัด'
+                }
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  useVirtualizedEditor
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                    : 'border-slate-700/80 bg-slate-800/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Gauge className="h-3 w-3" />
+                <span className="hidden sm:inline">
+                  {useVirtualizedEditor ? 'Large Mode' : 'Virtual'}
+                </span>
+              </button>
+            )}
+
             {isJsonFile && (
               <button
                 type="button"
@@ -563,7 +817,9 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 sm:px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/20 transition-colors whitespace-nowrap"
               >
                 <Braces className="h-3.5 w-3.5" />
-                <span><span className="hidden sm:inline">Validate & </span>Format JSON</span>
+                <span>
+                  <span className="hidden sm:inline">Validate & </span>Format JSON
+                </span>
               </button>
             )}
 
@@ -645,6 +901,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                   <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/80">
                     {files.map((file) => {
                       const checked = isFileInContext(file.id);
+                      const large = isLargeFile(file.content);
                       const fileToks = estimateTextTokens(file.content);
                       return (
                         <label
@@ -667,8 +924,8 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                               {file.filename}
                             </span>
                           </div>
-                          <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
-                            ~{formatTokenCount(fileToks)} tok
+                          <span className="font-mono text-[10.5px] text-slate-500 tabular-nums shrink-0">
+                            {large ? 'Outline' : `~${formatTokenCount(fileToks)} tok`}
                           </span>
                         </label>
                       );
@@ -737,9 +994,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                               </button>
                             )}
                           </div>
-                          <div className="text-xs text-slate-300 leading-snug">
-                            {ver.summary}
-                          </div>
+                          <div className="text-xs text-slate-300 leading-snug">{ver.summary}</div>
                           <div className="text-[11px] text-slate-500">โดย {ver.author}</div>
                         </div>
                       );
@@ -779,241 +1034,279 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
         </div>
       )}
 
-      {/* Main Artifact Body */}
-      {!activeFile ? (
-        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <FileCode2 className="h-9 w-9 text-slate-600 mb-3" />
-          <p className="text-sm font-medium text-slate-300">ยังไม่มีไฟล์ในโปรเจคนี้</p>
-          <p className="mt-1 text-xs text-slate-500 max-w-xs">
-            สร้างไฟล์ใหม่ อัปโหลดไฟล์ หรือสั่งให้ทีม AI สร้าง Artifact ให้จากช่องแชท
-          </p>
-          <button
-            type="button"
-            onClick={() => setIsCreatingFile(true)}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>สร้างไฟล์แรก</span>
-          </button>
-        </div>
-      ) : viewMode === 'code' ? (
-        /* CODE / EDIT MODE */
-        <div
-          ref={editorContainerRef}
-          className="relative flex flex-1 min-h-0 overflow-hidden bg-[#080D1A]"
-        >
-          {/* Line Number Gutter */}
-          <div
-            ref={gutterRef}
-            aria-hidden="true"
-            className="w-12 shrink-0 overflow-hidden border-r border-slate-800/80 bg-[#0B1120] py-3.5 pr-3 text-right font-mono text-[12px] leading-[21px] text-slate-600 select-none tabular-nums"
-          >
-            {editorLines.map((_, idx) => (
-              <div key={idx}>{idx + 1}</div>
-            ))}
-          </div>
-
-          {/* Synchronized Syntax Highlight Layer + Transparent Editable Textarea */}
-          <div className="relative flex-1 min-w-0 overflow-hidden">
-            <pre
-              ref={highlightPreRef}
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 m-0 overflow-hidden p-3.5 font-mono text-[13px] leading-[21px] whitespace-pre"
-            >
-              {editorLines.map((tokens, lineIdx) => (
-                <div key={lineIdx} className="min-h-[21px]">
-                  {tokens.map((tok, tIdx) => (
-                    <span key={tIdx} className={TOKEN_CLASSES[tok.type]}>
-                      {tok.value}
-                    </span>
-                  ))}
-                  {tokens.length === 1 && tokens[0].value === '' ? '\n' : null}
-                </div>
-              ))}
-            </pre>
-
-            <textarea
-              ref={textareaRef}
-              value={activeFile.content}
-              onChange={(e) => {
-                onUpdateFileContent(activeFile.id, e.target.value);
-                setJsonStatus(null);
-              }}
-              onScroll={handleEditorScroll}
-              onMouseUp={(e) => updateSelectionPopup(e.clientX, e.clientY)}
-              onTouchEnd={() => setTimeout(() => updateSelectionPopup(), 60)}
-              onSelect={() => updateSelectionPopup()}
-              onKeyUp={() => updateSelectionPopup()}
-              onKeyDown={handleEditorKeyDown}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoCorrect="off"
-              wrap="off"
-              aria-label={`แก้ไขไฟล์ ${activeFile.filename}`}
-              className="relative z-10 h-full w-full resize-none bg-transparent p-3.5 font-mono text-[13px] leading-[21px] text-transparent caret-sky-400 selection:bg-sky-500/35 focus:outline-none whitespace-pre overflow-auto"
-            />
-          </div>
-
-          {/* Selection-to-Chat Floating Action Button */}
-          {selectionState && (
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                onSendSelectionToChat(selectionState.snippet);
-                setSelectionState(null);
-              }}
-              style={{
-                left: `${selectionState.x}px`,
-                top: `${selectionState.y}px`,
-                transform: 'translateX(-50%)',
-              }}
-              className="absolute z-30 inline-flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-[#0F172A]/95 px-3 py-1.5 text-xs font-medium text-sky-200 shadow-xl hover:bg-sky-500 hover:text-slate-950 transition-colors whitespace-nowrap"
-            >
-              <MessageSquareShare className="h-3.5 w-3.5" />
-              <span>ส่งให้ทีมดู/แก้ท่อนนี้</span>
-            </button>
-          )}
-        </div>
-      ) : viewMode === 'preview' ? (
-        /* PREVIEW MODE */
-        <div className="flex-1 min-h-0 overflow-auto bg-[#0B1120]">
-          {isHtmlFile ? (
-            <div className="flex h-full flex-col">
-              <div className="flex items-center justify-between border-b border-slate-800 bg-[#0D1424] px-4 py-1.5 text-[11px] text-slate-400">
-                <span>Sandboxed HTML Preview · {activeFile.filename}</span>
-                <span className="font-mono text-slate-500">iframe sandbox</span>
-              </div>
-              <iframe
-                title={`Preview ${activeFile.filename}`}
-                sandbox="allow-scripts"
-                srcDoc={activeFile.content}
-                className="flex-1 w-full bg-white border-0"
-              />
+      {/* Main Split: Optional Virtual Folder Tree + Artifact Editor/Preview/Diff */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        {showFolderTree && (
+          <aside className="w-48 sm:w-56 shrink-0 border-r border-slate-800 bg-[#0D1424] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-800 px-2.5 py-2 text-[11px] font-semibold text-slate-400">
+              <span>EXPLORER ({files.length})</span>
+              <button
+                type="button"
+                onClick={() => setIsCreatingFile(true)}
+                title="สร้างไฟล์ใหม่"
+                className="rounded p-0.5 hover:bg-slate-800 hover:text-sky-300"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
             </div>
-          ) : isMarkdownFile ? (
-            <div className="mx-auto max-w-3xl p-6">
-              <MarkdownRenderer content={activeFile.content} />
+            <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+              {files.length === 0 ? (
+                <div className="px-2 py-4 text-[11px] text-slate-500 text-center">
+                  ลากไฟล์มาวางได้เลย
+                </div>
+              ) : (
+                renderFolderNode(folderTree)
+              )}
+            </div>
+          </aside>
+        )}
+
+        <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+          {!activeFile ? (
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <FileCode2 className="h-9 w-9 text-slate-600 mb-3" />
+              <p className="text-sm font-medium text-slate-300">ยังไม่มีไฟล์ในโปรเจคนี้</p>
+              <p className="mt-1 text-xs text-slate-500 max-w-xs">
+                ลากไฟล์จากเครื่องมาปล่อยตรงนี้ สร้างไฟล์ใหม่ (เช่น docs/spec.md) หรือสั่งทีม AI สร้างให้จากแชท
+              </p>
+              <button
+                type="button"
+                onClick={() => setIsCreatingFile(true)}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>สร้างไฟล์แรก</span>
+              </button>
+            </div>
+          ) : viewMode === 'code' ? (
+            useVirtualizedEditor ? (
+              <VirtualizedCodeEditor
+                file={activeFile}
+                onUpdateContent={(next) => {
+                  onUpdateFileContent(activeFile.id, next);
+                  setJsonStatus(null);
+                }}
+                onSendSelectionToChat={onSendSelectionToChat}
+              />
+            ) : (
+              /* STANDARD SYNTAX-HIGHLIGHT CODE EDITOR */
+              <div
+                ref={editorContainerRef}
+                className="relative flex flex-1 min-h-0 overflow-hidden bg-[#080D1A]"
+              >
+                <div
+                  ref={gutterRef}
+                  aria-hidden="true"
+                  className="w-12 shrink-0 overflow-hidden border-r border-slate-800/80 bg-[#0B1120] py-3.5 pr-3 text-right font-mono text-[12px] leading-[21px] text-slate-600 select-none tabular-nums"
+                >
+                  {editorLines.map((_, idx) => (
+                    <div key={idx}>{idx + 1}</div>
+                  ))}
+                </div>
+
+                <div className="relative flex-1 min-w-0 overflow-hidden">
+                  <pre
+                    ref={highlightPreRef}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 m-0 overflow-hidden p-3.5 font-mono text-[13px] leading-[21px] whitespace-pre"
+                  >
+                    {editorLines.map((tokens, lineIdx) => (
+                      <div key={lineIdx} className="min-h-[21px]">
+                        {tokens.map((tok, tIdx) => (
+                          <span key={tIdx} className={TOKEN_CLASSES[tok.type]}>
+                            {tok.value}
+                          </span>
+                        ))}
+                        {tokens.length === 1 && tokens[0].value === '' ? '\n' : null}
+                      </div>
+                    ))}
+                  </pre>
+
+                  <textarea
+                    ref={textareaRef}
+                    value={activeFile.content}
+                    onChange={(e) => {
+                      onUpdateFileContent(activeFile.id, e.target.value);
+                      setJsonStatus(null);
+                    }}
+                    onScroll={handleEditorScroll}
+                    onMouseUp={(e) => updateSelectionPopup(e.clientX, e.clientY)}
+                    onTouchEnd={() => setTimeout(() => updateSelectionPopup(), 60)}
+                    onSelect={() => updateSelectionPopup()}
+                    onKeyUp={() => updateSelectionPopup()}
+                    onKeyDown={handleEditorKeyDown}
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    wrap="off"
+                    aria-label={`แก้ไขไฟล์ ${activeFile.filename}`}
+                    className="relative z-10 h-full w-full resize-none bg-transparent p-3.5 font-mono text-[13px] leading-[21px] text-transparent caret-sky-400 selection:bg-sky-500/35 focus:outline-none whitespace-pre overflow-auto"
+                  />
+                </div>
+
+                {selectionState && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      onSendSelectionToChat(selectionState.snippet);
+                      setSelectionState(null);
+                    }}
+                    style={{
+                      left: `${selectionState.x}px`,
+                      top: `${selectionState.y}px`,
+                      transform: 'translateX(-50%)',
+                    }}
+                    className="absolute z-30 inline-flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-[#0F172A]/95 px-3 py-1.5 text-xs font-medium text-sky-200 shadow-xl hover:bg-sky-500 hover:text-slate-950 transition-colors whitespace-nowrap"
+                  >
+                    <MessageSquareShare className="h-3.5 w-3.5" />
+                    <span>ส่งให้ทีมดู/แก้ท่อนนี้</span>
+                  </button>
+                )}
+              </div>
+            )
+          ) : viewMode === 'preview' ? (
+            /* PREVIEW MODE */
+            <div className="flex-1 min-h-0 overflow-auto bg-[#0B1120]">
+              {isHtmlFile ? (
+                <div className="flex h-full flex-col">
+                  <div className="flex items-center justify-between border-b border-slate-800 bg-[#0D1424] px-4 py-1.5 text-[11px] text-slate-400">
+                    <span>Sandboxed HTML Preview · {activeFile.filename}</span>
+                    <span className="font-mono text-slate-500">iframe sandbox</span>
+                  </div>
+                  <iframe
+                    title={`Preview ${activeFile.filename}`}
+                    sandbox="allow-scripts"
+                    srcDoc={activeFile.content}
+                    className="flex-1 w-full bg-white border-0"
+                  />
+                </div>
+              ) : isMermaidFile ? (
+                <div className="mx-auto max-w-4xl p-5">
+                  <MermaidBlock code={activeFile.content} />
+                </div>
+              ) : isMarkdownFile ? (
+                <div className="mx-auto max-w-3xl p-6">
+                  <MarkdownRenderer content={activeFile.content} />
+                </div>
+              ) : (
+                <div className="p-5">
+                  <div className="mb-3 flex items-center justify-between text-xs text-slate-400">
+                    <span>
+                      {isJsonFile
+                        ? 'JSON Document Preview'
+                        : `Code Preview · ${activeFile.filename}`}
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-500">
+                      {activeFile.content.split('\n').length.toLocaleString()} lines ·{' '}
+                      {new Blob([activeFile.content]).size.toLocaleString()} bytes
+                    </span>
+                  </div>
+                  <pre className="rounded-xl border border-slate-800 bg-[#080D1A] p-4 font-mono text-[13px] leading-relaxed overflow-x-auto text-slate-200">
+                    {activeIsLarge
+                      ? `${activeFile.content.slice(0, 12000)}\n\n... (แสดงตัวอย่าง 12,000 ตัวอักษรแรก — ใช้โหมด Code / Large Mode เพื่อค้นหาทั้งไฟล์)`
+                      : activeFile.content}
+                  </pre>
+                </div>
+              )}
             </div>
           ) : (
-            <div className="p-5">
-              <div className="mb-3 flex items-center justify-between text-xs text-slate-400">
-                <span>
-                  {isJsonFile ? 'JSON Document Preview' : `Code Preview · ${activeFile.filename}`}
-                </span>
-                <span className="font-mono tabular-nums text-slate-500">
-                  {activeFile.content.split('\n').length} lines ·{' '}
-                  {new Blob([activeFile.content]).size} bytes
-                </span>
-              </div>
-              <pre className="rounded-xl border border-slate-800 bg-[#080D1A] p-4 font-mono text-[13px] leading-relaxed overflow-x-auto">
-                {editorLines.map((tokens, lineIdx) => (
-                  <div key={lineIdx} className="min-h-[21px]">
-                    {tokens.map((tok, tIdx) => (
-                      <span key={tIdx} className={TOKEN_CLASSES[tok.type]}>
-                        {tok.value}
-                      </span>
+            /* DIFF VIEW MODE */
+            <div className="flex flex-1 flex-col min-h-0 overflow-hidden bg-[#080D1A]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0D1424] px-4 py-2 text-xs shrink-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-400">เทียบจาก:</span>
+                  <select
+                    value={diffComparison?.baseVersion ?? 1}
+                    onChange={(e) => setDiffBaseVersion(Number(e.target.value))}
+                    className="rounded-md border border-slate-700 bg-[#0B1120] px-2 py-1 font-mono text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+                  >
+                    {activeFile.versions.map((ver) => (
+                      <option key={ver.version} value={ver.version} className="bg-[#0F172A]">
+                        v{ver.version} — {ver.summary.slice(0, 32)}
+                      </option>
                     ))}
+                  </select>
+                  <span className="text-slate-500">→</span>
+                  <span className="font-mono text-sky-300">
+                    {hasUnsavedManualChanges
+                      ? 'ฉบับกำลังแก้ปัจจุบัน'
+                      : `v${latestVersion?.version ?? 1} (ล่าสุด)`}
+                  </span>
+                </div>
+
+                {diffComparison && (
+                  <div className="flex items-center gap-3 font-mono tabular-nums text-xs">
+                    <span className="text-emerald-400">+{diffComparison.diff.addedCount}</span>
+                    <span className="text-rose-400">-{diffComparison.diff.removedCount}</span>
                   </div>
-                ))}
-              </pre>
+                )}
+              </div>
+
+              {diffComparison &&
+              diffComparison.diff.addedCount === 0 &&
+              diffComparison.diff.removedCount === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+                  <GitCompare className="h-8 w-8 text-slate-600 mb-2.5" />
+                  <p className="text-sm font-medium text-slate-300">
+                    ไม่พบความแตกต่างระหว่างสองเวอร์ชันนี้
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500 max-w-sm">
+                    เมื่อคุณแก้ไขไฟล์ด้วยมือหรือให้ทีม AI ส่ง patch / overwrite ระบบจะแสดงแถบสีแดงและสีเขียวเปรียบเทียบทีละบรรทัดที่นี่
+                  </p>
+                </div>
+              ) : (
+                <div className="flex-1 overflow-auto font-mono text-[12.5px] leading-[21px]">
+                  {diffComparison?.diff.lines.map((line, idx) => (
+                    <div
+                      key={idx}
+                      className={`flex min-w-max ${
+                        line.type === 'added'
+                          ? 'bg-emerald-500/15 text-emerald-200'
+                          : line.type === 'removed'
+                          ? 'bg-rose-500/15 text-rose-200'
+                          : 'text-slate-300'
+                      }`}
+                    >
+                      <span className="w-10 shrink-0 select-none border-r border-slate-800/70 px-2 text-right text-slate-600 tabular-nums">
+                        {line.oldLineNo ?? ''}
+                      </span>
+                      <span className="w-10 shrink-0 select-none border-r border-slate-800/70 px-2 text-right text-slate-600 tabular-nums">
+                        {line.newLineNo ?? ''}
+                      </span>
+                      <span
+                        className={`w-6 shrink-0 select-none text-center font-semibold ${
+                          line.type === 'added'
+                            ? 'text-emerald-400'
+                            : line.type === 'removed'
+                            ? 'text-rose-400'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
+                      </span>
+                      <span className="pr-4 whitespace-pre">{line.text}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
-        </div>
-      ) : (
-        /* DIFF VIEW MODE */
-        <div className="flex flex-1 flex-col min-h-0 overflow-hidden bg-[#080D1A]">
-          {/* Diff Comparison Selector Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0D1424] px-4 py-2 text-xs shrink-0">
-            <div className="flex items-center gap-2">
-              <span className="text-slate-400">เทียบจาก:</span>
-              <select
-                value={diffComparison?.baseVersion ?? 1}
-                onChange={(e) => setDiffBaseVersion(Number(e.target.value))}
-                className="rounded-md border border-slate-700 bg-[#0B1120] px-2 py-1 font-mono text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
-              >
-                {activeFile.versions.map((ver) => (
-                  <option key={ver.version} value={ver.version} className="bg-[#0F172A]">
-                    v{ver.version} — {ver.summary.slice(0, 32)}
-                  </option>
-                ))}
-              </select>
-              <span className="text-slate-500">→</span>
-              <span className="font-mono text-sky-300">
-                {hasUnsavedManualChanges
-                  ? 'ฉบับกำลังแก้ปัจจุบัน'
-                  : `v${latestVersion?.version ?? 1} (ล่าสุด)`}
+
+          {/* Footer Hint inside standard Code mode */}
+          {activeFile && viewMode === 'code' && !useVirtualizedEditor && (
+            <div className="flex items-center justify-between border-t border-slate-800/80 bg-[#0D1424] px-3.5 py-1.5 text-[11px] text-slate-500 shrink-0">
+              <span className="truncate">
+                ลากคลุมข้อความเพื่อส่งให้ทีมดู หรือลากไฟล์จากเครื่องมาปล่อยเพื่ออัปโหลด
+              </span>
+              <span className="font-mono tabular-nums whitespace-nowrap ml-3">
+                {activeFile.content.split('\n').length.toLocaleString()} บรรทัด · v
+                {latestVersion?.version ?? 1}
               </span>
             </div>
-
-            {diffComparison && (
-              <div className="flex items-center gap-3 font-mono tabular-nums text-xs">
-                <span className="text-emerald-400">+{diffComparison.diff.addedCount}</span>
-                <span className="text-rose-400">-{diffComparison.diff.removedCount}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Diff Lines */}
-          {diffComparison &&
-          diffComparison.diff.addedCount === 0 &&
-          diffComparison.diff.removedCount === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <GitCompare className="h-8 w-8 text-slate-600 mb-2.5" />
-              <p className="text-sm font-medium text-slate-300">ไม่พบความแตกต่างระหว่างสองเวอร์ชันนี้</p>
-              <p className="mt-1 text-xs text-slate-500 max-w-sm">
-                เมื่อคุณแก้ไขไฟล์ด้วยมือหรือให้ทีม AI ส่ง patch / overwrite ระบบจะแสดงแถบสีแดงและสีเขียวเปรียบเทียบทีละบรรทัดที่นี่
-              </p>
-            </div>
-          ) : (
-            <div className="flex-1 overflow-auto font-mono text-[12.5px] leading-[21px]">
-              {diffComparison?.diff.lines.map((line, idx) => (
-                <div
-                  key={idx}
-                  className={`flex min-w-max ${
-                    line.type === 'added'
-                      ? 'bg-emerald-500/15 text-emerald-200'
-                      : line.type === 'removed'
-                      ? 'bg-rose-500/15 text-rose-200'
-                      : 'text-slate-300'
-                  }`}
-                >
-                  <span className="w-10 shrink-0 select-none border-r border-slate-800/70 px-2 text-right text-slate-600 tabular-nums">
-                    {line.oldLineNo ?? ''}
-                  </span>
-                  <span className="w-10 shrink-0 select-none border-r border-slate-800/70 px-2 text-right text-slate-600 tabular-nums">
-                    {line.newLineNo ?? ''}
-                  </span>
-                  <span
-                    className={`w-6 shrink-0 select-none text-center font-semibold ${
-                      line.type === 'added'
-                        ? 'text-emerald-400'
-                        : line.type === 'removed'
-                        ? 'text-rose-400'
-                        : 'text-slate-600'
-                    }`}
-                  >
-                    {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
-                  </span>
-                  <span className="pr-4 whitespace-pre">{line.text}</span>
-                </div>
-              ))}
-            </div>
           )}
         </div>
-      )}
-
-      {/* Minimal Quiet Footer Hint inside Code mode */}
-      {activeFile && viewMode === 'code' && (
-        <div className="flex items-center justify-between border-t border-slate-800/80 bg-[#0D1424] px-3.5 py-1.5 text-[11px] text-slate-500 shrink-0">
-          <span className="truncate">
-            ลากคลุมข้อความในไฟล์เพื่อส่งให้ทีมดูหรือแก้ไขเฉพาะท่อน
-          </span>
-          <span className="font-mono tabular-nums whitespace-nowrap ml-3">
-            {activeFile.content.split('\n').length} บรรทัด · v{latestVersion?.version ?? 1}
-          </span>
-        </div>
-      )}
+      </div>
     </section>
   );
 };

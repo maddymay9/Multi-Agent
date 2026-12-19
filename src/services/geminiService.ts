@@ -1,19 +1,30 @@
 import {
   AIFileOperation,
   AgentMember,
+  ApiPreset,
+  ApiUsageRecord,
   BackendProvider,
   ChatMessage,
   DecisionCardData,
   EngineMode,
   FileIntentMode,
   GeminiModelInfo,
+  MeetingMinutesData,
   ProjectBibleItem,
   ProjectFile,
+  ReplyQuoteRef,
   SelectionSnippet,
+  SkillItem,
   TeamPreset,
+  WebSourceCitation,
   WorkshopPhase,
 } from '../types';
 import { ParsedStreamState, parseStreamingOutput } from '../utils/streamParser';
+import {
+  extractAgentFileInspectRequests,
+  formatSmartFilesContext,
+  fulfillAgentFileInspectRequests,
+} from '../utils/largeFileEngine';
 
 export const DEFAULT_FALLBACK_MODELS: GeminiModelInfo[] = [
   {
@@ -76,7 +87,7 @@ export const WORKSHOP_PHASES: WorkshopPhaseMeta[] = [
     shortLabel: '3. Blueprint',
     description: 'สังเคราะห์ข้อสรุปเป็นโครงร่าง สเปก สถาปัตยกรรม และแผนงานเป็นระบบ',
     directive:
-      'เฟส 3 — BLUEPRINT & ARCHITECTURE (วางโครงร่างระดับสเปก): สังเคราะห์ไอเดียที่ตกลงกันแล้วให้กลายเป็นโครงสร้างที่เป็นระบบ มีลำดับขั้นชัดเจน ใช้หัวข้อ Markdown (## / ###), ตารางสเปก, ลำดับโฟลว์ (Core Loop / State Flow), ตัวเลขสมดุลเบื้องต้น และรายการ Checklist พร้อมเสนอสร้าง/อัปเดตไฟล์ Blueprint หากข้อมูลพร้อมลงเอกสารแล้ว',
+      'เฟส 3 — BLUEPRINT & ARCHITECTURE (วางโครงร่างระดับสเปก): สังเคราะห์ไอเดียที่ตกลงกันแล้วให้กลายเป็นโครงสร้างที่เป็นระบบ มีลำดับขั้นชัดเจน ใช้หัวข้อ Markdown (## / ###), ตารางสเปก, ลำดับโฟลว์ (Core Loop / State Flow / แผนภาพ ```mermaid), ตัวเลขสมดุลเบื้องต้น และรายการ Checklist พร้อมเสนอสร้าง/อัปเดตไฟล์ Blueprint หากข้อมูลพร้อมลงเอกสารแล้ว',
   },
   {
     id: 'production',
@@ -87,6 +98,28 @@ export const WORKSHOP_PHASES: WorkshopPhaseMeta[] = [
       'เฟส 4 — PRODUCTION (ผลิตชิ้นงานจริง): โฟกัสที่การแปลง Blueprint เป็นชิ้นงานจริงที่ครบถ้วน สมบูรณ์ ใช้งานได้ทันที (โค้ด, JSON Card, GDD ฉบับเต็ม, HTML Prototype) ตรวจสอบความถูกต้องและพร้อมเสนอหรืออัปเดตไฟล์ลง Workbench',
   },
 ];
+
+function estimateTokens(text: string): number {
+  if (!text) return 0;
+  // Rough bilingual Thai + English heuristic (~3.2 chars per token)
+  return Math.max(1, Math.round(text.length / 3.2));
+}
+
+function isRetryableFallbackError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (msg.includes('ยกเลิกการสร้างคำตอบ')) return false;
+  return (
+    msg.includes('429') ||
+    msg.includes('502') ||
+    msg.includes('503') ||
+    msg.includes('504') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('overloaded') ||
+    msg.includes('timeout') ||
+    msg.includes('ใช้เวลาตอบเกิน')
+  );
+}
 
 export async function checkServerGeminiStatus(): Promise<{ serverKeyConfigured: boolean }> {
   try {
@@ -198,7 +231,6 @@ function getFileOpsInstruction(fileIntentMode: FileIntentMode): string {
 - หากเป็นแค่การทักทายหรือยังไม่มีเนื้อหาลงไฟล์ ไม่ต้องส่ง <file_op>`;
   }
 
-  // 'auto' — Auto-Intent Smart Director
   return `กติกาการจัดการไฟล์แบบอัตโนมัติอัจฉริยะ (Auto-Intent File Director):
 คุณต้องประเมินเจตนาและจังหวะของบทสนทนาเองอย่างชาญฉลาดเป็น 3 กรณี:
 1. **ยังอยู่ระหว่างคุย/ปรึกษา/แตกไอเดียเบื้องต้น**: ไม่ต้องส่งแท็ก <file_op> เลย — โฟกัสที่การคุยและวิเคราะห์ให้ลึกเต็มที่ก่อน
@@ -207,7 +239,7 @@ function getFileOpsInstruction(fileIntentMode: FileIntentMode): string {
 
 รูปแบบแท็ก <file_op>:
 - สำหรับสร้างใหม่หรือเขียนทับทั้งไฟล์:
-<file_op mode="propose" action="create" filename="blueprint.md" summary="ร่างโครงสร้างโปรเจค">
+<file_op mode="propose" action="create" filename="docs/blueprint.md" summary="ร่างโครงสร้างโปรเจค">
 เนื้อหาไฟล์เต็มรูปแบบ (ไม่ต้องครอบด้วย \`\`\` หรือ escape JSON)
 </file_op>
 - สำหรับแก้เฉพาะจุด (patch):
@@ -232,17 +264,28 @@ const DECISION_TAG_GUIDE = `การ์ดเปรียบเทียบท�
 </option>
 <option id="B" label="ชื่อแนวทางที่ 2">
 <pros>ข้อดี 1 | ข้อดี 2</pros>
-<cons>ข้อเสีย 1</cons>
+<cons>ข้อเสีย 1 | ข้อเสีย 2</cons>
 <risk>ความเสี่ยงหลัก</risk>
 <vote speaker="ชื่อสมาชิก">เหตุผลสั้นๆ</vote>
 </option>
 </decision>`;
 
+function buildSkillsDirectiveSection(activeSkills?: SkillItem[]): string {
+  if (!activeSkills || activeSkills.length === 0) return '';
+  return `\n\n=== ACTIVE STUDIO SKILLS (คำสั่งพิเศษที่ผู้ใช้เปิดใช้งานในรอบนี้ — ต้องปฏิบัติตามอย่างเคร่งครัด) ===\n${activeSkills
+    .map(
+      (s, i) =>
+        `${i + 1}. [/${s.slug} — ${s.name}]\n${s.promptDirective}`
+    )
+    .join('\n\n')}`;
+}
+
 function buildXmlStreamSystemInstruction(
   team: TeamPreset,
   fileIntentMode: FileIntentMode,
   workshopPhase: WorkshopPhase,
-  mentionedNames?: string[]
+  mentionedNames?: string[],
+  activeSkills?: SkillItem[]
 ): string {
   const activeMembers = team.members.filter((m) => !m.muted);
   const memberRoster = activeMembers
@@ -259,7 +302,7 @@ function buildXmlStreamSystemInstruction(
       ? `2. **กฎการ @Mention (สำคัญมาก)**: ผู้ใช้ระบุเรียกเจาะจงถึง **${mentionedNames.join(', ')}** — ให้เฉพาะตัวละครที่ถูก @Mention ออกมาตอบ วิเคราะห์เจาะลึก หรือถกเถียงกันเองอย่างเต็มที่ (สามารถส่งหลายข้อความโต้ตอบกันได้) โดยไม่จำเป็นต้องให้สมาชิกอื่นที่ไม่ได้ถูกเรียกพูดแทรก ยกเว้นจำเป็นจริงๆ`
       : `2. **ครบทุกคน + พูดซ้ำและถกเถียงหลายจังหวะได้อย่างอิสระ**:
    - สมาชิกที่ Active ทุกคน (${activeMembers.map((m) => m.name).join(', ')}) ต้องมีส่วนร่วม (ห้ามให้สมาชิกที่ Mute พูด)
-   - **ตัวละครเดิมสามารถส่งหลายข้อความติดกัน หรือย้อนกลับมาโต้เถียง/ตอบกลับเพื่อนร่วมทีมได้หลายรอบในเทิร์นเดียว!** (แนะนำให้มีจังหวะโต้ตอบกันจริง 5–10 ข้อความเมื่อเป็นโจทย์ออกแบบหรือถกเถียง เช่น คนแรกวางโครงยาวเป็นรายงาน → คนที่สองเจาะแย้งพร้อมตารางจุดเสี่ยง → คนแรกสวนกลับขยายรายละเอียดเพิ่ม → คนที่สาม/สี่ต่อยอดและสรุปทางเลือก)`;
+   - **ตัวละครเดิมสามารถส่งหลายข้อความติดกัน หรือย้อนกลับมาโต้เถียง/ตอบกลับเพื่อนร่วมทีมได้หลายรอบในเทิร์นเดียว!** (แนะนำให้มีจังหวะโต้ตอบกันจริง 5–10 ข้อความเมื่อเป็นโจทย์ออกแบบหรือถกเถียง)`;
 
   return `คุณคือระบบห้องระดมสมองและสตูดิโอออกแบบเชิงลึกแบบ Multi-Agent สำหรับทีม "${team.name}"
 สมาชิกที่เปิดเสียง (Active) ในรอบนี้มี ${activeMembers.length} คน:
@@ -267,11 +310,11 @@ function buildXmlStreamSystemInstruction(
 ${memberRoster}
 
 === โหมดเฟสการทำงานปัจจุบัน ===
-${phaseMeta.directive}
+${phaseMeta.directive}${buildSkillsDirectiveSection(activeSkills)}
 
 === กติกาความลึก สไตล์ Markdown และการถกเถียง (สำคัญมากที่สุด!) ===
 1. **ห้ามตอบสั้นทื่อหรือสรุปขอไปทีเด็ดขาด!**
-   - แต่ละข้อความของตัวละครสามารถเขียนได้ยาว อิสระ เต็มรูปแบบ **Rich Markdown** เหมือนแชท AI ระดับเรือธง: ใช้หัวข้อ \`## / ###\`, เว้นบรรทัดเป็นย่อหน้าชัดเจน, รายการเรียงข้อ (\`1.\`, \`-\`), ตารางเปรียบเทียบ Markdown (\`| ... | ... |\`), Blockquote (\`>\`), หรือ Code Block (\`\`\`...\`\`\`) ได้เต็มที่ตามเนื้อหา
+   - แต่ละข้อความของตัวละครสามารถเขียนได้ยาว อิสระ เต็มรูปแบบ **Rich Markdown** เหมือนแชท AI ระดับเรือธง: ใช้หัวข้อ \`## / ###\`, เว้นบรรทัดเป็นย่อหน้าชัดเจน, รายการเรียงข้อ (\`1.\`, \`-\`), ตารางเปรียบเทียบ Markdown (\`| ... | ... |\`), แผนภาพสด \`\`\`mermaid ... \`\`\`, Blockquote (\`>\`), หรือ Code Block (\`\`\`...\`\`\`) ได้เต็มที่ตามเนื้อหา
    - วิเคราะห์เจาะลึกให้เหตุผลเป็นรูปธรรม ยกตัวอย่างจริง ตัวเลข สถานการณ์จำลอง หรือโครงร่างที่จับต้องได้ ไม่ใช่แค่คำชมกลวงๆ
 ${mentionRule}
 3. **ใช้ภาษาเดียวกับผู้ใช้** (หากผู้ใช้พิมพ์ภาษาไทย ให้คุยเป็นภาษาไทยที่ลื่นไหล มีบุคลิกและน้ำเสียงต่างกันชัดในแต่ละคน)
@@ -299,7 +342,8 @@ function buildRoundtableAgentSystemInstruction(
   member: AgentMember,
   isLastSpeaker: boolean,
   fileIntentMode: FileIntentMode,
-  workshopPhase: WorkshopPhase
+  workshopPhase: WorkshopPhase,
+  activeSkills?: SkillItem[]
 ): string {
   const phaseMeta = WORKSHOP_PHASES.find((p) => p.id === workshopPhase) || WORKSHOP_PHASES[0];
   const teammates = team.members
@@ -316,11 +360,11 @@ ${member.systemPrompt}
 ${teammates || '(ไม่มีสมาชิกอื่น)'}
 
 เฟสการทำงานปัจจุบัน:
-${phaseMeta.directive}
+${phaseMeta.directive}${buildSkillsDirectiveSection(activeSkills)}
 
 กติกาการตอบในโหมดเจาะลึกรายบุคคล:
 1. **ตอบในฐานะ "${member.name}" เท่านั้น** ห้ามสวมบทพูดแทนเพื่อนร่วมทีมคนอื่น
-2. **จัดเต็มความลึกและคุณภาพระดับผู้เชี่ยวชาญ**: เขียนยาว ละเอียด เป็นโครงสร้าง **Rich Markdown** เต็มรูปแบบ (หัวข้อ \`## / ###\`, เว้นบรรทัดอ่านง่าย, เรียงข้อ, ตารางเปรียบเทียบ, ตัวอย่างจริง, โค้ดบล็อกได้ตามเหมาะ) ห้ามตอบสั้นทื่อ
+2. **จัดเต็มความลึกและคุณภาพระดับผู้เชี่ยวชาญ**: เขียนยาว ละเอียด เป็นโครงสร้าง **Rich Markdown** เต็มรูปแบบ (หัวข้อ \`## / ###\`, เว้นบรรทัดอ่านง่าย, เรียงข้อ, ตารางเปรียบเทียบ, แผนภาพ \`\`\`mermaid, ตัวอย่างจริง, โค้ดบล็อกได้ตามเหมาะ) ห้ามตอบสั้นทื่อ
 3. **โต้ตอบกับเพื่อนร่วมทีมจริง**: อ้างอิงชื่อเพื่อนร่วมทีมที่พูดก่อนหน้าในรอบเดียวกันหรือในประวัติแชท ชี้จุดที่เห็นด้วย จุดที่ขอค้าน หรือต่อยอดให้เฉียบคมขึ้น
 4. ใช้ภาษาเดียวกับผู้ใช้
 ${
@@ -336,21 +380,25 @@ function buildSharedContextPrompt(params: {
   bible: ProjectBibleItem[];
   userPrompt: string;
   snippet?: SelectionSnippet;
+  replyTo?: ReplyQuoteRef;
   isContinueDebate?: boolean;
   sameTurnMessages?: Array<{ speaker: string; role: string; content: string }>;
   customDirective?: string;
   debateRoundInfo?: { current: number; total: number };
-}): string {
+  extraInspectContext?: string;
+}): { promptText: string; hasLargeFiles: boolean } {
   const {
     history,
     files,
     bible,
     userPrompt,
     snippet,
+    replyTo,
     isContinueDebate,
     sameTurnMessages,
     customDirective,
     debateRoundInfo,
+    extraInspectContext,
   } = params;
 
   const activeBible = bible.filter((b) => b.enabled);
@@ -362,15 +410,7 @@ ${activeBible
   .map((b, i) => `${i + 1}. [${b.category.toUpperCase()}] ${b.title}\n${b.content}`)
   .join('\n\n')}\n\n`;
 
-  const filesSection =
-    files.length === 0
-      ? '(ไม่มีไฟล์ที่เลือกส่งเข้า Context ในรอบนี้ — สามารถระดมสมองได้อย่างอิสระ)'
-      : files
-          .map(
-            (f) =>
-              `=== FILE: ${f.filename} (v${f.versions[f.versions.length - 1]?.version ?? 1}) ===\n${f.content}\n=== END FILE: ${f.filename} ===`
-          )
-          .join('\n\n');
+  const smartFiles = formatSmartFilesContext(files);
 
   const recentHistory = history
     .filter((m) => m.senderType !== 'system' && !m.isError)
@@ -380,10 +420,13 @@ ${activeBible
         m.senderType === 'user'
           ? '[USER / DIRECTOR]'
           : `[${m.speaker}${m.role ? ` - ${m.role}` : ''}]`;
+      const replyNote = m.replyTo
+        ? `\n  (อ้างอิงข้อความของ ${m.replyTo.speaker}: "${m.replyTo.excerpt.slice(0, 220)}")`
+        : '';
       const snippetNote = m.snippetRef
         ? `\n  (แนบท่อนจาก ${m.snippetRef.filename} บรรทัด ${m.snippetRef.startLine}-${m.snippetRef.endLine}):\n  \`\`\`\n  ${m.snippetRef.text}\n  \`\`\``
         : '';
-      return `${prefix}:\n${m.content}${snippetNote}`;
+      return `${prefix}:${replyNote}\n${m.content}${snippetNote}`;
     })
     .join('\n\n---\n\n');
 
@@ -394,8 +437,16 @@ ${activeBible
           .join('\n\n---\n\n')}`
       : '';
 
+  const replySection = replyTo
+    ? `\n\n[ผู้ใช้กำลัง Reply อ้างอิง${replyTo.isSelection ? 'ท่อนข้อความที่คลุมเลือกไว้' : 'ข้อความเดิม'}ของ "${replyTo.speaker}"${replyTo.role ? ` (${replyTo.role})` : ''}]:\n> ${replyTo.excerpt}\n(กรุณาตอบเจาะจงและเชื่อมโยงกับประเด็นที่อ้างอิงนี้เป็นหลัก)`
+    : '';
+
   const snippetSection = snippet
-    ? `\n\n[ท่อนข้อความที่ผู้ใช้ลากคลุมส่งมาจากไฟล์ "${snippet.filename}" บรรทัด ${snippet.startLine}-${snippet.endLine}]:\n\`\`\`\n${snippet.text}\n\`\`\``
+    ? `\n\n[ท่อนข้อความที่ผู้ใช้ส่งมาจากไฟล์ "${snippet.filename}" บรรทัด ${snippet.startLine}-${snippet.endLine}]:\n\`\`\`\n${snippet.text}\n\`\`\``
+    : '';
+
+  const inspectSection = extraInspectContext
+    ? `\n\n=== ผลการดึงช่วงบรรทัด/ค้นหาจากไฟล์ขนาดใหญ่ที่ทีมร้องขอ ===\n${extraInspectContext}\n(ใช้ข้อมูลด้านบนตอบคำถามและเสนอแผน/Patch ให้แม่นยำ ไม่ต้องส่ง <read_range> หรือ <search_file> ซ้ำอีก)`
     : '';
 
   let directive = '';
@@ -407,40 +458,73 @@ ${activeBible
       ? `นี่คือ **Auto-Debate รอบสุดท้าย (${debateRoundInfo.current}/${debateRoundInfo.total})** — ให้ทีมขมวดปมประเด็นที่ถกเถียงทั้งหมด สรุปข้อตกลงที่ตกผลึก ชี้ทางเลือกหลักที่ยังสูสีด้วยการ์ด <decision> (ถ้ามี) และเสนอแผนปฏิบัติการหรือร่างไฟล์ Proposal ที่พร้อมให้ Director ตัดสินใจ`
       : `นี่คือ **Auto-Debate รอบที่ ${debateRoundInfo.current} จาก ${debateRoundInfo.total}** — ห้ามพูดซ้ำของเดิม! ให้ทีมขุดลึกลงไปอีกระดับ ท้าทายจุดอ่อนของข้อเสนอในรอบก่อนหน้า ยกกรณีศึกษาหรือ Edge Case ใหม่มาโต้แย้งกันอย่างเข้มข้น`;
     directive = userPrompt
-      ? `[Director แทรกกลางวงในรอบนี้]:\n${userPrompt}${snippetSection}\n\n${roundGuidance}`
+      ? `[Director แทรกกลางวงในรอบนี้]:\n${userPrompt}${replySection}${snippetSection}\n\n${roundGuidance}`
       : roundGuidance;
   } else if (isContinueDebate) {
     directive =
       'คำสั่งรอบนี้: ให้ทีมถกเถียง ขุดลึก ท้าทายสมมติฐาน ชี้ช่องโหว่ และต่อยอดประเด็นล่าสุดกันต่ออย่างเข้มข้นหลายจังหวะให้ได้ข้อสรุปหรือทางเลือกที่เฉียบคมขึ้น (ตัวละครเดิมพูดซ้ำโต้กลับกันได้)';
   } else {
-    directive = `ข้อความล่าสุดจากผู้ใช้:\n${userPrompt}${snippetSection}`;
+    directive = `ข้อความล่าสุดจากผู้ใช้:\n${userPrompt}${replySection}${snippetSection}`;
   }
 
-  return `${bibleSection}=== ไฟล์โปรเจคที่อยู่ใน Context ปัจจุบัน ===
-${filesSection}
+  return {
+    promptText: `${bibleSection}=== ไฟล์โปรเจคที่อยู่ใน Context ปัจจุบัน ===
+${smartFiles.text}${inspectSection}
 
 === ประวัติการสนทนาล่าสุด ===
 ${recentHistory || '(เพิ่งเริ่มการสนทนา)'}${sameTurnSection}
 
 === รอบปัจจุบัน ===
-${directive}`;
+${directive}`,
+    hasLargeFiles: smartFiles.hasLargeFiles,
+  };
 }
 
-async function fetchSseTextStream(params: {
+interface SseStreamResult {
+  text: string;
+  sources: WebSourceCitation[];
+  modelUsed: string;
+  usedFallback: boolean;
+}
+
+async function executeSingleSseCall(params: {
   provider: BackendProvider;
   baseUrl: string;
   apiKey: string;
   model: string;
+  presetName: string;
   temperature?: number;
+  enableGoogleSearch?: boolean;
   systemInstruction: string;
   promptText: string;
   signal?: AbortSignal;
-  onRawText: (fullTextSoFar: string) => void;
-}): Promise<string> {
+  usedFallback?: boolean;
+  onRawText: (fullTextSoFar: string, sourcesSoFar: WebSourceCitation[]) => void;
+  onUsageRecord?: (record: ApiUsageRecord) => void;
+}): Promise<SseStreamResult> {
+  const startMs = performance.now();
   const timeoutController = new AbortController();
   const timeoutId = window.setTimeout(() => timeoutController.abort('timeout'), 215000);
   const onExternalAbort = () => timeoutController.abort('user_cancelled');
   params.signal?.addEventListener('abort', onExternalAbort);
+
+  const cleanModel = params.model.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
+  const estIn = estimateTokens(params.systemInstruction + params.promptText);
+
+  const emitUsage = (status: 'ok' | 'error', outText: string) => {
+    params.onUsageRecord?.({
+      id: `usage-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: Date.now(),
+      presetName: params.presetName || 'Default',
+      provider: params.provider,
+      model: cleanModel,
+      latencyMs: Math.round(performance.now() - startMs),
+      estInputTokens: estIn,
+      estOutputTokens: estimateTokens(outText),
+      status,
+      usedFallback: params.usedFallback,
+    });
+  };
 
   let response: Response;
   try {
@@ -452,8 +536,9 @@ async function fetchSseTextStream(params: {
         provider: params.provider,
         baseUrl: params.baseUrl.trim(),
         apiKey: params.apiKey.trim(),
-        model: params.model.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite',
+        model: cleanModel,
         temperature: params.temperature,
+        enableGoogleSearch: Boolean(params.enableGoogleSearch),
         systemInstruction: params.systemInstruction,
         promptText: params.promptText,
       }),
@@ -461,16 +546,21 @@ async function fetchSseTextStream(params: {
   } catch (err) {
     window.clearTimeout(timeoutId);
     params.signal?.removeEventListener('abort', onExternalAbort);
+    emitUsage('error', '');
     if (timeoutController.signal.aborted) {
       if (timeoutController.signal.reason === 'user_cancelled') {
         throw new Error('ยกเลิกการสร้างคำตอบแล้ว');
       }
       throw new Error(
-        `โมเดล "${params.model}" ใช้เวลาตอบเกิน 3.5 นาที — ลองเปลี่ยนโมเดลหรือตรวจสอบ Proxy`
+        `โมเดล "${cleanModel}" ใช้เวลาตอบเกิน 3.5 นาที — ลองเปลี่ยนโมเดลหรือตรวจสอบ Proxy`
       );
     }
     throw err;
   }
+
+  let accumulated = '';
+  const collectedSources: WebSourceCitation[] = [];
+  const seenUrls = new Set<string>();
 
   try {
     const contentType = response.headers.get('content-type') || '';
@@ -486,7 +576,6 @@ async function fetchSseTextStream(params: {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let accumulated = '';
 
     while (true) {
       const { value, done } = await reader.read();
@@ -502,7 +591,12 @@ async function fetchSseTextStream(params: {
           if (!trimmed.startsWith('data:')) continue;
           const payloadStr = trimmed.slice(5).trim();
           if (!payloadStr) continue;
-          let parsed: { delta?: string; done?: boolean; error?: string };
+          let parsed: {
+            delta?: string;
+            done?: boolean;
+            error?: string;
+            sources?: WebSourceCitation[];
+          };
           try {
             parsed = JSON.parse(payloadStr);
           } catch {
@@ -511,28 +605,87 @@ async function fetchSseTextStream(params: {
           if (parsed.error) {
             throw new Error(parsed.error);
           }
+          if (Array.isArray(parsed.sources)) {
+            for (const src of parsed.sources) {
+              if (src?.url && !seenUrls.has(src.url)) {
+                seenUrls.add(src.url);
+                collectedSources.push({ url: src.url, title: src.title });
+              }
+            }
+            params.onRawText(accumulated, [...collectedSources]);
+          }
           if (parsed.delta) {
             accumulated += parsed.delta;
-            params.onRawText(accumulated);
+            params.onRawText(accumulated, [...collectedSources]);
           }
         }
       }
     }
 
-    return accumulated;
+    emitUsage('ok', accumulated);
+    return {
+      text: accumulated,
+      sources: collectedSources,
+      modelUsed: cleanModel,
+      usedFallback: Boolean(params.usedFallback),
+    };
   } catch (err) {
+    emitUsage('error', accumulated);
     if (timeoutController.signal.aborted) {
       if (timeoutController.signal.reason === 'user_cancelled') {
         throw new Error('ยกเลิกการสร้างคำตอบแล้ว');
       }
       throw new Error(
-        `โมเดล "${params.model}" ใช้เวลาตอบเกิน 3.5 นาที — ลองเปลี่ยนโมเดลหรือตรวจสอบ Proxy`
+        `โมเดล "${cleanModel}" ใช้เวลาตอบเกิน 3.5 นาที — ลองเปลี่ยนโมเดลหรือตรวจสอบ Proxy`
       );
     }
     throw err;
   } finally {
     window.clearTimeout(timeoutId);
     params.signal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+async function fetchSseWithFallback(params: {
+  provider: BackendProvider;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  presetName: string;
+  fallbackPreset?: ApiPreset;
+  temperature?: number;
+  enableGoogleSearch?: boolean;
+  systemInstruction: string;
+  promptText: string;
+  signal?: AbortSignal;
+  onRawText: (fullTextSoFar: string, sourcesSoFar: WebSourceCitation[]) => void;
+  onUsageRecord?: (record: ApiUsageRecord) => void;
+}): Promise<SseStreamResult> {
+  try {
+    return await executeSingleSseCall({
+      ...params,
+      usedFallback: false,
+    });
+  } catch (err) {
+    if (params.fallbackPreset && isRetryableFallbackError(err) && !params.signal?.aborted) {
+      const fb = params.fallbackPreset;
+      return await executeSingleSseCall({
+        provider: fb.provider,
+        baseUrl: fb.baseUrl,
+        apiKey: fb.apiKey,
+        model: fb.selectedModel,
+        presetName: `${fb.name} (Fallback)`,
+        temperature: params.temperature,
+        enableGoogleSearch: params.enableGoogleSearch && fb.provider === 'gemini',
+        systemInstruction: params.systemInstruction,
+        promptText: params.promptText,
+        signal: params.signal,
+        usedFallback: true,
+        onRawText: params.onRawText,
+        onUsageRecord: params.onUsageRecord,
+      });
+    }
+    throw err;
   }
 }
 
@@ -543,6 +696,7 @@ export interface StreamProgressPayload {
     content: string;
     isStreaming: boolean;
     modelUsed?: string;
+    sources?: WebSourceCitation[];
   }>;
   activeSpeaker: { speaker: string; role: string; modelUsed?: string } | null;
 }
@@ -552,6 +706,8 @@ export interface RunTeamStreamParams {
   baseUrl: string;
   apiKey: string;
   defaultModel: string;
+  presetName?: string;
+  fallbackPreset?: ApiPreset;
   engineMode: EngineMode;
   fileIntentMode: FileIntentMode;
   workshopPhase: WorkshopPhase;
@@ -561,6 +717,8 @@ export interface RunTeamStreamParams {
   bible: ProjectBibleItem[];
   userPrompt: string;
   snippet?: SelectionSnippet;
+  replyTo?: ReplyQuoteRef;
+  activeSkills?: SkillItem[];
   isContinueDebate?: boolean;
   customDirective?: string;
   summonedMemberId?: string;
@@ -568,6 +726,7 @@ export interface RunTeamStreamParams {
   debateRoundInfo?: { current: number; total: number };
   signal?: AbortSignal;
   onProgress: (progress: StreamProgressPayload) => void;
+  onUsageRecord?: (record: ApiUsageRecord) => void;
 }
 
 export interface RunTeamStreamResult {
@@ -576,10 +735,19 @@ export interface RunTeamStreamResult {
     role: string;
     content: string;
     modelUsed?: string;
+    sources?: WebSourceCitation[];
   }>;
   fileOps: AIFileOperation[];
   decisions: DecisionCardData[];
+  sources?: WebSourceCitation[];
   cancelled?: boolean;
+}
+
+function stripInspectTags(text: string): string {
+  return text
+    .replace(/<read_range\s+[^>]*\/?>/gi, '')
+    .replace(/<search_file\s+[^>]*\/?>/gi, '')
+    .trim();
 }
 
 export async function runTeamStreamTurn(
@@ -590,6 +758,8 @@ export async function runTeamStreamTurn(
     baseUrl,
     apiKey,
     defaultModel,
+    presetName = 'Primary',
+    fallbackPreset,
     engineMode,
     fileIntentMode,
     workshopPhase,
@@ -599,6 +769,8 @@ export async function runTeamStreamTurn(
     bible,
     userPrompt,
     snippet,
+    replyTo,
+    activeSkills,
     isContinueDebate,
     customDirective,
     summonedMemberId,
@@ -606,12 +778,14 @@ export async function runTeamStreamTurn(
     debateRoundInfo,
     signal,
     onProgress,
+    onUsageRecord,
   } = params;
 
   const cleanDefaultModel =
     defaultModel.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
+  const enableGoogleSearch = Boolean(activeSkills?.some((s) => s.enableGoogleSearch));
 
-  // MODE 0: Direct Summon a Specific Character (Single focused deep call using their own model & temperature)
+  // MODE 0: Direct Summon a Specific Character
   if (summonedMemberId) {
     const member = team.members.find((m) => m.id === summonedMemberId);
     if (!member) {
@@ -624,17 +798,19 @@ export async function runTeamStreamTurn(
       member,
       true,
       fileIntentMode,
-      workshopPhase
+      workshopPhase,
+      activeSkills
     );
     const summonDirective =
       customDirective ||
       `ผู้ใช้ (Director) กดเรียกคุณ (${member.name} — ${member.role}) ออกมาพูดแทรกโดยตรง! ให้คุณขยายความ โต้แย้ง ชี้จุดอ่อน หรือต่อยอดประเด็นล่าสุดจากมุมมองความเชี่ยวชาญของคุณอย่างเจาะลึกและเป็นโครงสร้าง Markdown เต็มรูปแบบ`;
-    const promptText = buildSharedContextPrompt({
+    const built = buildSharedContextPrompt({
       history,
       files,
       bible,
       userPrompt,
       snippet,
+      replyTo,
       customDirective: summonDirective,
     });
 
@@ -651,22 +827,26 @@ export async function runTeamStreamTurn(
       activeSpeaker: { speaker: member.name, role: member.role, modelUsed: memberModel },
     });
 
-    const raw = await fetchSseTextStream({
+    const streamRes = await fetchSseWithFallback({
       provider,
       baseUrl,
       apiKey,
       model: memberModel,
+      presetName,
+      fallbackPreset,
       temperature: member.temperature,
+      enableGoogleSearch,
       systemInstruction,
-      promptText,
+      promptText: built.promptText,
       signal,
-      onRawText: (rawSoFar) => {
+      onUsageRecord,
+      onRawText: (rawSoFar, sourcesSoFar) => {
         const parsed = parseStreamingOutput(
           rawSoFar,
           { speaker: member.name, role: member.role },
           false
         );
-        const displayContent = parsed.messages.map((m) => m.content).join('\n\n');
+        const displayContent = stripInspectTags(parsed.messages.map((m) => m.content).join('\n\n'));
         onProgress({
           messages: [
             {
@@ -675,6 +855,7 @@ export async function runTeamStreamTurn(
               content: displayContent,
               isStreaming: true,
               modelUsed: memberModel,
+              sources: sourcesSoFar,
             },
           ],
           activeSpeaker: { speaker: member.name, role: member.role, modelUsed: memberModel },
@@ -683,11 +864,11 @@ export async function runTeamStreamTurn(
     });
 
     const parsedFinal = parseStreamingOutput(
-      raw,
+      streamRes.text,
       { speaker: member.name, role: member.role },
       true
     );
-    const finalText = parsedFinal.messages.map((m) => m.content).join('\n\n').trim();
+    const finalText = stripInspectTags(parsedFinal.messages.map((m) => m.content).join('\n\n'));
     return {
       messages: finalText
         ? [
@@ -695,12 +876,14 @@ export async function runTeamStreamTurn(
               speaker: member.name,
               role: member.role,
               content: finalText,
-              modelUsed: memberModel,
+              modelUsed: streamRes.modelUsed,
+              sources: streamRes.sources.length > 0 ? streamRes.sources : undefined,
             },
           ]
         : [],
       fileOps: fileIntentMode === 'chat-only' ? [] : parsedFinal.fileOps,
       decisions: parsedFinal.decisions,
+      sources: streamRes.sources,
     };
   }
 
@@ -709,7 +892,6 @@ export async function runTeamStreamTurn(
     throw new Error('สมาชิกทุกคนในทีมถูก Mute อยู่ กรุณาเปิดเสียงอย่างน้อย 1 คนก่อนส่งข้อความ');
   }
 
-  // Filter mentioned targets if user explicitly used @Name
   const mentionedMembers =
     mentionedNames && mentionedNames.length > 0
       ? team.members.filter((m) =>
@@ -717,21 +899,23 @@ export async function runTeamStreamTurn(
         )
       : [];
 
-  // MODE 1: XML Tag-Based Real-Time Stream (1 call, rich Markdown, multi-burst debate)
+  // MODE 1: XML Tag-Based Real-Time Stream (1 call, rich Markdown, 2-pass Agentic Large-File Inspect)
   if (engineMode === 'xml-stream') {
     const effectiveMentionNames = mentionedMembers.map((m) => m.name);
     const systemInstruction = buildXmlStreamSystemInstruction(
       team,
       fileIntentMode,
       workshopPhase,
-      effectiveMentionNames.length > 0 ? effectiveMentionNames : undefined
+      effectiveMentionNames.length > 0 ? effectiveMentionNames : undefined,
+      activeSkills
     );
-    const promptText = buildSharedContextPrompt({
+    const built = buildSharedContextPrompt({
       history,
       files,
       bible,
       userPrompt,
       snippet,
+      replyTo,
       isContinueDebate,
       customDirective,
       debateRoundInfo,
@@ -750,55 +934,99 @@ export async function runTeamStreamTurn(
       hasStructuredTags: false,
     };
 
-    const fullRaw = await fetchSseTextStream({
-      provider,
-      baseUrl,
-      apiKey,
-      model: cleanDefaultModel,
-      systemInstruction,
-      promptText,
-      signal,
-      onRawText: (rawSoFar) => {
-        const parsed = parseStreamingOutput(rawSoFar, fallbackSpeaker, false);
-        lastParsed = parsed;
-        const lastMsg = parsed.messages[parsed.messages.length - 1];
-        onProgress({
-          messages: parsed.messages.map((m) => ({
-            ...m,
-            modelUsed: cleanDefaultModel,
-          })),
-          activeSpeaker: lastMsg
-            ? { speaker: lastMsg.speaker, role: lastMsg.role, modelUsed: cleanDefaultModel }
-            : { ...fallbackSpeaker, modelUsed: cleanDefaultModel },
-        });
-      },
-    });
+    const runXmlPass = async (promptText: string) =>
+      fetchSseWithFallback({
+        provider,
+        baseUrl,
+        apiKey,
+        model: cleanDefaultModel,
+        presetName,
+        fallbackPreset,
+        enableGoogleSearch,
+        systemInstruction,
+        promptText,
+        signal,
+        onUsageRecord,
+        onRawText: (rawSoFar, sourcesSoFar) => {
+          const parsed = parseStreamingOutput(rawSoFar, fallbackSpeaker, false);
+          lastParsed = parsed;
+          const lastMsg = parsed.messages[parsed.messages.length - 1];
+          onProgress({
+            messages: parsed.messages.map((m, idx) => ({
+              ...m,
+              content: stripInspectTags(m.content),
+              modelUsed: cleanDefaultModel,
+              sources:
+                idx === parsed.messages.length - 1 && sourcesSoFar.length > 0
+                  ? sourcesSoFar
+                  : undefined,
+            })),
+            activeSpeaker: lastMsg
+              ? { speaker: lastMsg.speaker, role: lastMsg.role, modelUsed: cleanDefaultModel }
+              : { ...fallbackSpeaker, modelUsed: cleanDefaultModel },
+          });
+        },
+      });
 
-    const finalParsed = parseStreamingOutput(fullRaw, fallbackSpeaker, true);
+    let streamRes = await runXmlPass(built.promptText);
+
+    // 2-Pass Agentic Large-File Read/Search Loop
+    if (built.hasLargeFiles && !signal?.aborted) {
+      const inspectReqs = extractAgentFileInspectRequests(streamRes.text);
+      if (inspectReqs.length > 0) {
+        const fulfilled = fulfillAgentFileInspectRequests(inspectReqs, files);
+        if (fulfilled) {
+          const pass2Built = buildSharedContextPrompt({
+            history,
+            files,
+            bible,
+            userPrompt,
+            snippet,
+            replyTo,
+            isContinueDebate,
+            customDirective,
+            debateRoundInfo,
+            extraInspectContext: fulfilled,
+          });
+          streamRes = await runXmlPass(pass2Built.promptText);
+        }
+      }
+    }
+
+    const finalParsed = parseStreamingOutput(streamRes.text, fallbackSpeaker, true);
     const messages = finalParsed.messages.length > 0 ? finalParsed.messages : lastParsed.messages;
 
     return {
-      messages: messages.map((m) => ({
-        speaker: m.speaker,
-        role: m.role,
-        content: m.content,
-        modelUsed: cleanDefaultModel,
-      })),
+      messages: messages
+        .map((m, idx) => ({
+          speaker: m.speaker,
+          role: m.role,
+          content: stripInspectTags(m.content),
+          modelUsed: streamRes.modelUsed,
+          sources:
+            idx === messages.length - 1 && streamRes.sources.length > 0
+              ? streamRes.sources
+              : undefined,
+        }))
+        .filter((m) => m.content.length > 0),
       fileOps: fileIntentMode === 'chat-only' ? [] : finalParsed.fileOps,
       decisions: finalParsed.decisions,
+      sources: streamRes.sources,
     };
   }
 
-  // MODE 2: Deep Roundtable (Sequential Per-Agent Calls — targets mentioned members if @Mentioned, else all active)
+  // MODE 2: Deep Roundtable (Sequential Per-Agent Calls)
   const speakersToRun = mentionedMembers.length > 0 ? mentionedMembers : activeMembers;
   const accumulatedMessages: Array<{
     speaker: string;
     role: string;
     content: string;
     modelUsed: string;
+    sources?: WebSourceCitation[];
   }> = [];
   let collectedFileOps: AIFileOperation[] = [];
   let collectedDecisions: DecisionCardData[] = [];
+  const allSources: WebSourceCitation[] = [];
 
   for (let i = 0; i < speakersToRun.length; i++) {
     if (signal?.aborted) break;
@@ -812,14 +1040,16 @@ export async function runTeamStreamTurn(
       member,
       isLast,
       fileIntentMode,
-      workshopPhase
+      workshopPhase,
+      activeSkills
     );
-    const promptText = buildSharedContextPrompt({
+    const built = buildSharedContextPrompt({
       history,
       files,
       bible,
       userPrompt,
       snippet,
+      replyTo,
       isContinueDebate,
       customDirective,
       debateRoundInfo,
@@ -840,24 +1070,28 @@ export async function runTeamStreamTurn(
       activeSpeaker: { speaker: member.name, role: member.role, modelUsed: memberModel },
     });
 
-    let memberRaw = '';
+    let streamRes: SseStreamResult;
     try {
-      memberRaw = await fetchSseTextStream({
+      streamRes = await fetchSseWithFallback({
         provider,
         baseUrl,
         apiKey,
         model: memberModel,
+        presetName,
+        fallbackPreset,
         temperature: member.temperature,
+        enableGoogleSearch,
         systemInstruction,
-        promptText,
+        promptText: built.promptText,
         signal,
-        onRawText: (rawSoFar) => {
+        onUsageRecord,
+        onRawText: (rawSoFar, sourcesSoFar) => {
           const parsed = parseStreamingOutput(
             rawSoFar,
             { speaker: member.name, role: member.role },
             false
           );
-          const displayContent = parsed.messages.map((m) => m.content).join('\n\n');
+          const displayContent = stripInspectTags(parsed.messages.map((m) => m.content).join('\n\n'));
           onProgress({
             messages: [
               ...accumulatedMessages.map((m) => ({ ...m, isStreaming: false })),
@@ -867,6 +1101,7 @@ export async function runTeamStreamTurn(
                 content: displayContent,
                 isStreaming: true,
                 modelUsed: memberModel,
+                sources: sourcesSoFar,
               },
             ],
             activeSpeaker: {
@@ -883,6 +1118,7 @@ export async function runTeamStreamTurn(
           messages: accumulatedMessages,
           fileOps: fileIntentMode === 'chat-only' ? [] : collectedFileOps,
           decisions: collectedDecisions,
+          sources: allSources,
           cancelled: true,
         };
       }
@@ -890,17 +1126,21 @@ export async function runTeamStreamTurn(
     }
 
     const parsedFinal = parseStreamingOutput(
-      memberRaw,
+      streamRes.text,
       { speaker: member.name, role: member.role },
       true
     );
-    const finalText = parsedFinal.messages.map((m) => m.content).join('\n\n').trim();
+    const finalText = stripInspectTags(parsedFinal.messages.map((m) => m.content).join('\n\n'));
+    if (streamRes.sources.length > 0) {
+      allSources.push(...streamRes.sources);
+    }
     if (finalText) {
       accumulatedMessages.push({
         speaker: member.name,
         role: member.role,
         content: finalText,
-        modelUsed: memberModel,
+        modelUsed: streamRes.modelUsed,
+        sources: streamRes.sources.length > 0 ? streamRes.sources : undefined,
       });
     }
     if (parsedFinal.fileOps.length > 0 && fileIntentMode !== 'chat-only') {
@@ -920,5 +1160,122 @@ export async function runTeamStreamTurn(
     messages: accumulatedMessages,
     fileOps: fileIntentMode === 'chat-only' ? [] : collectedFileOps,
     decisions: collectedDecisions,
+    sources: allSources,
+  };
+}
+
+export async function generateMeetingMinutes(params: {
+  provider: BackendProvider;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  presetName?: string;
+  teamName: string;
+  sessionTitle: string;
+  messages: ChatMessage[];
+  onUsageRecord?: (record: ApiUsageRecord) => void;
+}): Promise<MeetingMinutesData> {
+  const startMs = performance.now();
+  const cleanModel = params.model.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
+  const transcript = params.messages
+    .filter((m) => m.senderType !== 'system' && !m.isError)
+    .slice(-45)
+    .map((m) => `[${m.speaker}${m.role ? ` (${m.role})` : ''}]: ${m.content.slice(0, 1800)}`)
+    .join('\n\n---\n\n');
+
+  const systemInstruction = `คุณคือ Executive Producer & Technical Scribe ผู้เชี่ยวชาญในการสรุปรายงานการประชุม (Meeting Minutes) จากวงสนทนา Multi-Agent
+จงตอบกลับเป็น JSON Object ที่ถูกต้องเท่านั้น (ห้ามมีข้อความอื่นนอกเหนือจาก JSON) ตามโครงสร้างนี้:
+{
+  "overview": "สรุปภาพรวมการประชุม 2-3 ประโยคภาษาไทย",
+  "consensus": [{ "title": "หัวข้อข้อตกลง", "detail": "รายละเอียดที่ทีมเห็นพ้องกัน" }],
+  "disagreements": [{ "title": "ประเด็นที่ยังถกเถียง", "detail": "มุมมองที่ยังต่างกันและต้องตัดสินใจ" }],
+  "risks": [{ "title": "ความเสี่ยง/ช่องโหว่", "detail": "ผลกระทบและแนวทางรับมือ" }],
+  "actionItems": [{ "title": "สิ่งที่ต้องทำต่อ", "detail": "ขอบเขตงานชัดเจน", "owner": "ชื่อสมาชิกหรือ Director" }]
+}`;
+
+  const promptText = `ทีม: ${params.teamName}\nหัวข้อแชท: ${params.sessionTitle}\n\n=== บันทึกบทสนทนา ===\n${transcript}`;
+
+  const response = await fetch('/api/gemini/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: params.provider,
+      baseUrl: params.baseUrl.trim(),
+      apiKey: params.apiKey.trim(),
+      model: cleanModel,
+      systemInstruction,
+      promptText,
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  const latencyMs = Math.round(performance.now() - startMs);
+
+  if (!response.ok || !data?.text) {
+    params.onUsageRecord?.({
+      id: `usage-${Date.now()}-min`,
+      timestamp: Date.now(),
+      presetName: params.presetName || 'Primary',
+      provider: params.provider,
+      model: cleanModel,
+      latencyMs,
+      estInputTokens: estimateTokens(systemInstruction + promptText),
+      estOutputTokens: 0,
+      status: 'error',
+    });
+    throw new Error(data?.error || `ไม่สามารถสรุป Meeting Minutes ได้ (HTTP ${response.status})`);
+  }
+
+  const rawText: string = String(data.text);
+  params.onUsageRecord?.({
+    id: `usage-${Date.now()}-min`,
+    timestamp: Date.now(),
+    presetName: params.presetName || 'Primary',
+    provider: params.provider,
+    model: cleanModel,
+    latencyMs,
+    estInputTokens: estimateTokens(systemInstruction + promptText),
+    estOutputTokens: estimateTokens(rawText),
+    status: 'ok',
+  });
+
+  const cleaned = rawText
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  const jsonStart = cleaned.indexOf('{');
+  const jsonEnd = cleaned.lastIndexOf('}');
+  const parsed = JSON.parse(
+    jsonStart >= 0 && jsonEnd > jsonStart ? cleaned.slice(jsonStart, jsonEnd + 1) : cleaned
+  );
+
+  const normalizeItems = (arr: unknown) =>
+    Array.isArray(arr)
+      ? arr
+          .map((item) => {
+            if (!item || typeof item !== 'object') return null;
+            const obj = item as Record<string, unknown>;
+            return {
+              title: String(obj.title || 'ประเด็นสำคัญ').trim(),
+              detail: String(obj.detail || '').trim(),
+              owner: obj.owner ? String(obj.owner).trim() : undefined,
+            };
+          })
+          .filter((x): x is { title: string; detail: string; owner: string | undefined } =>
+            Boolean(x && (x.title || x.detail))
+          )
+      : [];
+
+  return {
+    id: `minutes-${Date.now()}`,
+    createdAt: Date.now(),
+    sessionTitle: params.sessionTitle,
+    teamName: params.teamName,
+    overview: String(parsed?.overview || 'สรุปประเด็นสำคัญจากการสนทนาของทีม'),
+    consensus: normalizeItems(parsed?.consensus),
+    disagreements: normalizeItems(parsed?.disagreements),
+    risks: normalizeItems(parsed?.risks),
+    actionItems: normalizeItems(parsed?.actionItems),
   };
 }

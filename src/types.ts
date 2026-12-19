@@ -49,6 +49,44 @@ export interface AutoDebateState {
   totalRounds: number;
 }
 
+export type StudioThemeId = 'midnight' | 'paper' | 'nord' | 'tokyo' | 'espresso' | 'forest';
+
+export interface UiPreferences {
+  theme: StudioThemeId;
+  fontSize: 'sm' | 'md' | 'lg';
+  density: 'compact' | 'cozy';
+  zenMode: boolean;
+  foldLongMessages: boolean;
+}
+
+export interface WebSourceCitation {
+  url: string;
+  title?: string;
+}
+
+export interface ReplyQuoteRef {
+  messageId: string;
+  speaker: string;
+  role?: string;
+  color?: AgentColor;
+  excerpt: string;
+  isSelection?: boolean;
+}
+
+export type SkillCategory = 'research' | 'analysis' | 'writing' | 'engineering' | 'custom';
+
+export interface SkillItem {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  promptDirective: string;
+  category: SkillCategory;
+  isBuiltIn?: boolean;
+  /** When true, activates real Google Search Grounding on Official Gemini */
+  enableGoogleSearch?: boolean;
+}
+
 export interface FileVersion {
   version: number;
   content: string;
@@ -163,6 +201,9 @@ export interface ChatMessage {
   turnGroupId?: string;
   modelUsed?: string;
   snippetRef?: SelectionSnippet;
+  replyTo?: ReplyQuoteRef;
+  usedSkillSlugs?: string[];
+  sources?: WebSourceCitation[];
   fileOps?: AppliedFileOp[];
   proposals?: PendingFileProposal[];
   decisions?: DecisionCardData[];
@@ -199,6 +240,24 @@ export interface ProjectBibleItem {
   createdAt: number;
 }
 
+export interface MeetingMinutesItem {
+  title: string;
+  detail: string;
+  owner?: string;
+}
+
+export interface MeetingMinutesData {
+  id: string;
+  createdAt: number;
+  sessionTitle: string;
+  teamName: string;
+  overview: string;
+  consensus: MeetingMinutesItem[];
+  disagreements: MeetingMinutesItem[];
+  risks: MeetingMinutesItem[];
+  actionItems: MeetingMinutesItem[];
+}
+
 export interface TeamWorkspace {
   teamId: string;
   sessions: ChatSession[];
@@ -220,7 +279,9 @@ export interface GeminiModelInfo {
 
 export type BackendProvider = 'gemini' | 'openai-compatible';
 
-export interface ApiSettings {
+export interface ApiPreset {
+  id: string;
+  name: string;
   provider: BackendProvider;
   baseUrl: string;
   apiKey: string;
@@ -232,12 +293,57 @@ export interface ApiSettings {
   lastTestMessage?: string;
 }
 
+export interface ApiSettings {
+  provider: BackendProvider;
+  baseUrl: string;
+  apiKey: string;
+  selectedModel: string;
+  syncedModels: GeminiModelInfo[];
+  lastTestedAt?: number;
+  lastTestStatus?: 'ok' | 'error';
+  lastTestLatencyMs?: number;
+  lastTestMessage?: string;
+  /** Saved switchable API cartridges */
+  presets?: ApiPreset[];
+  activePresetId?: string;
+  /** Optional fallback preset ID when primary call fails with 429/502/503/timeout */
+  fallbackPresetId?: string;
+}
+
+export interface ApiUsageRecord {
+  id: string;
+  timestamp: number;
+  presetName: string;
+  provider: BackendProvider;
+  model: string;
+  latencyMs: number;
+  estInputTokens: number;
+  estOutputTokens: number;
+  status: 'ok' | 'error';
+  usedFallback?: boolean;
+}
+
 export type WorkbenchViewMode = 'code' | 'preview' | 'diff';
 
 export interface WorkspaceBackupPayload {
-  schemaVersion: 2;
+  schemaVersion: 2 | 3;
   exportedAt: number;
   teams: TeamPreset[];
   workspaces: Record<string, TeamWorkspace>;
   activeTeamId: string;
+  skills?: SkillItem[];
+  uiPrefs?: UiPreferences;
+  apiSettings?: ApiSettings;
+  usageRecords?: ApiUsageRecord[];
+}
+
+export interface EncryptedBackupEnvelope {
+  encrypted: true;
+  algorithm: 'AES-GCM';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+  exportedAt: number;
 }

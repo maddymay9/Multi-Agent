@@ -1,39 +1,28 @@
-# Multi-Agent AI Studio & Artifact Workbench — Living Architecture
+# Architecture — Multi-Agent AI Studio & Artifact Workbench (V3)
 
-## Overview
-A responsive Thai-localized Multi-Agent AI Studio & Artifact Workbench built with React 19, TypeScript, Tailwind CSS v4, Express (`server.ts`), and `localStorage` persistence. Combines real-time multi-agent group brainstorming, structured ideation workshops, persistent cross-chat memory, and a Cursor-style Artifact Workbench with Proposal Diff Staging and version history.
+## 1. Runtime & Deployment Parity (AI Studio + Local Node + GitHub/Vercel + PWA)
+- **Shared AI Proxy Engine (`/lib/aiProxy.ts`):**
+  - Supports **Official Gemini API** (`@google/genai` `ai.interactions.create` + real **Google Search Grounding** `{ type: 'google_search' }` & `url_citation` extraction), **Custom Gemini REST Proxy**, and **OpenAI-Compatible Proxy** (`/models`, `/chat/completions`).
+  - Powers both `/server.ts` (Express + Vite dev/prod on port `3000`) and `/api/gemini/*.ts` (Vercel Web Standard Serverless Functions).
+- **Vercel Configuration (`/vercel.json`):** Static Vite output (`dist`) + `/api/*` routing + SPA fallback excluding PWA manifest/SW/icons.
+- **PWA (`vite-plugin-pwa` in `/vite.config.ts`):** Auto-updating Workbox Service Worker, `manifest.webmanifest`, real PNG icons (`192`, `512`, maskable `512` with safe zone, iOS `180`), `usePWAInstall` hook, `PWAInstallButton`, and `OfflineIndicator`.
 
-## System Architecture
-- **Backend Proxy (`server.ts`)** on Port `3000`:
-  - `GET /api/gemini/status`: Reports whether `process.env.GEMINI_API_KEY` is configured.
-  - `POST /api/gemini/models`: Syncs available models from Official Gemini, Custom Gemini Reverse Proxy (`v1beta`), or OpenAI-Compatible Proxy (`/models`).
-  - `POST /api/gemini/test`: Lightweight `"Reply with OK"` connection test (30s timeout) with latency reporting.
-  - `POST /api/gemini/chat/stream`: Real-time Server-Sent Events (SSE) streaming endpoint (210s timeout) supporting unrestricted Markdown & XML Tag Streaming + per-agent `model` & `temperature` (auto-omitting temperature on Gemini 4 / Helium models). Supports Official Gemini (`@google/genai` `ai.interactions.create` with `stream: true`), Custom Gemini Proxy (`:streamGenerateContent?alt=sse`), and OpenAI-Compatible Proxy (`/chat/completions` `stream: true`).
-  - `POST /api/gemini/chat`: Non-streaming fallback endpoint.
+## 2. Core Data, Persistence & Large-File Engine
+- **Hybrid Storage (`/src/utils/storage.ts` + `/src/utils/idbStorage.ts`):**
+  - Lightweight metadata, chats, Project Bible, API Presets, Skills, UI preferences, and Usage telemetry live in `localStorage` with quota-safe fallback.
+  - Full multi-MB Workbench files persist in **IndexedDB** (`ma_studio_files_db_v1`) so massive files (100K–1M+ chars) never hit the 5MB `localStorage` cap.
+- **Large File Engine (`/src/utils/largeFileEngine.ts`):**
+  - Files exceeding `28,000` chars or `450` lines automatically enter **Smart Outline Mode** (local zero-token heading/symbol/JSON key extraction + first 35 lines sample).
+  - Supports **2-Pass Agentic Inspection**: when the team emits `<read_range>` or `<search_file>`, `geminiService.ts` automatically slices/searches locally and runs Pass 2 with exact numbered excerpts.
+- **Encrypted Migration Backup (`/src/utils/crypto.ts` + `/src/components/BackupModal.tsx`):**
+  - Selective Export + optional Web Crypto **AES-GCM 256 + PBKDF2-SHA256** encryption (required when exporting API Presets/Keys) + **Merge** or **Replace All** Import.
 
-- **Dual AI Execution Engine & Direct Summon (`src/services/geminiService.ts` + `src/utils/streamParser.ts`)**:
-  - **XML Stream Mode (`xml-stream`)**: Replaces legacy JSON-wrapped chat output with an incremental `<message>`, `<decision>`, `<file_op>` tag stream so models write unrestricted, deep, multi-paragraph Markdown (headings, GFM tables, lists, essays, code blocks) with real-time token streaming and multi-burst back-and-forth debates where the same character can speak multiple times in one turn.
-  - **Deep Roundtable Mode (`roundtable`)**: Runs sequential per-character SSE calls where each unmuted agent sees all earlier teammates' full outputs in the same turn and uses their own `modelOverride` and `temperature`.
-  - **`@Mention` Targeting & Direct Summon**: Typing `@Name` (with live autocomplete menu and colored mention highlights) targets specific character(s) to lead or debate; clicking the `@` Summon button on any member chip in the roster executes a dedicated single-character SSE stream (`MODE 0`) immediately using that member's own `modelOverride` and `temperature`.
-  - **Autonomous Multi-Round Auto-Debate (`App.tsx`, `ChatPane.tsx`, `geminiService.ts`)**: Runs 2–5 consecutive escalating rounds where early rounds challenge assumptions and the final round synthesizes consensus/decisions. Includes live **Pause / Resume**, **Stop**, and mid-stream **Interject (แทรกกลางวง)** controls that cleanly abort-and-pivot the loop onto the Director's new directive.
+## 3. Multi-Agent Orchestration (`/src/services/geminiService.ts`)
+- **Dual Engines:** `xml-stream` (single SSE stream, multi-turn character banter) & `roundtable` (per-agent sequential calls honoring individual `modelOverride` & `temperature`).
+- **Controls:** `@Mention` targeting, Direct Summon, Autonomous **Auto-Debate Loop (2–5 rounds)** with Pause/Resume/Interject, Edit & Regenerate with Turn Swipe variants, and Branch Tree sessions.
+- **Skills & Real Grounding (`/src/data/skills.ts` + `/src/components/SkillsModal.tsx`):** 8 built-in Claude-style starter skills + custom skills + `/` slash command autocomplete. Enabling a skill with `enableGoogleSearch: true` activates live Google Search Grounding and renders clickable citations.
+- **API Preset Cartridges & Auto-Fallback (`/src/components/ApiSettingsModal.tsx` + `/src/components/UsageStatsModal.tsx`):** Switchable API profiles, automatic retry onto a designated Fallback preset on `429`/`502`/`503`/timeout, and local Latency (`ms`) + Token tracking.
 
-- **Auto-Intent File Director & Proposal Diff Staging (`src/components/ProposalStagingCard.tsx`, `src/utils/fileEngine.ts`)**:
-  - 3-way toggle: `Auto คิดเอง` (`auto`), `คุยอย่างเดียว` (`chat-only`), `แก้ไฟล์ทันที` (`auto-apply`).
-  - In `auto` mode, AI autonomously chooses between chatting only, emitting `<file_op mode="propose">` staged proposals (rendered inline with live Red/Green Diff previews and Accept / Reject / Accept All buttons), or direct application when explicitly instructed.
-
-- **Deep Ideation & Memory Systems**:
-  - **Project Bible (`src/components/ProjectBibleModal.tsx`)**: Cross-chat and cross-branch persistent memory pinboard per team, injected into every prompt with per-item enable/disable toggles, categories (`core`, `decision`, `rule`, `character`, `note`), and 1-click Pin from any message or decision.
-  - **Workshop Phase Pipeline (`ChatPane.tsx`)**: 5 selectable workflow stages (`Free`, `1. Brainstorm`, `2. Critique`, `3. Blueprint`, `4. Production`) plus a 1-click **"สรุป Blueprint"** synthesis trigger.
-  - **Decision & Team Vote Cards (`src/components/DecisionVoteCard.tsx`)**: Interactive `<decision>` comparison cards showing pros, cons, risks, and member votes with 1-click Pin-to-Bible and Director Choice follow-up.
-
-- **Chat Timeline Control & Ergonomic Composer (`ChatPane.tsx`, `App.tsx`)**:
-  - **Multi-Line Newline Composer**: `Enter` always inserts a newline (`\n`) with auto-growing height (mobile & desktop friendly), while `Ctrl+Enter` / `Cmd+Enter` or the Send button submits; `Enter`/`Tab` selects from the `@Mention` dropdown only when open.
-  - **Edit & Regenerate**: Edit any user message inline with choice to regenerate in-place or auto-branch first.
-  - **Turn Swipe (`< 1 / N >`)**: Regenerating a team turn stores prior turn variants on `session.turnVariants[turnGroupId]` for non-destructive swiping.
-  - **Branching & Tree History**: Branch from any message into a child `ChatSession` linked via `parentSessionId`, displayed as an indented Branch Tree in the History menu.
-
-- **Artifact Workbench & Backup (`ArtifactWorkbench.tsx`, `MarkdownRenderer.tsx`, `Sidebar.tsx`, `src/utils/tokens.ts`, `src/utils/storage.ts`)**:
-  - Rich Markdown renderer supporting GFM tables, nested lists, checklists, blockquotes, strikethrough, and 1-click Copy + **"สร้างเป็นไฟล์"** (Send Code Block to Workbench).
-  - **Smart Context File Selector & Token Meter**: Per-file checkboxes controlling which Workbench files enter AI context, paired with a Thai/Code calibrated token estimator (`estimateWorkspaceContextTokens`).
-  - **Full Workspace Export / Import (`.json`)**: Exports and restores teams, chat trees, Project Bible, and files/versions without exporting sensitive API keys.
-  - Full file deletion (including clearing all files), Selection-to-Chat (mouse & touch), Version History with Rollback, sandboxed HTML preview, and JSON Validator/Formatter.
+## 4. UI Modules & Artifact Workbench
+- **Chat UI (`/src/components/ChatPane.tsx`):** 6 curated themes (`data-theme` in `/src/data/themes.ts` + `/src/index.css`), Focus/Zen Mode collapsing secondary strips & composer controls, Reply button & highlight-to-quote selection, Smart Fold for long messages, live **Mermaid SVG** rendering (`/src/components/MermaidBlock.tsx`), 1-click **Meeting Minutes** (`/src/components/MeetingMinutesModal.tsx`), **Chat Export & External AI Handoff Pack** (`/src/components/ChatExportModal.tsx` + `/src/utils/exporters.ts`), and searchable **Studio Handbook** (`/src/components/HandbookModal.tsx`).
+- **Artifact Workbench (`/src/components/ArtifactWorkbench.tsx` + `/src/components/VirtualizedCodeEditor.tsx`):** Virtual Folder Tree (`docs/`, `src/`, `data/`), multi-file Drag & Drop upload, 1-click `.zip` export (`jszip`), live `.mmd` / `.md` / `.html` Preview, Diff View, Version Rollback, and 60fps **Virtualized Large-File Editor** with RegEx Search, Go-to-Line, Outline Drawer, Chunk Editor, and Send Line-Range to Chat.

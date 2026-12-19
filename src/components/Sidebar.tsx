@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React from 'react';
 import {
   Layers,
   Plus,
@@ -8,23 +8,31 @@ import {
   CheckCircle2,
   AlertCircle,
   KeyRound,
-  Download,
-  Upload,
+  HardDrive,
+  Activity,
+  Sparkles,
+  BookOpen,
 } from 'lucide-react';
 import { ApiSettings, TeamPreset } from '../types';
 import { getAgentColorInlineStyles } from '../data/presets';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   teams: TeamPreset[];
   activeTeamId: string;
   apiSettings: ApiSettings;
   serverKeyConfigured: boolean;
+  activeSkillsCount: number;
+  usageCallsCount: number;
   onSelectTeam: (teamId: string) => void;
   onCreateTeam: () => void;
   onEditTeam: (team: TeamPreset) => void;
   onOpenApiSettings: () => void;
-  onExportBackup: () => void;
-  onImportBackup: (jsonText: string) => { ok: boolean; message: string };
+  onSelectApiPreset: (presetId: string) => void;
+  onOpenBackupModal: () => void;
+  onOpenUsageStats: () => void;
+  onOpenSkillsModal: () => void;
+  onOpenHandbook: (topic?: string) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -32,19 +40,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeTeamId,
   apiSettings,
   serverKeyConfigured,
+  activeSkillsCount,
+  usageCallsCount,
   onSelectTeam,
   onCreateTeam,
   onEditTeam,
   onOpenApiSettings,
-  onExportBackup,
-  onImportBackup,
+  onSelectApiPreset,
+  onOpenBackupModal,
+  onOpenUsageStats,
+  onOpenSkillsModal,
+  onOpenHandbook,
 }) => {
-  const importInputRef = useRef<HTMLInputElement>(null);
-  const [backupNotice, setBackupNotice] = useState<{
-    type: 'ok' | 'error';
-    text: string;
-  } | null>(null);
-
   const isReady =
     apiSettings.provider === 'openai-compatible'
       ? apiSettings.baseUrl.trim().length > 0
@@ -52,33 +59,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
         apiSettings.baseUrl.trim().length > 0 ||
         serverKeyConfigured;
 
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : '';
-      const result = onImportBackup(text);
-      setBackupNotice({
-        type: result.ok ? 'ok' : 'error',
-        text: result.message,
-      });
-      window.setTimeout(() => setBackupNotice(null), 4000);
-    };
-    reader.readAsText(file);
-  };
+  const presets = apiSettings.presets || [];
 
   return (
     <aside className="flex h-full flex-col bg-[#0D1424] lg:border-r border-slate-800/90 select-none overflow-hidden">
       {/* Brand Header */}
-      <div className="flex items-center gap-2.5 px-4 h-13 border-b border-slate-800/80 shrink-0">
-        <div className="flex h-7 w-7 items-center justify-center rounded-md bg-sky-500/15 text-sky-400 border border-sky-500/25 shrink-0">
-          <Layers className="h-4 w-4" />
+      <div className="flex items-center justify-between gap-2 px-4 h-13 border-b border-slate-800/80 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-sky-500/15 text-sky-400 border border-sky-500/25 shrink-0">
+            <Layers className="h-4 w-4" />
+          </div>
+          <span className="text-sm font-semibold tracking-tight text-slate-100 truncate">
+            Agent Workbench
+          </span>
         </div>
-        <span className="text-sm font-semibold tracking-tight text-slate-100 truncate">
-          Agent Workbench
-        </span>
+        <button
+          type="button"
+          onClick={() => onOpenHandbook('overview')}
+          title="เปิดสมุดคู่มือ Studio Handbook"
+          className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-sky-300 transition-colors shrink-0"
+        >
+          <BookOpen className="h-4 w-4" />
+        </button>
       </div>
 
       {/* Team Presets Section */}
@@ -121,7 +123,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     {team.description}
                   </p>
 
-                  {/* Member Avatar Stack + Quiet Metadata */}
                   <div className="mt-2.5 flex items-center justify-between gap-2">
                     <div className="flex items-center -space-x-1.5">
                       {team.members.slice(0, 6).map((member) => {
@@ -174,67 +175,90 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <Plus className="h-3.5 w-3.5 shrink-0" />
           <span>สร้าง/แก้ไขทีม</span>
         </button>
-      </div>
 
-      {/* Bottom Backup & API Settings Footer */}
-      <div className="border-t border-slate-800/90 p-3 shrink-0 bg-[#0B1120]/80 space-y-2">
-        {backupNotice && (
-          <div
-            className={`rounded-md border px-2.5 py-1.5 text-[11px] ${
-              backupNotice.type === 'ok'
-                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-                : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
-            }`}
-          >
-            {backupNotice.text}
-          </div>
-        )}
-
-        {/* Export / Import Workspace Backup */}
-        <div className="grid grid-cols-2 gap-1.5">
+        {/* Studio Quick Access Links */}
+        <div className="pt-2 border-t border-slate-800/80 space-y-1">
           <button
             type="button"
-            onClick={() => {
-              onExportBackup();
-              setBackupNotice({ type: 'ok', text: 'ดาวน์โหลดไฟล์สำรอง .json แล้ว' });
-              window.setTimeout(() => setBackupNotice(null), 3000);
-            }}
-            title="สำรองข้อมูลทีม แชททุก Branch Bible และไฟล์ทั้งหมด (.json)"
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/70 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-sky-300 transition-colors whitespace-nowrap"
+            onClick={onOpenSkillsModal}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800/60 hover:text-sky-300 transition-colors"
           >
-            <Download className="h-3.5 w-3.5 shrink-0" />
-            <span>Export</span>
+            <span className="inline-flex items-center gap-2">
+              <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Skills Library (/skills)</span>
+            </span>
+            {activeSkillsCount > 0 && (
+              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
+                {activeSkillsCount}
+              </span>
+            )}
           </button>
-
-          <input
-            ref={importInputRef}
-            type="file"
-            accept=".json,application/json"
-            onChange={handleImportFile}
-            className="hidden"
-          />
           <button
             type="button"
-            onClick={() => importInputRef.current?.click()}
-            title="นำเข้าไฟล์สำรอง Workspace (.json)"
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/70 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-emerald-300 transition-colors whitespace-nowrap"
+            onClick={onOpenUsageStats}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800/60 hover:text-sky-300 transition-colors"
           >
-            <Upload className="h-3.5 w-3.5 shrink-0" />
-            <span>Import</span>
+            <span className="inline-flex items-center gap-2">
+              <Activity className="h-3.5 w-3.5 text-sky-400" />
+              <span>API Usage & Latency</span>
+            </span>
+            {usageCallsCount > 0 && (
+              <span className="text-[10px] font-mono text-slate-500">{usageCallsCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenHandbook('overview')}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800/60 hover:text-sky-300 transition-colors"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-violet-400" />
+            <span>สมุดคู่มือ Studio Handbook</span>
           </button>
         </div>
+      </div>
+
+      {/* Bottom PWA, Backup, Quick API Cartridge & Settings Footer */}
+      <div className="border-t border-slate-800/90 p-3 shrink-0 bg-[#0B1120]/80 space-y-2">
+        <PWAInstallButton />
+
+        <button
+          type="button"
+          onClick={onOpenBackupModal}
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-[11.5px] font-medium text-slate-300 hover:border-sky-500/40 hover:text-sky-300 transition-colors whitespace-nowrap"
+        >
+          <HardDrive className="h-3.5 w-3.5 shrink-0" />
+          <span>Backup / ย้ายเครื่อง</span>
+        </button>
+
+        {/* Quick API Preset Cartridge Switcher */}
+        {presets.length > 1 && (
+          <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5">
+            <label className="block text-[10px] text-slate-500 mb-0.5">ตลับ API ที่ใช้งาน</label>
+            <select
+              value={apiSettings.activePresetId || presets[0].id}
+              onChange={(e) => onSelectApiPreset(e.target.value)}
+              className="w-full bg-transparent text-xs font-medium text-sky-300 focus:outline-none cursor-pointer"
+            >
+              {presets.map((p) => (
+                <option key={p.id} value={p.id} className="bg-[#0F172A] text-slate-100">
+                  {p.name} ({p.selectedModel})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* API & Backend Settings Trigger */}
         <button
           type="button"
           onClick={onOpenApiSettings}
-          className="flex w-full items-center justify-between gap-2.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2.5 text-left hover:border-slate-700 hover:bg-slate-800/80 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
+          className="flex w-full items-center justify-between gap-2.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-left hover:border-slate-700 hover:bg-slate-800/80 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <Settings className="h-4 w-4 text-slate-400 shrink-0" />
             <div className="min-w-0">
               <div className="text-xs font-medium text-slate-200 truncate">
-                API & Backend Settings
+                API Presets & Backend
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400 truncate">
                 {!isReady ? (

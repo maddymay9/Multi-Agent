@@ -4,40 +4,58 @@ import {
   AgentMember,
   AIFileOperation,
   ApiSettings,
+  ApiUsageRecord,
   AutoDebateState,
+  BibleCategory,
   ChatMessage,
   ChatSession,
   DecisionCardData,
   DecisionOption,
   EngineMode,
   FileIntentMode,
+  MeetingMinutesData,
   PendingFileProposal,
   ProjectBibleItem,
   ProjectFile,
+  ReplyQuoteRef,
   SelectionSnippet,
+  SkillItem,
   TeamPreset,
   TeamWorkspace,
+  UiPreferences,
   WorkbenchViewMode,
   WorkshopPhase,
+  WorkspaceBackupPayload,
 } from './types';
 import {
   createInitialWorkspace,
   createNewChatSession,
   DEFAULT_TEAMS,
 } from './data/presets';
+import { applyStudioThemeToDom } from './data/themes';
 import {
-  createWorkspaceBackup,
   loadActiveTeamId,
   loadApiSettings,
+  loadSkills,
   loadTeams,
+  loadUiPrefs,
+  loadUsageRecords,
   loadWorkspaces,
-  parseWorkspaceBackup,
+  mergeBackupIntoCurrent,
   saveActiveTeamId,
   saveApiSettings,
+  saveSkills,
   saveTeams,
+  saveUiPrefs,
+  saveUsageRecords,
   saveWorkspaces,
 } from './utils/storage';
-import { checkServerGeminiStatus, runTeamStreamTurn } from './services/geminiService';
+import { loadAllTeamFilesFromIdb, saveAllTeamFilesToIdb } from './utils/idbStorage';
+import {
+  checkServerGeminiStatus,
+  generateMeetingMinutes,
+  runTeamStreamTurn,
+} from './services/geminiService';
 import { applyAIFileOperations } from './utils/fileEngine';
 import { estimateWorkspaceContextTokens } from './utils/tokens';
 import { Sidebar } from './components/Sidebar';
@@ -46,6 +64,13 @@ import { ArtifactWorkbench } from './components/ArtifactWorkbench';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { TeamEditorModal } from './components/TeamEditorModal';
 import { ProjectBibleModal } from './components/ProjectBibleModal';
+import { SkillsModal } from './components/SkillsModal';
+import { UsageStatsModal } from './components/UsageStatsModal';
+import { MeetingMinutesModal } from './components/MeetingMinutesModal';
+import { ChatExportModal } from './components/ChatExportModal';
+import { BackupModal } from './components/BackupModal';
+import { HandbookModal } from './components/HandbookModal';
+import { OfflineIndicator } from './components/PWAInstallButton';
 
 function normalizeFileKey(name: string): string {
   return name.trim().replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
@@ -59,6 +84,7 @@ function guessExtensionFromLang(lang: string): string {
   if (clean === 'javascript' || clean === 'js' || clean === 'jsx') return 'js';
   if (clean === 'typescript' || clean === 'ts' || clean === 'tsx') return 'ts';
   if (clean === 'markdown' || clean === 'md') return 'md';
+  if (clean === 'mermaid' || clean === 'mmd') return 'mmd';
   if (clean === 'css') return 'css';
   return 'txt';
 }
@@ -98,19 +124,78 @@ export default function App() {
   );
   const workspacesRef = useRef(workspaces);
   workspacesRef.current = workspaces;
+  const idbHydratedRef = useRef(false);
 
   const [apiSettings, setApiSettings] = useState<ApiSettings>(() => loadApiSettings());
   const [serverKeyConfigured, setServerKeyConfigured] = useState(false);
+
+  // V3 Studio States: Skills, Themes/UI Prefs, Usage Telemetry, Reply Quote
+  const [skills, setSkills] = useState<SkillItem[]>(() => loadSkills());
+  const [activeSkillIds, setActiveSkillIds] = useState<string[]>([]);
+  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => loadUiPrefs());
+  const [usageRecords, setUsageRecords] = useState<ApiUsageRecord[]>(() => loadUsageRecords());
+  const [replyTo, setReplyTo] = useState<ReplyQuoteRef | null>(null);
 
   useEffect(() => {
     checkServerGeminiStatus().then((s) => setServerKeyConfigured(s.serverKeyConfigured));
   }, []);
 
+  // Hydrate full Workbench files from IndexedDB on startup (supports massive multi-MB files)
+  useEffect(() => {
+    let cancelled = false;
+    loadAllTeamFilesFromIdb().then((storedByTeam) => {
+      if (cancelled) return;
+      idbHydratedRef.current = true;
+      if (!storedByTeam) return;
+      const entries = Object.entries(storedByTeam);
+      if (entries.length === 0) return;
+      setWorkspaces((prev) => {
+        const next = { ...prev };
+        for (const [teamId, idbFiles] of entries) {
+          if (next[teamId] && Array.isArray(idbFiles) && idbFiles.length > 0) {
+            next[teamId] = {
+              ...next[teamId],
+              files: idbFiles,
+              activeFileId:
+                next[teamId].activeFileId &&
+                idbFiles.some((f) => f.id === next[teamId].activeFileId)
+                  ? next[teamId].activeFileId
+                  : idbFiles[0]?.id ?? null,
+            };
+          }
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Apply studio theme to document root whenever theme changes
+  useEffect(() => {
+    applyStudioThemeToDom(uiPrefs.theme);
+    saveUiPrefs(uiPrefs);
+  }, [uiPrefs]);
+
   // Modals
   const [isApiModalOpen, setIsApiModalOpen] = useState(false);
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
   const [isBibleModalOpen, setIsBibleModalOpen] = useState(false);
+  const [isSkillsModalOpen, setIsSkillsModalOpen] = useState(false);
+  const [isUsageModalOpen, setIsUsageModalOpen] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [handbookState, setHandbookState] = useState<{ open: boolean; topic?: string }>({
+    open: false,
+  });
   const [editingTeam, setEditingTeam] = useState<TeamPreset | null>(null);
+
+  // Meeting Minutes modal state
+  const [minutesModalOpen, setMinutesModalOpen] = useState(false);
+  const [minutesLoading, setMinutesLoading] = useState(false);
+  const [minutesError, setMinutesError] = useState<string | null>(null);
+  const [minutesData, setMinutesData] = useState<MeetingMinutesData | null>(null);
 
   // Studio Modes & Controls
   const [workbenchViewMode, setWorkbenchViewMode] = useState<WorkbenchViewMode>('code');
@@ -160,7 +245,7 @@ export default function App() {
     return () => mq.removeEventListener('change', handleChange);
   }, []);
 
-  // Persist to localStorage
+  // Persist to localStorage & IndexedDB
   useEffect(() => {
     saveTeams(teams);
   }, [teams]);
@@ -171,11 +256,32 @@ export default function App() {
 
   useEffect(() => {
     saveWorkspaces(workspaces);
+    if (!idbHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      const filesByTeam: Record<string, ProjectFile[]> = {};
+      for (const [teamId, ws] of Object.entries(workspaces)) {
+        filesByTeam[teamId] = ws.files;
+      }
+      saveAllTeamFilesToIdb(filesByTeam);
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [workspaces]);
 
   useEffect(() => {
     saveApiSettings(apiSettings);
   }, [apiSettings]);
+
+  useEffect(() => {
+    saveSkills(skills);
+  }, [skills]);
+
+  useEffect(() => {
+    saveUsageRecords(usageRecords);
+  }, [usageRecords]);
+
+  const handleRecordUsage = useCallback((rec: ApiUsageRecord) => {
+    setUsageRecords((prev) => [rec, ...prev].slice(0, 300));
+  }, []);
 
   const resetAutoDebateState = useCallback(() => {
     autoDebateActiveRef.current = false;
@@ -277,7 +383,6 @@ export default function App() {
     return found || activeWorkspace.sessions[0] || createNewChatSession(activeTeam.name);
   }, [activeWorkspace, activeTeam.name]);
 
-  // Selected files for AI Context
   const selectedContextFiles = useMemo(() => {
     if (activeWorkspace.contextFileIds === null || activeWorkspace.contextFileIds === undefined) {
       return activeWorkspace.files;
@@ -295,6 +400,19 @@ export default function App() {
         memberCount: activeTeam.members.filter((m) => !m.muted).length,
       }),
     [activeSession.messages, selectedContextFiles, activeWorkspace.bible, activeTeam.members]
+  );
+
+  const activeApiPreset = useMemo(
+    () => apiSettings.presets?.find((p) => p.id === apiSettings.activePresetId),
+    [apiSettings]
+  );
+
+  const fallbackApiPreset = useMemo(
+    () =>
+      apiSettings.fallbackPresetId
+        ? apiSettings.presets?.find((p) => p.id === apiSettings.fallbackPresetId)
+        : undefined,
+    [apiSettings]
   );
 
   const updateWorkspace = useCallback(
@@ -324,11 +442,60 @@ export default function App() {
     [updateWorkspace]
   );
 
+  // Switch API Preset Cartridge
+  const handleSelectApiPreset = (presetId: string) => {
+    const preset = apiSettings.presets?.find((p) => p.id === presetId);
+    if (!preset) return;
+    setApiSettings((prev) => ({
+      ...prev,
+      provider: preset.provider,
+      baseUrl: preset.baseUrl,
+      apiKey: preset.apiKey,
+      selectedModel: preset.selectedModel,
+      syncedModels: preset.syncedModels.length > 0 ? preset.syncedModels : prev.syncedModels,
+      lastTestedAt: preset.lastTestedAt,
+      lastTestStatus: preset.lastTestStatus,
+      lastTestLatencyMs: preset.lastTestLatencyMs,
+      lastTestMessage: preset.lastTestMessage,
+      activePresetId: preset.id,
+      fallbackPresetId: prev.fallbackPresetId === preset.id ? undefined : prev.fallbackPresetId,
+    }));
+  };
+
+  // Skills CRUD & Toggle
+  const handleToggleSkill = (skillId: string) => {
+    setActiveSkillIds((prev) =>
+      prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId]
+    );
+  };
+
+  const handleSaveSkill = (skill: SkillItem) => {
+    setSkills((prev) => {
+      const exists = prev.some((s) => s.id === skill.id);
+      if (exists) return prev.map((s) => (s.id === skill.id ? skill : s));
+      return [skill, ...prev];
+    });
+  };
+
+  const handleDeleteSkill = (skillId: string) => {
+    setSkills((prev) => prev.filter((s) => s.id !== skillId));
+    setActiveSkillIds((prev) => prev.filter((id) => id !== skillId));
+  };
+
+  const handleImportSkills = (imported: SkillItem[]) => {
+    setSkills((prev) => {
+      const map = new Map(prev.map((s) => [s.id, s]));
+      for (const item of imported) map.set(item.id, item);
+      return Array.from(map.values());
+    });
+  };
+
   // Switch Team
   const handleSelectTeam = (teamId: string) => {
     if (teamId !== activeTeamId) {
       handleCancelGeneration();
       setAttachedSnippet(null);
+      setReplyTo(null);
       setActiveTeamId(teamId);
     }
     if (!isDesktop) {
@@ -393,43 +560,36 @@ export default function App() {
     );
   };
 
-  // Export & Import Full Workspace Backup
-  const handleExportBackup = () => {
-    const payload = createWorkspaceBackup({
-      teams,
-      workspaces,
-      activeTeamId,
-    });
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    const dateStr = new Date().toISOString().slice(0, 10);
-    link.href = url;
-    link.download = `agent-workbench-backup-${dateStr}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
-  const handleImportBackup = (jsonText: string): { ok: boolean; message: string } => {
-    try {
-      const parsed = parseWorkspaceBackup(jsonText);
-      handleCancelGeneration();
-      setTeams(parsed.teams);
-      setWorkspaces(parsed.workspaces);
-      setActiveTeamId(parsed.activeTeamId);
-      return {
-        ok: true,
-        message: `นำเข้าสำเร็จ (${parsed.teams.length} ทีม)`,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        message: err instanceof Error ? err.message : 'นำเข้าไฟล์สำรองไม่สำเร็จ',
-      };
+  // Full Backup Migration Import (Merge or Replace)
+  const handleApplyBackupImport = (
+    payload: WorkspaceBackupPayload,
+    mode: 'replace' | 'merge'
+  ) => {
+    handleCancelGeneration();
+    if (mode === 'replace') {
+      setTeams(payload.teams);
+      setWorkspaces(payload.workspaces);
+      setActiveTeamId(payload.activeTeamId);
+      if (payload.skills) setSkills(payload.skills);
+      if (payload.uiPrefs) setUiPrefs(payload.uiPrefs);
+      if (payload.apiSettings) setApiSettings(payload.apiSettings);
+      if (payload.usageRecords) setUsageRecords(payload.usageRecords);
+      const filesByTeam: Record<string, ProjectFile[]> = {};
+      for (const [tid, ws] of Object.entries(payload.workspaces)) {
+        filesByTeam[tid] = ws.files;
+      }
+      saveAllTeamFilesToIdb(filesByTeam);
+    } else {
+      const merged = mergeBackupIntoCurrent({ teams, workspaces, skills }, payload);
+      setTeams(merged.teams);
+      setWorkspaces(merged.workspaces);
+      setSkills(merged.skills);
+      if (payload.apiSettings) setApiSettings(payload.apiSettings);
+      const filesByTeam: Record<string, ProjectFile[]> = {};
+      for (const [tid, ws] of Object.entries(merged.workspaces)) {
+        filesByTeam[tid] = ws.files;
+      }
+      saveAllTeamFilesToIdb(filesByTeam);
     }
   };
 
@@ -488,6 +648,20 @@ export default function App() {
     });
   };
 
+  const handlePinMinutesItemToBible = (
+    title: string,
+    content: string,
+    category: BibleCategory
+  ) => {
+    handleAddBibleItem({
+      title,
+      content,
+      category,
+      sourceSpeaker: 'Meeting Minutes',
+      enabled: true,
+    });
+  };
+
   // Workshop Phase
   const handleChangeWorkshopPhase = (phase: WorkshopPhase) => {
     updateWorkspace(activeTeam.id, (ws) => ({
@@ -524,6 +698,7 @@ export default function App() {
   // Chat Session & Branching Management
   const handleNewChatSession = () => {
     handleCancelGeneration();
+    setReplyTo(null);
     const newSession = createNewChatSession(activeTeam.name);
     updateWorkspace(activeTeam.id, (ws) => ({
       ...ws,
@@ -535,6 +710,7 @@ export default function App() {
   const handleSelectChatSession = (sessionId: string) => {
     if (sessionId === activeSession.id) return;
     handleCancelGeneration();
+    setReplyTo(null);
     updateWorkspace(activeTeam.id, (ws) => ({
       ...ws,
       activeSessionId: sessionId,
@@ -611,7 +787,6 @@ export default function App() {
     }));
   };
 
-  // Swipe between alternative turn variants (< 1 / N >)
   const handleSwipeTurnVariant = (turnGroupId: string, delta: -1 | 1) => {
     updateSession(activeTeam.id, activeSession.id, (sess) => {
       const group = sess.turnVariants?.[turnGroupId];
@@ -671,6 +846,8 @@ export default function App() {
         ? '{\n  \n}\n'
         : clean.toLowerCase().endsWith('.html')
         ? '<!doctype html>\n<html lang="th">\n<head>\n  <meta charset="UTF-8" />\n  <title>Prototype</title>\n</head>\n<body>\n  <h1>Hello Workbench</h1>\n</body>\n</html>\n'
+        : clean.toLowerCase().endsWith('.mmd')
+        ? 'flowchart TD\n  A[Start] --> B[Action]\n  B --> C[Reward]\n'
         : '';
     const newFile: ProjectFile = {
       id: `file-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -810,7 +987,7 @@ export default function App() {
                         id: `sys-upload-${now}`,
                         senderType: 'system' as const,
                         speaker: 'Studio',
-                        content: `แนบไฟล์ "${file.name}" เข้าสู่โปรเจคเรียบร้อยแล้ว ทีม AI สามารถอ่านและอ้างอิงไฟล์นี้ได้ทันที`,
+                        content: `แนบไฟล์ "${file.name}" เข้าสู่โปรเจคเรียบร้อยแล้ว (${content.length.toLocaleString()} ตัวอักษร) ทีม AI พร้อมอ่านและอ้างอิงไฟล์นี้`,
                         timestamp: now,
                       },
                     ],
@@ -895,7 +1072,6 @@ export default function App() {
     }));
   };
 
-  // Bulletproof file & diff opener
   const handleOpenFileByName = (filename: string, openDiff = false, fileId?: string) => {
     const latestWs = workspacesRef.current[activeTeam.id] || activeWorkspace;
     const normTarget = normalizeFileKey(filename);
@@ -932,7 +1108,6 @@ export default function App() {
     }
   };
 
-  // Proposal Diff Staging Accept / Reject handlers
   const applyProposalsByIds = (messageId: string, proposalIds: string[]) => {
     const targetTeamId = activeTeam.id;
     const targetSessionId = activeSession.id;
@@ -1048,10 +1223,48 @@ export default function App() {
         apiSettings.baseUrl.trim().length > 0 ||
         serverKeyConfigured;
 
-  // Core Real-Time Streaming Multi-Agent Execution (XML Stream, Deep Roundtable & Direct Summon)
+  // 1-Click Meeting Minutes Generator
+  const handleRunMeetingMinutes = async () => {
+    setMinutesModalOpen(true);
+    if (!isBackendConfigured) {
+      setMinutesError('กรุณาตั้งค่า API Key หรือ Proxy Backend ก่อนสรุปรายงานการประชุม');
+      return;
+    }
+    const nonSystemCount = activeSession.messages.filter(
+      (m) => m.senderType !== 'system' && !m.isError
+    ).length;
+    if (nonSystemCount === 0) {
+      setMinutesError('ยังไม่มีบทสนทนาในห้องนี้ให้สรุป');
+      return;
+    }
+
+    setMinutesLoading(true);
+    setMinutesError(null);
+    try {
+      const result = await generateMeetingMinutes({
+        provider: apiSettings.provider,
+        baseUrl: apiSettings.baseUrl,
+        apiKey: apiSettings.apiKey,
+        model: apiSettings.selectedModel,
+        presetName: activeApiPreset?.name || 'Primary',
+        teamName: activeTeam.name,
+        sessionTitle: activeSession.title,
+        messages: activeSession.messages,
+        onUsageRecord: handleRecordUsage,
+      });
+      setMinutesData(result);
+    } catch (err) {
+      setMinutesError(err instanceof Error ? err.message : 'ไม่สามารถสร้าง Meeting Minutes ได้');
+    } finally {
+      setMinutesLoading(false);
+    }
+  };
+
+  // Core Real-Time Streaming Multi-Agent Execution
   const executeTeamTurn = async (options: {
     userText?: string;
     snippet?: SelectionSnippet;
+    replyRef?: ReplyQuoteRef;
     isContinueDebate?: boolean;
     customDirective?: string;
     overrideSessionId?: string;
@@ -1080,7 +1293,7 @@ export default function App() {
             senderType: 'system',
             speaker: 'Studio',
             content:
-              'กรุณาตั้งค่า API Key หรือ Proxy Backend ในหน้าต่าง API & Backend Settings ก่อนเริ่มคุยกับทีม',
+              'กรุณาตั้งค่า API Key หรือ Proxy Backend ในหน้าต่าง API Presets & Backend ก่อนเริ่มคุยกับทีม',
             timestamp: Date.now(),
             isError: true,
           },
@@ -1102,6 +1315,8 @@ export default function App() {
       historyForPrompt = [...historyForPrompt, options.ensureTrailingMessage];
     }
 
+    const activeSkillsList = skills.filter((s) => activeSkillIds.includes(s.id));
+
     if (!options.isContinueDebate && !options.skipAppendUserMessage && options.userText) {
       const userMsg: ChatMessage = {
         id: `user-${now}`,
@@ -1109,6 +1324,9 @@ export default function App() {
         speaker: 'User',
         content: options.userText,
         snippetRef: options.snippet,
+        replyTo: options.replyRef,
+        usedSkillSlugs:
+          activeSkillsList.length > 0 ? activeSkillsList.map((s) => s.slug) : undefined,
         timestamp: now,
       };
       historyForPrompt = [...historyForPrompt, userMsg];
@@ -1126,6 +1344,7 @@ export default function App() {
         };
       });
       setAttachedSnippet(null);
+      setReplyTo(null);
     }
 
     const detectedMentions =
@@ -1153,6 +1372,8 @@ export default function App() {
         baseUrl: apiSettings.baseUrl,
         apiKey: apiSettings.apiKey,
         defaultModel: apiSettings.selectedModel,
+        presetName: activeApiPreset?.name || 'Primary',
+        fallbackPreset: fallbackApiPreset,
         engineMode,
         fileIntentMode,
         workshopPhase: latestWs.workshopPhase || 'free',
@@ -1162,12 +1383,15 @@ export default function App() {
         bible: latestWs.bible || [],
         userPrompt: options.userText || '',
         snippet: options.snippet,
+        replyTo: options.replyRef,
+        activeSkills: activeSkillsList,
         isContinueDebate: options.isContinueDebate,
         customDirective: options.customDirective,
         summonedMemberId: options.summonedMemberId,
         mentionedNames: detectedMentions.length > 0 ? detectedMentions : undefined,
         debateRoundInfo: options.debateRoundInfo,
         signal: controller.signal,
+        onUsageRecord: handleRecordUsage,
         onProgress: (progress) => {
           setActiveSpeaker(progress.activeSpeaker);
           setStreamingMessages(
@@ -1185,6 +1409,7 @@ export default function App() {
                 timestamp: now,
                 turnGroupId,
                 modelUsed: m.modelUsed,
+                sources: m.sources,
                 isStreaming: m.isStreaming,
               };
             })
@@ -1198,7 +1423,6 @@ export default function App() {
 
       if (result.messages.length === 0) return 'completed';
 
-      // Partition file operations based on FileIntentMode (Auto-Intent -> Proposals vs Auto-Apply)
       const currentFiles = workspacesRef.current[targetTeamId]?.files ?? [];
       const aiAuthor = `${result.messages[result.messages.length - 1].speaker} (${targetTeam.name})`;
 
@@ -1208,7 +1432,10 @@ export default function App() {
       if (fileIntentMode !== 'chat-only' && result.fileOps.length > 0) {
         for (let i = 0; i < result.fileOps.length; i++) {
           const op = result.fileOps[i];
-          if (fileIntentMode === 'auto-apply' || (fileIntentMode === 'auto' && op.mode === 'apply')) {
+          if (
+            fileIntentMode === 'auto-apply' ||
+            (fileIntentMode === 'auto' && op.mode === 'apply')
+          ) {
             directApplyOps.push(op);
           } else {
             stagedProposals.push({
@@ -1253,12 +1480,11 @@ export default function App() {
           timestamp: Date.now() + idx,
           turnGroupId,
           modelUsed: item.modelUsed,
+          sources: item.sources,
           decisions: isLast && result.decisions.length > 0 ? result.decisions : undefined,
           proposals: isLast && stagedProposals.length > 0 ? stagedProposals : undefined,
           fileOps:
-            isLast && engineResult.appliedOps.length > 0
-              ? engineResult.appliedOps
-              : undefined,
+            isLast && engineResult.appliedOps.length > 0 ? engineResult.appliedOps : undefined,
         };
       });
 
@@ -1337,7 +1563,6 @@ export default function App() {
     }
   };
 
-  // Direct Summon a single character into the conversation immediately
   const handleSummonMember = (memberId: string) => {
     if (isGenerating || autoDebateActiveRef.current) return;
     const targetMember = activeTeam.members.find((m) => m.id === memberId);
@@ -1345,7 +1570,6 @@ export default function App() {
     executeTeamTurn({ summonedMemberId: memberId });
   };
 
-  // Autonomous Multi-Round Debate Loop (2-5 rounds) with Pause / Resume / Interject
   const waitIfAutoDebatePaused = () =>
     new Promise<void>((resolve) => {
       if (!autoDebatePausedRef.current || !autoDebateActiveRef.current) {
@@ -1411,7 +1635,6 @@ export default function App() {
         if (!autoDebateActiveRef.current) break;
 
         if (status === 'interjected') {
-          // Immediately re-enter loop without advancing round so the team responds to Director's interjection
           continue;
         }
 
@@ -1420,10 +1643,8 @@ export default function App() {
         }
 
         if (round < totalRounds) {
-          // Brief pacing gap between rounds so Director can read, pause, or interject
           await new Promise<void>((resolve) => {
             const timer = window.setTimeout(resolve, 650);
-            // Allow immediate wake if stopped during gap
             const checkInterval = window.setInterval(() => {
               if (!autoDebateActiveRef.current || interjectQueueRef.current) {
                 window.clearTimeout(timer);
@@ -1451,7 +1672,7 @@ export default function App() {
               id: `sys-debate-done-${Date.now()}`,
               senderType: 'system',
               speaker: 'Studio',
-              content: `Auto-Debate ครบ ${totalRounds} รอบเรียบร้อยแล้ว — คุณสามารถสรุปแนวทาง เลือกโหวต หรือสั่งถกต่อได้ทันที`,
+              content: `Auto-Debate ครบ ${totalRounds} รอบเรียบร้อยแล้ว — คุณสามารถสรุป Meeting Minutes เลือกโหวต หรือสั่งถกต่อได้ทันที`,
               timestamp: Date.now(),
             },
           ],
@@ -1489,6 +1710,7 @@ export default function App() {
       speaker: 'User',
       content: trimmed,
       snippetRef: attachedSnippet || undefined,
+      replyTo: replyTo || undefined,
       timestamp: now,
     };
 
@@ -1498,10 +1720,10 @@ export default function App() {
       messages: [...sess.messages, userMsg],
     }));
     setAttachedSnippet(null);
+    setReplyTo(null);
 
     interjectQueueRef.current = { text: trimmed, message: userMsg };
 
-    // If paused, resume immediately to react to Director's interjection
     if (autoDebatePausedRef.current) {
       autoDebatePausedRef.current = false;
       setAutoDebate((prev) => ({ ...prev, paused: false }));
@@ -1512,7 +1734,6 @@ export default function App() {
       }
     }
 
-    // If mid-stream, cleanly interrupt the in-flight round so the team pivots to the interjection
     if (activeRequestRef.current) {
       interjectAbortRef.current = true;
       activeRequestRef.current.abort();
@@ -1520,7 +1741,6 @@ export default function App() {
     }
   };
 
-  // Edit User Message & Regenerate (In-place or via new Branch)
   const handleEditUserMessage = (
     messageId: string,
     newContent: string,
@@ -1543,6 +1763,7 @@ export default function App() {
       executeTeamTurn({
         userText: newContent,
         snippet: origMsg.snippetRef,
+        replyRef: origMsg.replyTo,
         overrideSessionId: newBranch.id,
         overrideBaseMessages: newBranch.messages,
         skipAppendUserMessage: true,
@@ -1561,20 +1782,19 @@ export default function App() {
     executeTeamTurn({
       userText: newContent,
       snippet: origMsg.snippetRef,
+      replyRef: origMsg.replyTo,
       overrideSessionId: activeSession.id,
       overrideBaseMessages: truncated,
       skipAppendUserMessage: true,
     });
   };
 
-  // Regenerate from a User message OR from an Agent turn (preserving prior turn for Swipe!)
   const handleRegenerateFromMessage = (messageId: string) => {
     const idx = activeSession.messages.findIndex((m) => m.id === messageId);
     if (idx < 0) return;
     const target = activeSession.messages[idx];
 
     if (target.senderType === 'user') {
-      // Find immediate agent turn right after this user message (if any) to store as Swipe variant
       const nextMsg = activeSession.messages[idx + 1];
       let priorTurn: ChatMessage[] = [];
       let turnGroupId = `turn-${Date.now()}`;
@@ -1592,6 +1812,7 @@ export default function App() {
       executeTeamTurn({
         userText: target.content,
         snippet: target.snippetRef,
+        replyRef: target.replyTo,
         overrideSessionId: activeSession.id,
         overrideBaseMessages: truncated,
         replaceTurnGroupId: priorTurn.length > 0 ? turnGroupId : undefined,
@@ -1622,6 +1843,7 @@ export default function App() {
       executeTeamTurn({
         userText: lastUserBefore?.content || '',
         snippet: lastUserBefore?.snippetRef,
+        replyRef: lastUserBefore?.replyTo,
         isContinueDebate: !lastUserBefore,
         overrideSessionId: activeSession.id,
         overrideBaseMessages: beforeTurn,
@@ -1632,7 +1854,6 @@ export default function App() {
     }
   };
 
-  // Decision Vote Selection -> Mark chosen & trigger team follow-up
   const handleSelectDecisionOption = (
     messageId: string,
     decisionId: string,
@@ -1661,12 +1882,11 @@ export default function App() {
     }
   };
 
-  // Synthesize Blueprint 1-Click Action
   const handleSynthesizeBlueprint = () => {
     handleChangeWorkshopPhase('blueprint');
     executeTeamTurn({
       userText:
-        'ช่วยสังเคราะห์ประเด็นทั้งหมดที่เราคุยกันและข้อสรุปใน Project Bible ออกมาเป็นเอกสาร Master Blueprint ฉบับละเอียด พร้อมโครงสร้าง หัวข้อ ตารางสเปก และเสนอสร้าง/อัปเดตไฟล์ Blueprint ลง Workbench ให้ผมตรวจด้วย',
+        'ช่วยสังเคราะห์ประเด็นทั้งหมดที่เราคุยกันและข้อสรุปใน Project Bible ออกมาเป็นเอกสาร Master Blueprint ฉบับละเอียด พร้อมโครงสร้าง หัวข้อ ตารางสเปก แผนภาพ Mermaid และเสนอสร้าง/อัปเดตไฟล์ Blueprint ลง Workbench ให้ผมตรวจด้วย',
     });
   };
 
@@ -1682,6 +1902,8 @@ export default function App() {
       activeTeamId={activeTeam.id}
       apiSettings={apiSettings}
       serverKeyConfigured={serverKeyConfigured}
+      activeSkillsCount={activeSkillIds.length}
+      usageCallsCount={usageRecords.length}
       onSelectTeam={handleSelectTeam}
       onCreateTeam={() => {
         setEditingTeam(null);
@@ -1692,8 +1914,11 @@ export default function App() {
         setIsTeamModalOpen(true);
       }}
       onOpenApiSettings={() => setIsApiModalOpen(true)}
-      onExportBackup={handleExportBackup}
-      onImportBackup={handleImportBackup}
+      onSelectApiPreset={handleSelectApiPreset}
+      onOpenBackupModal={() => setIsBackupModalOpen(true)}
+      onOpenUsageStats={() => setIsUsageModalOpen(true)}
+      onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
+      onOpenHandbook={(topic) => setHandbookState({ open: true, topic })}
     />
   );
 
@@ -1714,6 +1939,20 @@ export default function App() {
       activeSpeaker={activeSpeaker}
       autoDebate={autoDebate}
       attachedSnippet={attachedSnippet}
+      replyTo={replyTo}
+      skills={skills}
+      activeSkillIds={activeSkillIds}
+      uiPrefs={uiPrefs}
+      apiPresets={apiSettings.presets || []}
+      activeApiPresetId={apiSettings.activePresetId}
+      onSelectApiPreset={handleSelectApiPreset}
+      onUpdateUiPrefs={(patch) => setUiPrefs((prev) => ({ ...prev, ...patch }))}
+      onToggleSkill={handleToggleSkill}
+      onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
+      onOpenMeetingMinutes={handleRunMeetingMinutes}
+      onOpenChatExport={() => setIsExportModalOpen(true)}
+      onOpenHandbook={(topic) => setHandbookState({ open: true, topic })}
+      onSetReplyTo={setReplyTo}
       onChangeEngineMode={setEngineMode}
       onCycleFileIntentMode={handleCycleFileIntentMode}
       onChangeWorkshopPhase={handleChangeWorkshopPhase}
@@ -1721,7 +1960,11 @@ export default function App() {
       onOpenBible={() => setIsBibleModalOpen(true)}
       onClearSnippet={() => setAttachedSnippet(null)}
       onSendMessage={(text) =>
-        executeTeamTurn({ userText: text, snippet: attachedSnippet || undefined })
+        executeTeamTurn({
+          userText: text,
+          snippet: attachedSnippet || undefined,
+          replyRef: replyTo || undefined,
+        })
       }
       onContinueDebate={() => executeTeamTurn({ isContinueDebate: true })}
       onSummonMember={handleSummonMember}
@@ -1763,6 +2006,7 @@ export default function App() {
       contextFileIds={activeWorkspace.contextFileIds}
       totalContextTokens={tokenBreakdown.totalTokens}
       viewMode={workbenchViewMode}
+      teamName={activeTeam.name}
       onChangeViewMode={setWorkbenchViewMode}
       onSelectFile={handleSelectFile}
       onCreateFile={(fname) => handleCreateFile(fname)}
@@ -1783,6 +2027,8 @@ export default function App() {
       ref={containerRef}
       className="flex flex-col lg:flex-row h-[100dvh] w-full overflow-hidden bg-[#0B1120] text-slate-100"
     >
+      <OfflineIndicator />
+
       {isDesktop ? (
         <>
           <div style={{ width: `${leftWidth}px` }} className="h-full shrink-0">
@@ -1797,9 +2043,7 @@ export default function App() {
             className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/50 active:bg-sky-400 transition-colors"
           />
 
-          <div className="flex-1 min-w-[320px] h-full overflow-hidden">
-            {chatElement}
-          </div>
+          <div className="flex-1 min-w-[320px] h-full overflow-hidden">{chatElement}</div>
 
           <div
             role="separator"
@@ -1909,6 +2153,62 @@ export default function App() {
         onUpdateItem={handleUpdateBibleItem}
         onDeleteItem={handleDeleteBibleItem}
         onClose={() => setIsBibleModalOpen(false)}
+      />
+
+      <SkillsModal
+        isOpen={isSkillsModalOpen}
+        skills={skills}
+        activeSkillIds={activeSkillIds}
+        onToggleSkill={handleToggleSkill}
+        onSaveSkill={handleSaveSkill}
+        onDeleteSkill={handleDeleteSkill}
+        onImportSkills={handleImportSkills}
+        onClose={() => setIsSkillsModalOpen(false)}
+      />
+
+      <UsageStatsModal
+        isOpen={isUsageModalOpen}
+        records={usageRecords}
+        onClear={() => setUsageRecords([])}
+        onClose={() => setIsUsageModalOpen(false)}
+      />
+
+      <MeetingMinutesModal
+        isOpen={minutesModalOpen}
+        isLoading={minutesLoading}
+        error={minutesError}
+        minutes={minutesData}
+        onRegenerate={handleRunMeetingMinutes}
+        onPinItemToBible={handlePinMinutesItemToBible}
+        onClose={() => setMinutesModalOpen(false)}
+      />
+
+      <ChatExportModal
+        isOpen={isExportModalOpen}
+        teamName={activeTeam.name}
+        session={activeSession}
+        bible={activeWorkspace.bible || []}
+        files={activeWorkspace.files}
+        onClose={() => setIsExportModalOpen(false)}
+      />
+
+      <BackupModal
+        isOpen={isBackupModalOpen}
+        teams={teams}
+        workspaces={workspaces}
+        activeTeamId={activeTeam.id}
+        skills={skills}
+        uiPrefs={uiPrefs}
+        apiSettings={apiSettings}
+        usageRecords={usageRecords}
+        onApplyImport={handleApplyBackupImport}
+        onClose={() => setIsBackupModalOpen(false)}
+      />
+
+      <HandbookModal
+        isOpen={handbookState.open}
+        initialTopic={handbookState.topic}
+        onClose={() => setHandbookState({ open: false })}
       />
     </div>
   );
