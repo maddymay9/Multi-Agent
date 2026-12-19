@@ -48,6 +48,8 @@ export const DEFAULT_UI_PREFS: UiPreferences = {
   density: 'cozy',
   zenMode: false,
   foldLongMessages: false,
+  notifyOnComplete: false,
+  notifySound: true,
 };
 
 function ensureDefaultPresets(settings: ApiSettings): ApiSettings {
@@ -372,6 +374,8 @@ export function loadUiPrefs(): UiPreferences {
             : DEFAULT_UI_PREFS.density,
         zenMode: Boolean(parsed.zenMode),
         foldLongMessages: Boolean(parsed.foldLongMessages),
+        notifyOnComplete: Boolean(parsed.notifyOnComplete),
+        notifySound: parsed.notifySound === undefined ? true : Boolean(parsed.notifySound),
       };
     }
   } catch {

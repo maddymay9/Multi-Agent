@@ -81,3 +81,71 @@ export function useOnlineStatus() {
 
   return isOnline;
 }
+
+/**
+ * Monitors Service Worker updates for installed PWAs.
+ * Automatically checks for new deployments whenever the user returns to the app
+ * or every 10 minutes, and surfaces a non-intrusive refresh trigger when a new version activates.
+ */
+export function usePWAUpdate() {
+  const [hasUpdate, setHasUpdate] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    let hadController = Boolean(navigator.serviceWorker.controller);
+
+    const checkForUpdate = () => {
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (reg) {
+            void reg.update();
+          }
+        })
+        .catch(() => {
+          // ignore
+        });
+    };
+
+    const handleControllerChange = () => {
+      if (hadController) {
+        setHasUpdate(true);
+      } else {
+        hadController = true;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        checkForUpdate();
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', checkForUpdate);
+
+    // Check shortly after startup and periodically every 10 minutes
+    const startupTimer = window.setTimeout(checkForUpdate, 5000);
+    const intervalId = window.setInterval(checkForUpdate, 10 * 60 * 1000);
+
+    return () => {
+      navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', checkForUpdate);
+      window.clearTimeout(startupTimer);
+      window.clearInterval(intervalId);
+    };
+  }, []);
+
+  const applyUpdate = () => {
+    window.location.reload();
+  };
+
+  const dismissUpdate = () => {
+    setHasUpdate(false);
+  };
+
+  return { hasUpdate, applyUpdate, dismissUpdate };
+}

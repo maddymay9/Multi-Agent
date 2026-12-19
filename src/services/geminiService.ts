@@ -323,18 +323,23 @@ ${getFileOpsInstruction(fileIntentMode)}
 
 ${DECISION_TAG_GUIDE}
 
-=== รูปแบบเอาต์พุต (XML Tag Stream — ห้ามครอบด้วย JSON หรือ Code Fence!) ===
-ให้ส่งข้อความของแต่ละตัวละครด้วยแท็ก <message> ต่อเนื่องกันไปเลย (เขียน Markdown อิสระด้านในได้เลย ไม่ต้อง escape ใดๆ):
+=== รูปแบบเอาต์พุตบังคับ (XML Tag Stream — กฎเหล็กเด็ดขาด!) ===
+- **ห้ามรวมคำพูดของหลายคนไว้ในข้อความเดียวเด็ดขาด!**
+- ทุกครั้งที่เปลี่ยนตัวละคร (หรือตัวละครเดิมกลับมาพูดต่ออีกรอบ) **ต้อง** ปิด \`</message>\` ของคนก่อนหน้า และเปิด \`<message speaker="ชื่อสมาชิก" role="ตำแหน่ง">\` ใหม่เสมอ
+- **ห้าม** เขียนข้อความสนทนาไว้นอกแท็ก \`<message>\` และ **ห้าม** ครอบทั้งคำตอบด้วย \`\`\`xml หรือ JSON
+- เขียน Markdown อิสระด้านในแท็กได้เลย ไม่ต้อง escape ใดๆ
 
-<message speaker="ชื่อตัวละคร" role="ตำแหน่ง">
-เนื้อหา Markdown เชิงลึกของตัวละครนี้...
+ตัวอย่างโครงสร้างที่ถูกต้อง (ใช้ชื่อจริงของสมาชิกในทีมนี้):
+
+<message speaker="${activeMembers[0]?.name || 'Kira'}" role="${activeMembers[0]?.role || 'Lead'}">
+เนื้อหา Markdown เชิงลึกของ ${activeMembers[0]?.name || 'สมาชิกคนที่ 1'}...
 </message>
 
-<message speaker="ชื่อตัวละครอีกคน (หรือคนเดิมพูดต่อ)" role="ตำแหน่ง">
-เนื้อหาโต้ตอบหรือขยายความ...
+<message speaker="${activeMembers[1]?.name || activeMembers[0]?.name || 'Dev'}" role="${activeMembers[1]?.role || activeMembers[0]?.role || 'Member'}">
+เนื้อหาโต้ตอบ แย้ง หรือขยายความจาก ${activeMembers[1]?.name || 'สมาชิกคนที่ 2'}...
 </message>
 
-(ตามด้วย <decision> และ/หรือ <file_op> ท้ายสุดเฉพาะเมื่อเหมาะสม)`;
+(ทำซ้ำ \`<message speaker="..." role="...">...</message>\` ต่อไปเรื่อยๆ ตามจังหวะการถกเถียงของสมาชิกทุกคน แล้วค่อยต่อท้ายด้วย \`<decision>\` และ/หรือ \`<file_op>\` ท้ายสุดเฉพาะเมื่อเหมาะสม)`;
 }
 
 function buildRoundtableAgentSystemInstruction(
@@ -386,6 +391,7 @@ function buildSharedContextPrompt(params: {
   customDirective?: string;
   debateRoundInfo?: { current: number; total: number };
   extraInspectContext?: string;
+  xmlSpeakerReminder?: string[];
 }): { promptText: string; hasLargeFiles: boolean } {
   const {
     history,
@@ -399,6 +405,7 @@ function buildSharedContextPrompt(params: {
     customDirective,
     debateRoundInfo,
     extraInspectContext,
+    xmlSpeakerReminder,
   } = params;
 
   const activeBible = bible.filter((b) => b.enabled);
@@ -467,6 +474,11 @@ ${activeBible
     directive = `ข้อความล่าสุดจากผู้ใช้:\n${userPrompt}${replySection}${snippetSection}`;
   }
 
+  const xmlFormatReminder =
+    xmlSpeakerReminder && xmlSpeakerReminder.length > 0
+      ? `\n\n[ย้ำรูปแบบเอาต์พุต: แยกคำพูดของสมาชิกแต่ละคน (${xmlSpeakerReminder.join(', ')}) ออกเป็นบล็อก <message speaker="ชื่อสมาชิก" role="ตำแหน่ง">...</message> แยกกันทีละคนเสมอ ห้ามรวมหลายคนไว้ในข้อความเดียว และอย่าลืมปิด </message> ก่อนขึ้นคนถัดไป]`
+      : '';
+
   return {
     promptText: `${bibleSection}=== ไฟล์โปรเจคที่อยู่ใน Context ปัจจุบัน ===
 ${smartFiles.text}${inspectSection}
@@ -475,7 +487,7 @@ ${smartFiles.text}${inspectSection}
 ${recentHistory || '(เพิ่งเริ่มการสนทนา)'}${sameTurnSection}
 
 === รอบปัจจุบัน ===
-${directive}`,
+${directive}${xmlFormatReminder}`,
     hasLargeFiles: smartFiles.hasLargeFiles,
   };
 }
@@ -844,30 +856,78 @@ export async function runTeamStreamTurn(
         const parsed = parseStreamingOutput(
           rawSoFar,
           { speaker: member.name, role: member.role },
-          false
+          false,
+          team.members
         );
-        const displayContent = stripInspectTags(parsed.messages.map((m) => m.content).join('\n\n'));
-        onProgress({
-          messages: [
-            {
-              speaker: member.name,
-              role: member.role,
-              content: displayContent,
-              isStreaming: true,
+        const hasMultipleDistinct =
+          parsed.messages.length > 1 &&
+          new Set(parsed.messages.map((m) => m.speaker.toLowerCase())).size > 1;
+        if (hasMultipleDistinct) {
+          const lastMsg = parsed.messages[parsed.messages.length - 1];
+          onProgress({
+            messages: parsed.messages.map((m, idx) => ({
+              ...m,
+              content: stripInspectTags(m.content),
               modelUsed: memberModel,
-              sources: sourcesSoFar,
-            },
-          ],
-          activeSpeaker: { speaker: member.name, role: member.role, modelUsed: memberModel },
-        });
+              sources:
+                idx === parsed.messages.length - 1 && sourcesSoFar.length > 0
+                  ? sourcesSoFar
+                  : undefined,
+            })),
+            activeSpeaker: lastMsg
+              ? { speaker: lastMsg.speaker, role: lastMsg.role, modelUsed: memberModel }
+              : { speaker: member.name, role: member.role, modelUsed: memberModel },
+          });
+        } else {
+          const displayContent = stripInspectTags(
+            parsed.messages.map((m) => m.content).join('\n\n')
+          );
+          onProgress({
+            messages: [
+              {
+                speaker: member.name,
+                role: member.role,
+                content: displayContent,
+                isStreaming: true,
+                modelUsed: memberModel,
+                sources: sourcesSoFar,
+              },
+            ],
+            activeSpeaker: { speaker: member.name, role: member.role, modelUsed: memberModel },
+          });
+        }
       },
     });
 
     const parsedFinal = parseStreamingOutput(
       streamRes.text,
       { speaker: member.name, role: member.role },
-      true
+      true,
+      team.members
     );
+    const hasMultipleFinal =
+      parsedFinal.messages.length > 1 &&
+      new Set(parsedFinal.messages.map((m) => m.speaker.toLowerCase())).size > 1;
+    if (hasMultipleFinal) {
+      return {
+        messages: parsedFinal.messages
+          .map((m, idx) => ({
+            speaker: m.speaker,
+            role: m.role,
+            content: stripInspectTags(m.content),
+            modelUsed: streamRes.modelUsed,
+            sources:
+              idx === parsedFinal.messages.length - 1 && streamRes.sources.length > 0
+                ? streamRes.sources
+                : undefined,
+          }))
+          .filter((m) => m.content.length > 0),
+        fileOps: fileIntentMode === 'chat-only' ? [] : parsedFinal.fileOps,
+        decisions: parsedFinal.decisions,
+        sources: streamRes.sources,
+      };
+    }
+
     const finalText = stripInspectTags(parsedFinal.messages.map((m) => m.content).join('\n\n'));
     return {
       messages: finalText
@@ -909,6 +969,10 @@ export async function runTeamStreamTurn(
       effectiveMentionNames.length > 0 ? effectiveMentionNames : undefined,
       activeSkills
     );
+    const xmlSpeakerNames =
+      effectiveMentionNames.length > 0
+        ? effectiveMentionNames
+        : activeMembers.map((m) => m.name);
     const built = buildSharedContextPrompt({
       history,
       files,
@@ -919,6 +983,7 @@ export async function runTeamStreamTurn(
       isContinueDebate,
       customDirective,
       debateRoundInfo,
+      xmlSpeakerReminder: xmlSpeakerNames,
     });
 
     const leadMember = mentionedMembers[0] || activeMembers[0];
@@ -948,7 +1013,7 @@ export async function runTeamStreamTurn(
         signal,
         onUsageRecord,
         onRawText: (rawSoFar, sourcesSoFar) => {
-          const parsed = parseStreamingOutput(rawSoFar, fallbackSpeaker, false);
+          const parsed = parseStreamingOutput(rawSoFar, fallbackSpeaker, false, team.members);
           lastParsed = parsed;
           const lastMsg = parsed.messages[parsed.messages.length - 1];
           onProgress({
@@ -987,13 +1052,14 @@ export async function runTeamStreamTurn(
             customDirective,
             debateRoundInfo,
             extraInspectContext: fulfilled,
+            xmlSpeakerReminder: xmlSpeakerNames,
           });
           streamRes = await runXmlPass(pass2Built.promptText);
         }
       }
     }
 
-    const finalParsed = parseStreamingOutput(streamRes.text, fallbackSpeaker, true);
+    const finalParsed = parseStreamingOutput(streamRes.text, fallbackSpeaker, true, team.members);
     const messages = finalParsed.messages.length > 0 ? finalParsed.messages : lastParsed.messages;
 
     return {
@@ -1089,7 +1155,8 @@ export async function runTeamStreamTurn(
           const parsed = parseStreamingOutput(
             rawSoFar,
             { speaker: member.name, role: member.role },
-            false
+            false,
+            team.members
           );
           const displayContent = stripInspectTags(parsed.messages.map((m) => m.content).join('\n\n'));
           onProgress({
@@ -1128,20 +1195,42 @@ export async function runTeamStreamTurn(
     const parsedFinal = parseStreamingOutput(
       streamRes.text,
       { speaker: member.name, role: member.role },
-      true
+      true,
+      team.members
     );
-    const finalText = stripInspectTags(parsedFinal.messages.map((m) => m.content).join('\n\n'));
+    const hasMultipleFinal =
+      parsedFinal.messages.length > 1 &&
+      new Set(parsedFinal.messages.map((m) => m.speaker.toLowerCase())).size > 1;
     if (streamRes.sources.length > 0) {
       allSources.push(...streamRes.sources);
     }
-    if (finalText) {
-      accumulatedMessages.push({
-        speaker: member.name,
-        role: member.role,
-        content: finalText,
-        modelUsed: streamRes.modelUsed,
-        sources: streamRes.sources.length > 0 ? streamRes.sources : undefined,
+    if (hasMultipleFinal) {
+      parsedFinal.messages.forEach((m, idx) => {
+        const cleaned = stripInspectTags(m.content);
+        if (cleaned) {
+          accumulatedMessages.push({
+            speaker: m.speaker,
+            role: m.role,
+            content: cleaned,
+            modelUsed: streamRes.modelUsed,
+            sources:
+              idx === parsedFinal.messages.length - 1 && streamRes.sources.length > 0
+                ? streamRes.sources
+                : undefined,
+          });
+        }
       });
+    } else {
+      const finalText = stripInspectTags(parsedFinal.messages.map((m) => m.content).join('\n\n'));
+      if (finalText) {
+        accumulatedMessages.push({
+          speaker: member.name,
+          role: member.role,
+          content: finalText,
+          modelUsed: streamRes.modelUsed,
+          sources: streamRes.sources.length > 0 ? streamRes.sources : undefined,
+        });
+      }
     }
     if (parsedFinal.fileOps.length > 0 && fileIntentMode !== 'chat-only') {
       collectedFileOps = [...collectedFileOps, ...parsedFinal.fileOps];

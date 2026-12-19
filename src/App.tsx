@@ -70,7 +70,15 @@ import { MeetingMinutesModal } from './components/MeetingMinutesModal';
 import { ChatExportModal } from './components/ChatExportModal';
 import { BackupModal } from './components/BackupModal';
 import { HandbookModal } from './components/HandbookModal';
-import { OfflineIndicator } from './components/PWAInstallButton';
+import { OfflineIndicator, PWAUpdateToast } from './components/PWAInstallButton';
+import {
+  acquireGenerationWakeLock,
+  clearUnreadTitleBadge,
+  playNotificationChime,
+  releaseGenerationWakeLock,
+  sendStudioNotification,
+  setUnreadTitleBadge,
+} from './utils/notifications';
 
 function normalizeFileKey(name: string): string {
   return name.trim().replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
@@ -135,9 +143,29 @@ export default function App() {
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => loadUiPrefs());
   const [usageRecords, setUsageRecords] = useState<ApiUsageRecord[]>(() => loadUsageRecords());
   const [replyTo, setReplyTo] = useState<ReplyQuoteRef | null>(null);
+  const uiPrefsRef = useRef(uiPrefs);
+  uiPrefsRef.current = uiPrefs;
+  const unreadBackgroundCountRef = useRef(0);
+  const lastNotifiedTargetRef = useRef<{ teamId: string; sessionId: string } | null>(null);
 
   useEffect(() => {
     checkServerGeminiStatus().then((s) => setServerKeyConfigured(s.serverKeyConfigured));
+  }, []);
+
+  // Clear unread title badge when user returns to the app/tab
+  useEffect(() => {
+    const handleReturn = () => {
+      if (!document.hidden) {
+        unreadBackgroundCountRef.current = 0;
+        clearUnreadTitleBadge();
+      }
+    };
+    document.addEventListener('visibilitychange', handleReturn);
+    window.addEventListener('focus', handleReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', handleReturn);
+      window.removeEventListener('focus', handleReturn);
+    };
   }, []);
 
   // Hydrate full Workbench files from IndexedDB on startup (supports massive multi-MB files)
@@ -1253,10 +1281,57 @@ export default function App() {
         onUsageRecord: handleRecordUsage,
       });
       setMinutesData(result);
+      notifyBackgroundCompletion({
+        title: `สรุป Meeting Minutes เสร็จแล้ว`,
+        body: `${activeTeam.name} · "${activeSession.title}" พร้อมดูข้อตกลงและ Action Items`,
+        tag: `minutes-${activeSession.id}`,
+        teamId: activeTeam.id,
+        sessionId: activeSession.id,
+      });
     } catch (err) {
       setMinutesError(err instanceof Error ? err.message : 'ไม่สามารถสร้าง Meeting Minutes ได้');
     } finally {
       setMinutesLoading(false);
+    }
+  };
+
+  const notifyBackgroundCompletion = (params: {
+    title: string;
+    body: string;
+    tag: string;
+    teamId: string;
+    sessionId: string;
+  }) => {
+    const prefs = uiPrefsRef.current;
+    if (!prefs.notifyOnComplete) return;
+
+    const isInBackground =
+      typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
+
+    if (prefs.notifySound !== false) {
+      playNotificationChime();
+    }
+
+    if (isInBackground) {
+      unreadBackgroundCountRef.current += 1;
+      lastNotifiedTargetRef.current = {
+        teamId: params.teamId,
+        sessionId: params.sessionId,
+      };
+      setUnreadTitleBadge(unreadBackgroundCountRef.current, params.title.slice(0, 20));
+      void sendStudioNotification({
+        title: params.title,
+        body: params.body,
+        tag: params.tag,
+        onFocus: () => {
+          setActiveTeamId(params.teamId);
+          updateWorkspace(params.teamId, (ws) => ({
+            ...ws,
+            activeSessionId: params.sessionId,
+          }));
+          setMobilePane('chat');
+        },
+      });
     }
   };
 
@@ -1351,6 +1426,7 @@ export default function App() {
       options.mentionedNames ?? extractMentionedMemberNames(options.userText, targetTeam.members);
 
     setIsGenerating(true);
+    void acquireGenerationWakeLock();
     setStreamingMessages([]);
     setActiveSpeaker(null);
     activeRequestRef.current?.abort();
@@ -1513,11 +1589,37 @@ export default function App() {
         };
       });
 
+      // Notify user if they switched apps/tabs while the AI team was generating
+      if (!options.debateRoundInfo) {
+        const appliedCount = engineResult.appliedOps.length;
+        const proposedCount = stagedProposals.length;
+        const details: string[] = [`ตอบครบ ${finalAgentMsgs.length} ข้อความ`];
+        if (appliedCount > 0) details.push(`อัปเดต ${appliedCount} ไฟล์`);
+        if (proposedCount > 0) details.push(`เสนอไฟล์ ${proposedCount} รายการ`);
+        const latestSessTitle =
+          workspacesRef.current[targetTeamId]?.sessions.find((s) => s.id === targetSessionId)
+            ?.title || latestSessBefore.title;
+        notifyBackgroundCompletion({
+          title: `${targetTeam.name} ตอบแล้ว`,
+          body: `"${latestSessTitle}" — ${details.join(' · ')}`,
+          tag: `reply-${targetSessionId}`,
+          teamId: targetTeamId,
+          sessionId: targetSessionId,
+        });
+      }
+
+      if (!autoDebateActiveRef.current) {
+        void releaseGenerationWakeLock();
+      }
+
       return 'completed';
     } catch (err) {
       setStreamingMessages([]);
       setActiveSpeaker(null);
       setIsGenerating(false);
+      if (!autoDebateActiveRef.current) {
+        void releaseGenerationWakeLock();
+      }
 
       if (interjectAbortRef.current) {
         interjectAbortRef.current = false;
@@ -1677,9 +1779,21 @@ export default function App() {
             },
           ],
         }));
+
+        const latestSessTitle =
+          workspacesRef.current[targetTeamId]?.sessions.find((s) => s.id === targetSessionId)
+            ?.title || activeSession.title;
+        notifyBackgroundCompletion({
+          title: `${activeTeam.name} · Auto-Debate เสร็จแล้ว`,
+          body: `"${latestSessTitle}" — ถกครบ ${totalRounds} รอบพร้อมข้อสรุปแล้ว`,
+          tag: `debate-${targetSessionId}`,
+          teamId: targetTeamId,
+          sessionId: targetSessionId,
+        });
       }
     } finally {
       resetAutoDebateState();
+      void releaseGenerationWakeLock();
     }
   };
 
@@ -2028,6 +2142,7 @@ export default function App() {
       className="flex flex-col lg:flex-row h-[100dvh] w-full overflow-hidden bg-[#0B1120] text-slate-100"
     >
       <OfflineIndicator />
+      <PWAUpdateToast />
 
       {isDesktop ? (
         <>

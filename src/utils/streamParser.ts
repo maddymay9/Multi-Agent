@@ -14,12 +14,18 @@ export interface ParsedStreamState {
   hasStructuredTags: boolean;
 }
 
+export interface KnownSpeakerHint {
+  name: string;
+  role: string;
+}
+
 function parseAttributes(attrString: string): Record<string, string> {
   const attrs: Record<string, string> = {};
-  const regex = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  // Support quoted ("...", '...') and unquoted (speaker=Dev) attributes
+  const regex = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/g;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(attrString)) !== null) {
-    attrs[m[1].toLowerCase()] = (m[2] ?? m[3] ?? '').trim();
+    attrs[m[1].toLowerCase()] = (m[2] ?? m[3] ?? m[4] ?? '').trim();
   }
   return attrs;
 }
@@ -29,6 +35,70 @@ function stripWrappingCodeFence(text: string): string {
   const match = trimmed.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
   if (match) return match[1];
   return text.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+}
+
+function unwrapOuterXmlFence(rawText: string): string {
+  const trimmed = rawText.trim();
+  const xmlFence = trimmed.match(/^```(?:xml|html|markdown|md)?\r?\n([\s\S]*?)(?:\r?\n```)?$/i);
+  if (xmlFence && /<(?:message|speaker|agent|turn)\b/i.test(xmlFence[1])) {
+    return xmlFence[1];
+  }
+  return rawText;
+}
+
+function resolveSpeakerFromHints(
+  rawSpeaker: string,
+  rawRole: string,
+  fallbackSpeaker: { speaker: string; role: string },
+  knownMembers?: KnownSpeakerHint[]
+): { speaker: string; role: string } {
+  const cleanName = rawSpeaker.trim();
+  const cleanRole = rawRole.trim();
+
+  if (knownMembers && knownMembers.length > 0 && cleanName) {
+    const lower = cleanName.toLowerCase();
+    // Exact name match
+    const exact = knownMembers.find((m) => m.name.toLowerCase() === lower);
+    if (exact) return { speaker: exact.name, role: cleanRole || exact.role };
+
+    // Prefix / contained match (e.g., "Kira (Lead Designer)" -> "Kira")
+    const sorted = [...knownMembers].sort((a, b) => b.name.length - a.name.length);
+    const byName = sorted.find(
+      (m) =>
+        lower.startsWith(m.name.toLowerCase()) ||
+        lower.includes(`(${m.name.toLowerCase()})`) ||
+        new RegExp(`\\b${m.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(cleanName)
+    );
+    if (byName) return { speaker: byName.name, role: cleanRole || byName.role };
+
+    // Role match (e.g., "Red Team" -> member whose role contains Red Team / QA / Critic)
+    if (/red\s*team|critic|skeptic|qa/i.test(cleanName)) {
+      const critic = knownMembers.find((m) =>
+        /red\s*team|critic|skeptic|qa|playtest|review/i.test(m.role)
+      );
+      if (critic) return { speaker: critic.name, role: cleanRole || critic.role };
+    }
+  }
+
+  return {
+    speaker: cleanName || fallbackSpeaker.speaker,
+    role: cleanRole || fallbackSpeaker.role,
+  };
+}
+
+function stripNonChatStructuredBlocks(text: string, isComplete: boolean): string {
+  let clean = text
+    .replace(/<decision[\s\S]*?<\/decision>/gi, '')
+    .replace(/<file_op[\s\S]*?<\/file_op>/gi, '')
+    .replace(/<\/?(?:message|speaker|agent|turn)[^>]*>/gi, '');
+
+  if (!isComplete) {
+    clean = clean
+      .replace(/<file_op[\s\S]*$/i, '')
+      .replace(/<decision[\s\S]*$/i, '')
+      .replace(/<(?:\/?(?:message|speaker|agent|turn)?)?$/i, '');
+  }
+  return clean;
 }
 
 function parseDecisionBlocks(raw: string): DecisionCardData[] {
@@ -204,46 +274,177 @@ function tryParseLegacyJson(rawText: string): ParsedStreamState | null {
   }
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Fallback speaker-boundary splitter when a model omits <message> tags and instead writes
+ * Markdown speaker headers (e.g., "### Dev (Technical Architect)", "**Mina:**", "[Rex - QA]:").
+ */
+function trySplitMarkdownSpeakers(
+  prose: string,
+  fallbackSpeaker: { speaker: string; role: string },
+  knownMembers: KnownSpeakerHint[],
+  isComplete: boolean
+): Array<AIMessageItem & { isStreaming: boolean }> | null {
+  if (!knownMembers || knownMembers.length < 2) return null;
+
+  const sortedMembers = [...knownMembers].sort((a, b) => b.name.length - a.name.length);
+  const memberNameAlternation = sortedMembers.map((m) => escapeRegExp(m.name)).join('|');
+  if (!memberNameAlternation) return null;
+
+  // Match lines that explicitly introduce a team member speaker (not inside code blocks)
+  const headerRegex = new RegExp(
+    `^(?:(?:#{1,4}\\s*)|(?:\\*{2})|(?:\\[))?(?:[^\\n\\w]*?)?(${memberNameAlternation})(?:\\s*(?:\\(([^)\\n]{1,50})\\)|[-–—]\\s*([^:\\]\\n*]{1,40})))?(?:\\*{2}|\\])?\\s*(?::|：)?\\s*(.*)$`,
+    'i'
+  );
+
+  const lines = prose.split('\n');
+  let inCodeFence = false;
+  const segments: Array<{ speaker: string; role: string; lines: string[] }> = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      inCodeFence = !inCodeFence;
+    }
+
+    let matchedSpeaker: { speaker: string; role: string; remainder: string } | null = null;
+    if (!inCodeFence && trimmed.length > 0 && trimmed.length < 140) {
+      // Only treat as speaker header if it looks like a Markdown heading, bold label, bracket label, or ends with colon
+      const hasHeaderShape =
+        /^#{1,4}\s+/.test(trimmed) ||
+        /^\*\*[^*]+\*\*\s*[:：]?/.test(trimmed) ||
+        /^\[[^\]]+\]\s*[:：]?/.test(trimmed) ||
+        new RegExp(`^(${memberNameAlternation})(?:\\s*\\([^)]+\\))?\\s*[:：]`, 'i').test(trimmed);
+
+      if (hasHeaderShape) {
+        const m = trimmed.match(headerRegex);
+        if (m) {
+          const found = resolveSpeakerFromHints(
+            m[1],
+            m[2] || m[3] || '',
+            fallbackSpeaker,
+            knownMembers
+          );
+          matchedSpeaker = {
+            speaker: found.speaker,
+            role: found.role,
+            remainder: (m[4] || '').trim(),
+          };
+        }
+      }
+    }
+
+    if (matchedSpeaker) {
+      segments.push({
+        speaker: matchedSpeaker.speaker,
+        role: matchedSpeaker.role,
+        lines: matchedSpeaker.remainder ? [matchedSpeaker.remainder] : [],
+      });
+    } else {
+      if (segments.length === 0) {
+        segments.push({
+          speaker: fallbackSpeaker.speaker,
+          role: fallbackSpeaker.role,
+          lines: [line],
+        });
+      } else {
+        segments[segments.length - 1].lines.push(line);
+      }
+    }
+  }
+
+  const nonEmpty = segments
+    .map((seg, idx) => ({
+      speaker: seg.speaker,
+      role: seg.role,
+      content: seg.lines.join('\n').trim(),
+      isStreaming: !isComplete && idx === segments.length - 1,
+    }))
+    .filter((s) => s.content.length > 0);
+
+  const distinctSpeakers = new Set(nonEmpty.map((s) => s.speaker.toLowerCase()));
+  if (nonEmpty.length >= 2 && distinctSpeakers.size >= 2) {
+    return nonEmpty;
+  }
+  return null;
+}
+
 /**
  * Incrementally parses tag-based streaming output (<message>, <decision>, <file_op>)
- * while remaining completely resilient to unfinished tags mid-stream or plain Markdown fallback.
+ * while remaining completely resilient to missing closing tags, alternate speaker tags,
+ * unfinished tags mid-stream, or Markdown speaker-header fallback.
  */
 export function parseStreamingOutput(
-  rawText: string,
+  rawInput: string,
   fallbackSpeaker: { speaker: string; role: string },
-  isComplete = false
+  isComplete = false,
+  knownMembers?: KnownSpeakerHint[]
 ): ParsedStreamState {
-  const hasMessageOpen = /<message\b/i.test(rawText);
+  const rawText = unwrapOuterXmlFence(rawInput);
+  const openTagPattern = /<(message|speaker|agent|turn)\b([^>]*)>/gi;
+  const hasMessageOpen = /<(?:message|speaker|agent|turn)\b/i.test(rawText);
   const decisions = parseDecisionBlocks(rawText);
   const fileOps = parseFileOpBlocks(rawText);
 
   if (hasMessageOpen) {
     const messages: Array<AIMessageItem & { isStreaming: boolean }> = [];
-    const openRegex = /<message([^>]*)>/gi;
     let match: RegExpExecArray | null;
 
-    while ((match = openRegex.exec(rawText)) !== null) {
-      const attrs = parseAttributes(match[1] || '');
-      const speaker = attrs.speaker || fallbackSpeaker.speaker;
-      const role = attrs.role || fallbackSpeaker.role;
+    while ((match = openTagPattern.exec(rawText)) !== null) {
+      const tagName = match[1].toLowerCase();
+      const attrs = parseAttributes(match[2] || '');
+      const rawSpeakerName = attrs.speaker || attrs.name || attrs.author || '';
+      const rawRole = attrs.role || attrs.title || '';
+      const resolved = resolveSpeakerFromHints(
+        rawSpeakerName,
+        rawRole,
+        fallbackSpeaker,
+        knownMembers
+      );
+
       const contentStart = match.index + match[0].length;
       const remaining = rawText.slice(contentStart);
 
-      const closeIdx = remaining.search(/<\/message>/i);
-      if (closeIdx !== -1) {
-        const body = remaining.slice(0, closeIdx).trim();
+      const closeRegex = new RegExp(`</${tagName}>`, 'i');
+      const closeIdx = remaining.search(closeRegex);
+      const nextOpenIdx = remaining.search(/<(?:message|speaker|agent|turn)\b/i);
+
+      // CRITICAL: If the model forgot </message> before starting the next <message>,
+      // stop at whichever boundary arrives first so speakers NEVER merge into one bubble!
+      if (closeIdx !== -1 && (nextOpenIdx === -1 || closeIdx < nextOpenIdx)) {
+        const body = stripNonChatStructuredBlocks(remaining.slice(0, closeIdx), true).trim();
         if (body) {
-          messages.push({ speaker, role, content: body, isStreaming: false });
+          messages.push({
+            speaker: resolved.speaker,
+            role: resolved.role,
+            content: body,
+            isStreaming: false,
+          });
         }
-        openRegex.lastIndex = contentStart + closeIdx + '</message>'.length;
+        openTagPattern.lastIndex = contentStart + closeIdx + `</${tagName}>`.length;
+      } else if (nextOpenIdx !== -1) {
+        const body = stripNonChatStructuredBlocks(remaining.slice(0, nextOpenIdx), true).trim();
+        if (body) {
+          messages.push({
+            speaker: resolved.speaker,
+            role: resolved.role,
+            content: body,
+            isStreaming: false,
+          });
+        }
+        openTagPattern.lastIndex = contentStart + nextOpenIdx;
       } else {
         // Still streaming this message! Strip any partial trailing `<` tag fragment cleanly
-        const partialBody = remaining
-          .replace(/<(?:\/m(?:e(?:s(?:s(?:a(?:g(?:e)?)?)?)?)?)?)?$/i, '')
+        const partialBody = stripNonChatStructuredBlocks(remaining, isComplete)
+          .replace(/<(?:\/(?:m(?:e(?:s(?:s(?:a(?:g(?:e)?)?)?)?)?)?)?)?$/i, '')
           .trimStart();
         messages.push({
-          speaker,
-          role,
+          speaker: resolved.speaker,
+          role: resolved.role,
           content: partialBody,
           isStreaming: !isComplete,
         });
@@ -266,19 +467,24 @@ export function parseStreamingOutput(
   }
 
   // Fallback for single-agent Roundtable mode or models that write direct Markdown without <message> wrappers
-  // Strip any completed or in-progress <decision> / <file_op> blocks from visible chat prose
-  let cleanProse = rawText
-    .replace(/<decision[\s\S]*?<\/decision>/gi, '')
-    .replace(/<file_op[\s\S]*?<\/file_op>/gi, '');
-
-  // Hide unfinished <file_op or <decision tag at tail while streaming
-  if (!isComplete) {
-    cleanProse = cleanProse
-      .replace(/<file_op[\s\S]*$/i, '')
-      .replace(/<decision[\s\S]*$/i, '');
+  const trimmedProse = stripNonChatStructuredBlocks(rawText, isComplete).trim();
+  if (trimmedProse && knownMembers && knownMembers.length >= 2) {
+    const splitMarkdown = trySplitMarkdownSpeakers(
+      trimmedProse,
+      fallbackSpeaker,
+      knownMembers,
+      isComplete
+    );
+    if (splitMarkdown) {
+      return {
+        messages: splitMarkdown,
+        fileOps,
+        decisions,
+        hasStructuredTags: false,
+      };
+    }
   }
 
-  const trimmedProse = cleanProse.trim();
   return {
     messages: trimmedProse
       ? [

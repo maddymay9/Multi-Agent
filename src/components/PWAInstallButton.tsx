@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Download, Smartphone, WifiOff, X } from 'lucide-react';
-import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { Download, RefreshCw, Smartphone, WifiOff, X } from 'lucide-react';
+import { useOnlineStatus, usePWAInstall, usePWAUpdate } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
   compact?: boolean;
@@ -112,6 +112,45 @@ export const OfflineIndicator: React.FC = () => {
     <div className="fixed bottom-16 lg:bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border border-amber-400/50 bg-amber-500/95 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-xl">
       <WifiOff className="h-3.5 w-3.5 shrink-0" />
       <span>โหมดออฟไลน์ — อ่านแชทและแก้ไขไฟล์ในเครื่องได้ตามปกติ</span>
+    </div>
+  );
+};
+
+export const PWAUpdateToast: React.FC = () => {
+  const { hasUpdate, applyUpdate, dismissUpdate } = usePWAUpdate();
+  if (!hasUpdate) return null;
+
+  return (
+    <div
+      role="status"
+      className="fixed bottom-16 lg:bottom-4 right-3 left-3 sm:left-auto sm:right-4 z-50 flex items-center justify-between gap-3 rounded-xl border border-sky-500/45 bg-[#0F172A]/95 px-3.5 py-2.5 text-xs text-slate-100 shadow-2xl backdrop-blur-md"
+    >
+      <div className="flex items-center gap-2.5 min-w-0">
+        <RefreshCw className="h-4 w-4 text-sky-400 shrink-0" />
+        <div className="min-w-0">
+          <div className="font-semibold text-sky-200">มีเวอร์ชันใหม่พร้อมใช้งานแล้ว</div>
+          <div className="text-[11px] text-slate-400 truncate">
+            กดอัปเดตเพื่อใช้ฟีเจอร์ล่าสุด (ข้อมูลแชทและไฟล์ไม่หาย)
+          </div>
+        </div>
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={applyUpdate}
+          className="rounded-md bg-sky-500 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 hover:bg-sky-400 transition-colors whitespace-nowrap"
+        >
+          อัปเดตเลย
+        </button>
+        <button
+          type="button"
+          onClick={dismissUpdate}
+          aria-label="ปิดการแจ้งเตือนอัปเดต"
+          className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
     </div>
   );
 };

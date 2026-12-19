@@ -57,6 +57,8 @@ export interface UiPreferences {
   density: 'compact' | 'cozy';
   zenMode: boolean;
   foldLongMessages: boolean;
+  notifyOnComplete?: boolean;
+  notifySound?: boolean;
 }
 
 export interface WebSourceCitation {

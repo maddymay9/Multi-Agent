@@ -50,6 +50,9 @@ import {
   ExternalLink,
   Layers,
   MoreHorizontal,
+  Bell,
+  BellOff,
+  BellRing,
 } from 'lucide-react';
 import {
   AgentMember,
@@ -75,6 +78,13 @@ import { getAgentColorInlineStyles } from '../data/presets';
 import { STUDIO_THEMES } from '../data/themes';
 import { WORKSHOP_PHASES } from '../services/geminiService';
 import { formatTokenCount } from '../utils/tokens';
+import {
+  getNotificationPermission,
+  NotificationPermissionState,
+  playNotificationChime,
+  requestNotificationPermission,
+  sendStudioNotification,
+} from '../utils/notifications';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { DecisionVoteCard } from './DecisionVoteCard';
 import { ProposalStagingCard } from './ProposalStagingCard';
@@ -481,6 +491,53 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [pinnedFeedbackId, setPinnedFeedbackId] = useState<string | null>(null);
   const [expandedMsgIds, setExpandedMsgIds] = useState<Record<string, boolean>>({});
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
+    getNotificationPermission()
+  );
+  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+
+  const handleToggleBackgroundNotify = async () => {
+    setNotifFeedback(null);
+    if (uiPrefs.notifyOnComplete) {
+      onUpdateUiPrefs({ notifyOnComplete: false });
+      return;
+    }
+    const perm = await requestNotificationPermission();
+    setNotifPermission(perm);
+    if (perm === 'granted') {
+      onUpdateUiPrefs({ notifyOnComplete: true });
+      if (uiPrefs.notifySound !== false) {
+        playNotificationChime();
+      }
+      setNotifFeedback('เปิดแจ้งเตือนเบื้องหลังแล้ว');
+    } else if (perm === 'denied') {
+      setNotifFeedback('เบราว์เซอร์บล็อกแจ้งเตือน — กรุณาเปิดสิทธิ์ในการตั้งค่าไซต์');
+    } else if (perm === 'unsupported') {
+      onUpdateUiPrefs({ notifyOnComplete: true });
+      setNotifFeedback('อุปกรณ์นี้ไม่รองรับ Push แจ้งเตือน (จะใช้เสียงติ๊ง + แถบแท็บแทน)');
+    }
+  };
+
+  const handleTestNotification = async () => {
+    setNotifFeedback(null);
+    const perm = await requestNotificationPermission();
+    setNotifPermission(perm);
+    if (uiPrefs.notifySound !== false) {
+      playNotificationChime();
+    }
+    if (perm === 'granted') {
+      const ok = await sendStudioNotification({
+        title: `${team.name} · ทดสอบการแจ้งเตือน`,
+        body: 'พร้อมแจ้งเตือนแล้ว! คุณสามารถสลับไปใช้แอปอื่นระหว่างรอ AI ตอบได้เลย',
+        tag: 'agent-studio-test',
+      });
+      setNotifFeedback(ok ? 'ส่งแจ้งเตือนทดสอบเรียบร้อย!' : 'ไม่สามารถแสดงแจ้งเตือนได้ในโหมดนี้');
+    } else if (perm === 'denied') {
+      setNotifFeedback('สิทธิ์แจ้งเตือนถูกปิดไว้ในเบราว์เซอร์');
+    } else {
+      setNotifFeedback('กรุณากดอนุญาต (Allow) เพื่อรับแจ้งเตือน');
+    }
+  };
 
   // Highlight/select text inside any message to quote & reply
   const [selectionCandidate, setSelectionCandidate] = useState<ReplyQuoteRef | null>(null);
@@ -1247,7 +1304,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </button>
 
           {showAutoDebateMenu && (
-            <div className="absolute left-0 bottom-full mb-1.5 z-40 w-64 rounded-xl border border-slate-700 bg-[#0F172A] p-3 shadow-2xl space-y-2">
+            <div className="fixed inset-x-3 bottom-24 sm:absolute sm:inset-x-auto sm:left-0 sm:bottom-full sm:mb-1.5 z-50 sm:w-64 rounded-xl border border-slate-700 bg-[#0F172A] p-3 shadow-2xl space-y-2">
               <div className="text-[11px] font-semibold text-slate-200">
                 Auto-Debate ต่อเนื่อง (แทรกได้ตลอด)
               </div>
@@ -1383,19 +1440,55 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <span className="hidden 2xl:inline">Focus</span>
           </button>
 
+          {/* Quick Background Notification Toggle */}
+          <button
+            type="button"
+            onClick={handleToggleBackgroundNotify}
+            title={
+              uiPrefs.notifyOnComplete
+                ? 'เปิดแจ้งเตือนเบื้องหลังอยู่ — แตะเพื่อปิด (แจ้งเตือนเมื่อ AI ตอบหรืออัปเดตไฟล์เสร็จ)'
+                : 'แตะเพื่อเปิดแจ้งเตือนเบื้องหลัง (สลับไปใช้แอปอื่นระหว่างรอ AI ตอบได้)'
+            }
+            className={`inline-flex items-center justify-center rounded-md px-2 py-1.5 min-h-[34px] text-xs transition-colors ${
+              uiPrefs.notifyOnComplete
+                ? 'text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+            }`}
+          >
+            {uiPrefs.notifyOnComplete ? (
+              <BellRing className="h-3.5 w-3.5" />
+            ) : (
+              <Bell className="h-3.5 w-3.5" />
+            )}
+          </button>
+
           {/* Theme & Display Popover */}
           <div className="relative" ref={displayMenuRef}>
             <button
               type="button"
               onClick={() => setShowDisplayMenu((prev) => !prev)}
-              title="เปลี่ยนธีมสี ขนาดตัวอักษร และการพับข้อความยาว"
-              className="inline-flex items-center justify-center rounded-md px-2 py-1.5 min-h-[34px] text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+              title="เปลี่ยนธีมสี ขนาดตัวอักษร แจ้งเตือนเบื้องหลัง และการพับข้อความยาว"
+              className={`inline-flex items-center justify-center rounded-md px-2 py-1.5 min-h-[34px] text-xs transition-colors ${
+                showDisplayMenu
+                  ? 'bg-sky-500/20 text-sky-300'
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+              }`}
             >
               <Palette className="h-3.5 w-3.5" />
             </button>
             {showDisplayMenu && (
-              <div className="absolute right-0 top-full mt-1.5 z-40 w-72 rounded-xl border border-slate-700 bg-[#0F172A] p-3.5 shadow-2xl space-y-3">
-                <div className="text-xs font-semibold text-slate-100">ธีมและการแสดงผล</div>
+              <div className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1.5 z-50 sm:w-80 max-h-[calc(100dvh-5.5rem)] overflow-y-auto rounded-xl border border-slate-700 bg-[#0F172A] p-3.5 shadow-2xl space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-slate-100">ธีมและการแสดงผล</div>
+                  <button
+                    type="button"
+                    onClick={() => setShowDisplayMenu(false)}
+                    aria-label="ปิดหน้าต่างตั้งค่า"
+                    className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 sm:hidden"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {STUDIO_THEMES.map((t) => {
                     const active = uiPrefs.theme === t.id;
@@ -1479,6 +1572,72 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     className="rounded border-slate-600 bg-slate-900 text-sky-500"
                   />
                 </label>
+
+                {/* Background Completion Notification Settings */}
+                <div className="pt-2.5 border-t border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                      {uiPrefs.notifyOnComplete ? (
+                        <BellRing className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <BellOff className="h-3.5 w-3.5 text-slate-500" />
+                      )}
+                      <span>แจ้งเตือนเบื้องหลัง</span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+                        notifPermission === 'granted'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : notifPermission === 'denied'
+                          ? 'bg-rose-500/15 text-rose-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {notifPermission === 'granted'
+                        ? 'พร้อมแจ้งเตือน'
+                        : notifPermission === 'denied'
+                        ? 'ถูกบล็อกสิทธิ์'
+                        : notifPermission === 'unsupported'
+                        ? 'เฉพาะเสียง/แท็บ'
+                        : 'ยังไม่อนุญาต'}
+                    </span>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-2 text-xs text-slate-300 cursor-pointer">
+                    <span>แจ้งเตือนเมื่อ AI ตอบ/อัปเดตไฟล์เสร็จ</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(uiPrefs.notifyOnComplete)}
+                      onChange={handleToggleBackgroundNotify}
+                      className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 text-xs text-slate-300 cursor-pointer">
+                    <span>เสียงติ๊งเบาๆ เมื่อเสร็จงาน</span>
+                    <input
+                      type="checkbox"
+                      checked={uiPrefs.notifySound !== false}
+                      onChange={(e) => onUpdateUiPrefs({ notifySound: e.target.checked })}
+                      className="rounded border-slate-600 bg-slate-900 text-sky-500"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={handleTestNotification}
+                      className="rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:border-sky-500/40 hover:bg-slate-800 transition-colors"
+                    >
+                      ทดสอบแจ้งเตือน
+                    </button>
+                    {notifFeedback && (
+                      <span className="text-[10.5px] text-emerald-300 truncate">
+                        {notifFeedback}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -1521,7 +1680,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </button>
 
             {showHistoryMenu && (
-              <div className="absolute right-0 top-full mt-1.5 z-40 w-80 sm:w-96 max-w-[calc(100vw-24px)] rounded-xl border border-slate-700 bg-[#0F172A] shadow-2xl overflow-hidden">
+              <div className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1.5 z-50 sm:w-96 max-h-[calc(100dvh-5.5rem)] flex flex-col rounded-xl border border-slate-700 bg-[#0F172A] shadow-2xl overflow-hidden">
                 <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2.5">
                   <span className="text-xs font-semibold text-slate-200">
                     ประวัติแชท & Branch Tree · {team.name}
@@ -1616,7 +1775,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <MoreHorizontal className="h-4 w-4" />
             </button>
             {showMoreActionsMenu && (
-              <div className="absolute right-0 top-full mt-1.5 z-40 w-60 rounded-xl border border-slate-700 bg-[#0F172A] p-1.5 shadow-2xl space-y-0.5">
+              <div className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1.5 z-50 sm:w-64 max-h-[calc(100dvh-5.5rem)] overflow-y-auto rounded-xl border border-slate-700 bg-[#0F172A] p-1.5 shadow-2xl space-y-0.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -2356,7 +2515,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   <Plus className="h-4 w-4" />
                 </button>
                 {showZenToolsMenu && (
-                  <div className="absolute left-0 bottom-full mb-2 z-40 w-60 rounded-xl border border-slate-700 bg-[#0F172A] p-2.5 shadow-2xl">
+                  <div className="fixed inset-x-3 bottom-24 sm:absolute sm:inset-x-auto sm:left-0 sm:bottom-full sm:mb-2 z-50 sm:w-64 max-h-[60dvh] overflow-y-auto rounded-xl border border-slate-700 bg-[#0F172A] p-2.5 shadow-2xl">
                     {renderComposerTools(true)}
                   </div>
                 )}
