@@ -1,0 +1,473 @@
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  Eye,
+  EyeOff,
+  RefreshCw,
+  Zap,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  KeyRound,
+  Cpu,
+  Server,
+} from 'lucide-react';
+import { ApiSettings, BackendProvider, GeminiModelInfo } from '../types';
+import {
+  DEFAULT_FALLBACK_MODELS,
+  syncBackendModels,
+  testBackendConnection,
+} from '../services/geminiService';
+
+interface ApiSettingsModalProps {
+  isOpen: boolean;
+  settings: ApiSettings;
+  serverKeyConfigured: boolean;
+  onSave: (next: ApiSettings) => void;
+  onClose: () => void;
+}
+
+export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
+  isOpen,
+  settings,
+  serverKeyConfigured,
+  onSave,
+  onClose,
+}) => {
+  const [provider, setProvider] = useState<BackendProvider>(settings.provider || 'gemini');
+  const [baseUrl, setBaseUrl] = useState(settings.baseUrl || '');
+  const [apiKey, setApiKey] = useState(settings.apiKey);
+  const [showKey, setShowKey] = useState(false);
+  const [selectedModel, setSelectedModel] = useState(settings.selectedModel);
+  const [syncedModels, setSyncedModels] = useState<GeminiModelInfo[]>(
+    settings.syncedModels.length > 0 ? settings.syncedModels : DEFAULT_FALLBACK_MODELS
+  );
+
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    status: 'ok' | 'error';
+    latencyMs: number;
+    text: string;
+  } | null>(
+    settings.lastTestStatus
+      ? {
+          status: settings.lastTestStatus,
+          latencyMs: settings.lastTestLatencyMs ?? 0,
+          text: settings.lastTestMessage ?? '',
+        }
+      : null
+  );
+
+  useEffect(() => {
+    if (isOpen) {
+      setProvider(settings.provider || 'gemini');
+      setBaseUrl(settings.baseUrl || '');
+      setApiKey(settings.apiKey);
+      setSelectedModel(settings.selectedModel);
+      setSyncedModels(
+        settings.syncedModels.length > 0 ? settings.syncedModels : DEFAULT_FALLBACK_MODELS
+      );
+      setSyncMessage(null);
+      setTestResult(
+        settings.lastTestStatus
+          ? {
+              status: settings.lastTestStatus,
+              latencyMs: settings.lastTestLatencyMs ?? 0,
+              text: settings.lastTestMessage ?? '',
+            }
+          : null
+      );
+    }
+  }, [isOpen, settings]);
+
+  if (!isOpen) return null;
+
+  const canConnect =
+    provider === 'openai-compatible'
+      ? baseUrl.trim().length > 0
+      : apiKey.trim().length > 0 || serverKeyConfigured || baseUrl.trim().length > 0;
+
+  const handleSyncModels = async () => {
+    setIsSyncing(true);
+    setSyncMessage(null);
+    try {
+      const models = await syncBackendModels({
+        provider,
+        baseUrl,
+        apiKey,
+      });
+      setSyncedModels(models);
+      const nextModel = models.some((m) => m.id === selectedModel)
+        ? selectedModel
+        : models.find((m) => m.id === 'gemini-3.5-flash-lite')?.id ||
+          models.find((m) => m.id.includes('flash-lite'))?.id ||
+          models.find((m) => m.id.includes('flash'))?.id ||
+          models[0].id;
+      setSelectedModel(nextModel);
+      setSyncMessage({
+        type: 'ok',
+        text: `ซิงก์สำเร็จ พบ ${models.length} โมเดลพร้อมใช้งาน`,
+      });
+      onSave({
+        ...settings,
+        provider,
+        baseUrl: baseUrl.trim(),
+        apiKey: apiKey.trim(),
+        selectedModel: nextModel,
+        syncedModels: models,
+      });
+    } catch (err) {
+      setSyncMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'ไม่สามารถซิงก์รายชื่อโมเดลได้',
+      });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setIsTesting(true);
+    setTestResult(null);
+    const res = await testBackendConnection({
+      provider,
+      baseUrl,
+      apiKey,
+      modelId: selectedModel,
+    });
+    const resultText = res.ok
+      ? `เชื่อมต่อสำเร็จ · ตอบกลับ: "${res.replyText || 'OK'}"`
+      : `เชื่อมต่อไม่สำเร็จ: ${res.error || 'Unknown error'}`;
+
+    setTestResult({
+      status: res.ok ? 'ok' : 'error',
+      latencyMs: res.latencyMs,
+      text: resultText,
+    });
+
+    onSave({
+      provider,
+      baseUrl: baseUrl.trim(),
+      apiKey: apiKey.trim(),
+      selectedModel,
+      syncedModels,
+      lastTestedAt: Date.now(),
+      lastTestStatus: res.ok ? 'ok' : 'error',
+      lastTestLatencyMs: res.latencyMs,
+      lastTestMessage: resultText,
+    });
+    setIsTesting(false);
+  };
+
+  const handleSaveAndClose = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave({
+      ...settings,
+      provider,
+      baseUrl: baseUrl.trim(),
+      apiKey: apiKey.trim(),
+      selectedModel: selectedModel.trim() || syncedModels[0]?.id || 'gemini-3.5-flash-lite',
+      syncedModels,
+    });
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="api-settings-title"
+    >
+      <div className="w-full max-w-lg max-h-[90dvh] flex flex-col rounded-xl border border-slate-800 bg-[#0F172A] shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4 shrink-0">
+          <div>
+            <h2 id="api-settings-title" className="text-base font-semibold text-slate-100">
+              API & Backend Settings
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              รองรับทั้ง Gemini API, Custom Gemini Proxy และ OpenAI-Compatible Proxy
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="ปิดหน้าต่างตั้งค่า"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSaveAndClose} className="overflow-y-auto p-4 sm:p-5 space-y-4">
+          {/* Backend Provider Mode */}
+          <div className="space-y-2">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+              <Server className="h-3.5 w-3.5 text-sky-400" />
+              <span>ประเภท Backend / Proxy</span>
+            </label>
+            <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-800 bg-[#0B1120] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setProvider('gemini');
+                  setSyncMessage(null);
+                }}
+                className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
+                  provider === 'gemini'
+                    ? 'bg-slate-800 text-sky-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Gemini API / Proxy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProvider('openai-compatible');
+                  setSyncMessage(null);
+                }}
+                className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
+                  provider === 'openai-compatible'
+                    ? 'bg-slate-800 text-sky-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                OpenAI-Compatible Proxy
+              </button>
+            </div>
+          </div>
+
+          {/* Custom Base URL / Proxy Endpoint */}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="backend-base-url"
+              className="flex items-center justify-between text-xs font-medium text-slate-300"
+            >
+              <span>
+                {provider === 'openai-compatible'
+                  ? 'Proxy Base URL (จำเป็น)'
+                  : 'Custom Gemini Proxy URL (เว้นว่างเพื่อใช้ Official Google API)'}
+              </span>
+            </label>
+            <input
+              id="backend-base-url"
+              type="url"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder={
+                provider === 'openai-compatible'
+                  ? 'https://openrouter.ai/api/v1 หรือ https://your-proxy.com/v1'
+                  : 'https://generativelanguage.googleapis.com/v1beta'
+              }
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full rounded-lg border border-slate-700/90 bg-[#0B1120] px-3.5 py-2 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+            />
+            <p className="text-[11px] text-slate-500">
+              {provider === 'openai-compatible'
+                ? 'ระบบจะเรียก {Base URL}/models เพื่อดึงโมเดล และ {Base URL}/chat/completions สำหรับแชท'
+                : 'ใส่ URL ของ Reverse Proxy ที่รองรับ Gemini v1beta ได้ หรือปล่อยว่างเพื่อใช้ Official Endpoint'}
+            </p>
+          </div>
+
+          {/* API Key Input */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="gemini-api-key"
+                className="flex items-center gap-1.5 text-xs font-medium text-slate-300"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-sky-400" />
+                <span>
+                  API Key{' '}
+                  {provider === 'gemini' && !baseUrl.trim() && serverKeyConfigured
+                    ? '(เว้นว่างเพื่อใช้คีย์หลักได้)'
+                    : provider === 'openai-compatible'
+                    ? '(ไม่บังคับถ้า Proxy ไม่ต้องใช้)'
+                    : ''}
+                </span>
+              </label>
+              {provider === 'gemini' && !baseUrl.trim() && serverKeyConfigured && !apiKey.trim() && (
+                <span className="text-[11px] text-emerald-400">พร้อมใช้งานอัตโนมัติ</span>
+              )}
+            </div>
+            <div className="relative">
+              <input
+                id="gemini-api-key"
+                type={showKey ? 'text' : 'password'}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={
+                  provider === 'openai-compatible'
+                    ? 'sk-... หรือเว้นว่างหาก Proxy ไม่ต้องใช้คีย์'
+                    : serverKeyConfigured && !baseUrl.trim()
+                    ? 'เว้นว่างเพื่อใช้คีย์หลัก หรือวางคีย์ส่วนตัว AIzaSy...'
+                    : 'AIzaSy...'
+                }
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-lg border border-slate-700/90 bg-[#0B1120] pl-3.5 pr-10 py-2.5 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((prev) => !prev)}
+                aria-label={showKey ? 'ซ่อน API Key' : 'แสดง API Key'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-200 transition-colors"
+              >
+                {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Model Selection & Sync Models */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="gemini-model-select"
+                className="flex items-center gap-1.5 text-xs font-medium text-slate-300"
+              >
+                <Cpu className="h-3.5 w-3.5 text-sky-400" />
+                <span>เลือกโมเดล</span>
+              </label>
+              <button
+                type="button"
+                onClick={handleSyncModels}
+                disabled={isSyncing || !canConnect}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{isSyncing ? 'กำลังซิงก์...' : 'Sync Models'}</span>
+              </button>
+            </div>
+
+            <select
+              id="gemini-model-select"
+              value={syncedModels.some((m) => m.id === selectedModel) ? selectedModel : '__custom__'}
+              onChange={(e) => {
+                if (e.target.value !== '__custom__') {
+                  setSelectedModel(e.target.value);
+                }
+              }}
+              className="w-full rounded-lg border border-slate-700/90 bg-[#0B1120] px-3.5 py-2.5 text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+            >
+              {syncedModels.map((model) => (
+                <option key={model.id} value={model.id} className="bg-[#0F172A] text-slate-100">
+                  {model.id}
+                  {model.displayName && model.displayName !== model.id
+                    ? ` — ${model.displayName}`
+                    : ''}
+                </option>
+              ))}
+              {!syncedModels.some((m) => m.id === selectedModel) && (
+                <option value="__custom__" className="bg-[#0F172A] text-sky-300">
+                  กำหนดชื่อโมเดลเอง: {selectedModel || '(พิมพ์ด้านล่าง)'}
+                </option>
+              )}
+            </select>
+
+            {/* Manual Model ID Override */}
+            <input
+              type="text"
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+              placeholder="หรือพิมพ์ชื่อ Model ID เอง เช่น deepseek/deepseek-r1, claude-3.7-sonnet"
+              spellCheck={false}
+              className="w-full rounded-lg border border-slate-800 bg-[#0B1120]/80 px-3 py-1.5 text-xs font-mono text-slate-300 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+            />
+
+            {syncMessage && (
+              <div
+                className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                  syncMessage.type === 'ok'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                }`}
+              >
+                {syncMessage.type === 'ok' ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                )}
+                <span>{syncMessage.text}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Test Connection */}
+          <div className="rounded-lg border border-slate-800 bg-[#0B1120]/70 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-slate-200">ทดสอบการเชื่อมต่อ</div>
+                <div className="text-[11px] text-slate-400">
+                  ส่ง prompt สั้นๆ ("Reply with OK") เพื่อตรวจเช็ค Backend และเวลาตอบสนอง
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={isTesting || !canConnect}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+              >
+                {isTesting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Zap className="h-3.5 w-3.5" />
+                )}
+                <span>{isTesting ? 'กำลังทดสอบ...' : 'Test Connection'}</span>
+              </button>
+            </div>
+
+            {testResult && (
+              <div
+                className={`flex items-start justify-between gap-3 rounded-md border px-3 py-2 text-xs ${
+                  testResult.status === 'ok'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  {testResult.status === 'ok' ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                  ) : (
+                    <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                  )}
+                  <span className="break-words">{testResult.text}</span>
+                </div>
+                {testResult.latencyMs > 0 && (
+                  <span className="font-mono tabular-nums text-[11px] whitespace-nowrap shrink-0 opacity-90">
+                    {testResult.latencyMs} ms
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Footer Actions */}
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 transition-colors"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 transition-colors"
+            >
+              บันทึกการตั้งค่า
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

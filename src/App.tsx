@@ -1,0 +1,1915 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Users, MessageSquare, FileCode2, Settings } from 'lucide-react';
+import {
+  AgentMember,
+  AIFileOperation,
+  ApiSettings,
+  AutoDebateState,
+  ChatMessage,
+  ChatSession,
+  DecisionCardData,
+  DecisionOption,
+  EngineMode,
+  FileIntentMode,
+  PendingFileProposal,
+  ProjectBibleItem,
+  ProjectFile,
+  SelectionSnippet,
+  TeamPreset,
+  TeamWorkspace,
+  WorkbenchViewMode,
+  WorkshopPhase,
+} from './types';
+import {
+  createInitialWorkspace,
+  createNewChatSession,
+  DEFAULT_TEAMS,
+} from './data/presets';
+import {
+  createWorkspaceBackup,
+  loadActiveTeamId,
+  loadApiSettings,
+  loadTeams,
+  loadWorkspaces,
+  parseWorkspaceBackup,
+  saveActiveTeamId,
+  saveApiSettings,
+  saveTeams,
+  saveWorkspaces,
+} from './utils/storage';
+import { checkServerGeminiStatus, runTeamStreamTurn } from './services/geminiService';
+import { applyAIFileOperations } from './utils/fileEngine';
+import { estimateWorkspaceContextTokens } from './utils/tokens';
+import { Sidebar } from './components/Sidebar';
+import { ChatPane } from './components/ChatPane';
+import { ArtifactWorkbench } from './components/ArtifactWorkbench';
+import { ApiSettingsModal } from './components/ApiSettingsModal';
+import { TeamEditorModal } from './components/TeamEditorModal';
+import { ProjectBibleModal } from './components/ProjectBibleModal';
+
+function normalizeFileKey(name: string): string {
+  return name.trim().replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
+}
+
+function guessExtensionFromLang(lang: string): string {
+  const clean = lang.trim().toLowerCase();
+  if (clean === 'json') return 'json';
+  if (clean === 'html' || clean === 'htm') return 'html';
+  if (clean === 'python' || clean === 'py') return 'py';
+  if (clean === 'javascript' || clean === 'js' || clean === 'jsx') return 'js';
+  if (clean === 'typescript' || clean === 'ts' || clean === 'tsx') return 'ts';
+  if (clean === 'markdown' || clean === 'md') return 'md';
+  if (clean === 'css') return 'css';
+  return 'txt';
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractMentionedMemberNames(
+  text: string | undefined,
+  members: AgentMember[]
+): string[] {
+  if (!text || !text.includes('@')) return [];
+  const sorted = [...members].sort((a, b) => b.name.length - a.name.length);
+  const found: string[] = [];
+  for (const member of sorted) {
+    const cleanName = member.name.trim();
+    if (!cleanName) continue;
+    const isAsciiWord = /^[A-Za-z0-9_ ]+$/.test(cleanName);
+    const regex = isAsciiWord
+      ? new RegExp(`(?:^|[\\s(\\[{"'])@${escapeRegExp(cleanName)}(?=$|[^A-Za-z0-9_])`, 'i')
+      : new RegExp(`(?:^|[\\s(\\[{"'])@${escapeRegExp(cleanName)}`, 'i');
+    if (regex.test(text) && !found.includes(member.name)) {
+      found.push(member.name);
+    }
+  }
+  return found;
+}
+
+export default function App() {
+  const [teams, setTeams] = useState<TeamPreset[]>(() => loadTeams());
+  const [activeTeamId, setActiveTeamId] = useState<string>(() =>
+    loadActiveTeamId(loadTeams())
+  );
+  const [workspaces, setWorkspaces] = useState<Record<string, TeamWorkspace>>(() =>
+    loadWorkspaces(loadTeams())
+  );
+  const workspacesRef = useRef(workspaces);
+  workspacesRef.current = workspaces;
+
+  const [apiSettings, setApiSettings] = useState<ApiSettings>(() => loadApiSettings());
+  const [serverKeyConfigured, setServerKeyConfigured] = useState(false);
+
+  useEffect(() => {
+    checkServerGeminiStatus().then((s) => setServerKeyConfigured(s.serverKeyConfigured));
+  }, []);
+
+  // Modals
+  const [isApiModalOpen, setIsApiModalOpen] = useState(false);
+  const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
+  const [isBibleModalOpen, setIsBibleModalOpen] = useState(false);
+  const [editingTeam, setEditingTeam] = useState<TeamPreset | null>(null);
+
+  // Studio Modes & Controls
+  const [workbenchViewMode, setWorkbenchViewMode] = useState<WorkbenchViewMode>('code');
+  const [engineMode, setEngineMode] = useState<EngineMode>('xml-stream');
+  const [fileIntentMode, setFileIntentMode] = useState<FileIntentMode>('auto');
+  const [attachedSnippet, setAttachedSnippet] = useState<SelectionSnippet | null>(null);
+  const [chatFocusCounter, setChatFocusCounter] = useState(0);
+
+  // Live Streaming States
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [streamingMessages, setStreamingMessages] = useState<ChatMessage[]>([]);
+  const [activeSpeaker, setActiveSpeaker] = useState<{
+    speaker: string;
+    role?: string;
+    modelUsed?: string;
+  } | null>(null);
+  const activeRequestRef = useRef<AbortController | null>(null);
+
+  // Auto-Debate Loop States & Refs
+  const [autoDebate, setAutoDebate] = useState<AutoDebateState>({
+    active: false,
+    paused: false,
+    currentRound: 0,
+    totalRounds: 0,
+  });
+  const autoDebateActiveRef = useRef(false);
+  const autoDebatePausedRef = useRef(false);
+  const pauseResolverRef = useRef<(() => void) | null>(null);
+  const interjectQueueRef = useRef<{ text: string; message: ChatMessage } | null>(null);
+  const interjectAbortRef = useRef(false);
+
+  // Resizable 3-Pane widths (Desktop) & Active Tab (Mobile/Tablet < 1024px)
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [mobilePane, setMobilePane] = useState<'teams' | 'chat' | 'workbench'>('chat');
+  const [leftWidth, setLeftWidth] = useState<number>(248);
+  const [rightWidth, setRightWidth] = useState<number>(520);
+  const draggingRef = useRef<'left' | 'right' | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const handleChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
+  // Persist to localStorage
+  useEffect(() => {
+    saveTeams(teams);
+  }, [teams]);
+
+  useEffect(() => {
+    saveActiveTeamId(activeTeamId);
+  }, [activeTeamId]);
+
+  useEffect(() => {
+    saveWorkspaces(workspaces);
+  }, [workspaces]);
+
+  useEffect(() => {
+    saveApiSettings(apiSettings);
+  }, [apiSettings]);
+
+  const resetAutoDebateState = useCallback(() => {
+    autoDebateActiveRef.current = false;
+    autoDebatePausedRef.current = false;
+    interjectQueueRef.current = null;
+    interjectAbortRef.current = false;
+    if (pauseResolverRef.current) {
+      const resolve = pauseResolverRef.current;
+      pauseResolverRef.current = null;
+      resolve();
+    }
+    setAutoDebate({ active: false, paused: false, currentRound: 0, totalRounds: 0 });
+  }, []);
+
+  const handleCancelGeneration = useCallback(() => {
+    resetAutoDebateState();
+    activeRequestRef.current?.abort();
+    activeRequestRef.current = null;
+    setStreamingMessages([]);
+    setActiveSpeaker(null);
+    setIsGenerating(false);
+  }, [resetAutoDebateState]);
+
+  useEffect(() => {
+    return () => {
+      autoDebateActiveRef.current = false;
+      if (pauseResolverRef.current) {
+        pauseResolverRef.current();
+        pauseResolverRef.current = null;
+      }
+      activeRequestRef.current?.abort();
+    };
+  }, []);
+
+  // Resizable Split Pane pointer listeners
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!draggingRef.current || !containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      if (draggingRef.current === 'left') {
+        const nextLeft = Math.min(Math.max(e.clientX - rect.left, 190), 340);
+        setLeftWidth(nextLeft);
+      } else if (draggingRef.current === 'right') {
+        const maxRight = Math.max(360, rect.width - leftWidth - 360);
+        const nextRight = Math.min(Math.max(rect.right - e.clientX, 340), maxRight);
+        setRightWidth(nextRight);
+      }
+    };
+
+    const handleMouseUp = () => {
+      if (draggingRef.current) {
+        draggingRef.current = null;
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+      }
+    };
+
+    const handleWindowResize = () => {
+      if (!containerRef.current) return;
+      const total = containerRef.current.getBoundingClientRect().width;
+      const minCenter = 320;
+      setRightWidth((prevRight) => {
+        const maxAllowedRight = Math.max(280, total - leftWidth - minCenter);
+        return Math.min(prevRight, maxAllowedRight);
+      });
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('resize', handleWindowResize);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('resize', handleWindowResize);
+    };
+  }, [leftWidth]);
+
+  const startDrag = (handle: 'left' | 'right') => {
+    draggingRef.current = handle;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  };
+
+  // Active Team, Workspace & Chat Session
+  const activeTeam = useMemo(
+    () => teams.find((t) => t.id === activeTeamId) || teams[0],
+    [teams, activeTeamId]
+  );
+
+  const activeWorkspace = useMemo(
+    () => workspaces[activeTeam.id] || createInitialWorkspace(activeTeam.id),
+    [workspaces, activeTeam.id]
+  );
+
+  const activeSession: ChatSession = useMemo(() => {
+    const found = activeWorkspace.sessions.find(
+      (s) => s.id === activeWorkspace.activeSessionId
+    );
+    return found || activeWorkspace.sessions[0] || createNewChatSession(activeTeam.name);
+  }, [activeWorkspace, activeTeam.name]);
+
+  // Selected files for AI Context
+  const selectedContextFiles = useMemo(() => {
+    if (activeWorkspace.contextFileIds === null || activeWorkspace.contextFileIds === undefined) {
+      return activeWorkspace.files;
+    }
+    const allowed = new Set(activeWorkspace.contextFileIds);
+    return activeWorkspace.files.filter((f) => allowed.has(f.id));
+  }, [activeWorkspace.files, activeWorkspace.contextFileIds]);
+
+  const tokenBreakdown = useMemo(
+    () =>
+      estimateWorkspaceContextTokens({
+        messages: activeSession.messages,
+        selectedFiles: selectedContextFiles,
+        bible: activeWorkspace.bible || [],
+        memberCount: activeTeam.members.filter((m) => !m.muted).length,
+      }),
+    [activeSession.messages, selectedContextFiles, activeWorkspace.bible, activeTeam.members]
+  );
+
+  const updateWorkspace = useCallback(
+    (teamId: string, updater: (prev: TeamWorkspace) => TeamWorkspace) => {
+      setWorkspaces((prev) => {
+        const current = prev[teamId] || createInitialWorkspace(teamId);
+        return {
+          ...prev,
+          [teamId]: updater(current),
+        };
+      });
+    },
+    []
+  );
+
+  const updateSession = useCallback(
+    (
+      teamId: string,
+      sessionId: string,
+      updater: (prev: ChatSession) => ChatSession
+    ) => {
+      updateWorkspace(teamId, (ws) => ({
+        ...ws,
+        sessions: ws.sessions.map((s) => (s.id === sessionId ? updater(s) : s)),
+      }));
+    },
+    [updateWorkspace]
+  );
+
+  // Switch Team
+  const handleSelectTeam = (teamId: string) => {
+    if (teamId !== activeTeamId) {
+      handleCancelGeneration();
+      setAttachedSnippet(null);
+      setActiveTeamId(teamId);
+    }
+    if (!isDesktop) {
+      setMobilePane('chat');
+    }
+  };
+
+  // Team CRUD
+  const handleSaveTeam = (savedTeam: TeamPreset) => {
+    setTeams((prev) => {
+      const exists = prev.some((t) => t.id === savedTeam.id);
+      if (exists) {
+        return prev.map((t) => (t.id === savedTeam.id ? savedTeam : t));
+      }
+      return [...prev, savedTeam];
+    });
+    setWorkspaces((prev) => {
+      if (prev[savedTeam.id]) return prev;
+      return {
+        ...prev,
+        [savedTeam.id]: createInitialWorkspace(savedTeam.id),
+      };
+    });
+    setActiveTeamId(savedTeam.id);
+  };
+
+  const handleDeleteTeam = (teamId: string) => {
+    if (teams.length <= 1) return;
+    const remaining = teams.filter((t) => t.id !== teamId);
+    setTeams(remaining);
+    if (activeTeamId === teamId) {
+      setActiveTeamId(remaining[0].id);
+    }
+  };
+
+  const handleResetDefaultTeams = () => {
+    setTeams(DEFAULT_TEAMS);
+    setActiveTeamId(DEFAULT_TEAMS[0].id);
+    setWorkspaces((prev) => {
+      const next = { ...prev };
+      for (const t of DEFAULT_TEAMS) {
+        if (!next[t.id]) {
+          next[t.id] = createInitialWorkspace(t.id);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleToggleMemberMute = (memberId: string) => {
+    setTeams((prev) =>
+      prev.map((team) =>
+        team.id === activeTeam.id
+          ? {
+              ...team,
+              members: team.members.map((m) =>
+                m.id === memberId ? { ...m, muted: !m.muted } : m
+              ),
+            }
+          : team
+      )
+    );
+  };
+
+  // Export & Import Full Workspace Backup
+  const handleExportBackup = () => {
+    const payload = createWorkspaceBackup({
+      teams,
+      workspaces,
+      activeTeamId,
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.download = `agent-workbench-backup-${dateStr}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportBackup = (jsonText: string): { ok: boolean; message: string } => {
+    try {
+      const parsed = parseWorkspaceBackup(jsonText);
+      handleCancelGeneration();
+      setTeams(parsed.teams);
+      setWorkspaces(parsed.workspaces);
+      setActiveTeamId(parsed.activeTeamId);
+      return {
+        ok: true,
+        message: `นำเข้าสำเร็จ (${parsed.teams.length} ทีม)`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'นำเข้าไฟล์สำรองไม่สำเร็จ',
+      };
+    }
+  };
+
+  // Project Bible CRUD
+  const handleAddBibleItem = (item: Omit<ProjectBibleItem, 'id' | 'createdAt'>) => {
+    const newItem: ProjectBibleItem = {
+      ...item,
+      id: `bible-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: Date.now(),
+    };
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      bible: [newItem, ...(ws.bible || [])],
+    }));
+  };
+
+  const handleUpdateBibleItem = (id: string, patch: Partial<ProjectBibleItem>) => {
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      bible: (ws.bible || []).map((b) => (b.id === id ? { ...b, ...patch } : b)),
+    }));
+  };
+
+  const handleDeleteBibleItem = (id: string) => {
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      bible: (ws.bible || []).filter((b) => b.id !== id),
+    }));
+  };
+
+  const handlePinMessageToBible = (msg: ChatMessage) => {
+    const firstLine = msg.content.split('\n').find((l) => l.trim().length > 0) || msg.speaker;
+    const cleanTitle = firstLine.replace(/^#+\s*/, '').trim().slice(0, 48);
+    handleAddBibleItem({
+      title: cleanTitle || `บันทึกจาก ${msg.speaker}`,
+      content: msg.content.slice(0, 1200),
+      category: msg.senderType === 'user' ? 'core' : 'note',
+      sourceSpeaker: msg.senderType === 'user' ? 'Director' : `${msg.speaker} (${msg.role || ''})`,
+      enabled: true,
+    });
+  };
+
+  const handlePinDecisionToBible = (decision: DecisionCardData, option: DecisionOption) => {
+    handleAddBibleItem({
+      title: `ข้อสรุป: ${decision.title} → ${option.label}`,
+      content: [
+        `เลือกแนวทาง [${option.id}] ${option.label}`,
+        option.pros.length ? `ข้อดี: ${option.pros.join(', ')}` : '',
+        option.risk ? `ข้อควรระวัง: ${option.risk}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      category: 'decision',
+      sourceSpeaker: 'Team Decision',
+      enabled: true,
+    });
+  };
+
+  // Workshop Phase
+  const handleChangeWorkshopPhase = (phase: WorkshopPhase) => {
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      workshopPhase: phase,
+    }));
+  };
+
+  // Smart Context File Selector
+  const handleToggleContextFile = (fileId: string) => {
+    updateWorkspace(activeTeam.id, (ws) => {
+      const currentList =
+        ws.contextFileIds === null || ws.contextFileIds === undefined
+          ? ws.files.map((f) => f.id)
+          : ws.contextFileIds;
+      const exists = currentList.includes(fileId);
+      const nextList = exists
+        ? currentList.filter((id) => id !== fileId)
+        : [...currentList, fileId];
+      return {
+        ...ws,
+        contextFileIds: nextList,
+      };
+    });
+  };
+
+  const handleSetAllContextFiles = (includeAll: boolean) => {
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      contextFileIds: includeAll ? null : [],
+    }));
+  };
+
+  // Chat Session & Branching Management
+  const handleNewChatSession = () => {
+    handleCancelGeneration();
+    const newSession = createNewChatSession(activeTeam.name);
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      sessions: [newSession, ...ws.sessions],
+      activeSessionId: newSession.id,
+    }));
+  };
+
+  const handleSelectChatSession = (sessionId: string) => {
+    if (sessionId === activeSession.id) return;
+    handleCancelGeneration();
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      activeSessionId: sessionId,
+    }));
+  };
+
+  const handleDeleteChatSession = (sessionId: string) => {
+    if (sessionId === activeSession.id) {
+      handleCancelGeneration();
+    }
+    updateWorkspace(activeTeam.id, (ws) => {
+      const remaining = ws.sessions.filter((s) => s.id !== sessionId);
+      if (remaining.length === 0) {
+        const fresh = createNewChatSession(activeTeam.name);
+        return {
+          ...ws,
+          sessions: [fresh],
+          activeSessionId: fresh.id,
+        };
+      }
+      return {
+        ...ws,
+        sessions: remaining,
+        activeSessionId:
+          ws.activeSessionId === sessionId ? remaining[0].id : ws.activeSessionId,
+      };
+    });
+  };
+
+  const handleDeleteMessage = (messageId: string) => {
+    updateSession(activeTeam.id, activeSession.id, (sess) => ({
+      ...sess,
+      updatedAt: Date.now(),
+      messages: sess.messages.filter((m) => m.id !== messageId),
+    }));
+  };
+
+  const createBranchSession = (
+    sourceSession: ChatSession,
+    upToMessageId: string,
+    overrideLastMessage?: { id: string; content: string }
+  ): ChatSession => {
+    const idx = sourceSession.messages.findIndex((m) => m.id === upToMessageId);
+    const sliced =
+      idx >= 0 ? sourceSession.messages.slice(0, idx + 1) : [...sourceSession.messages];
+    const clonedMessages = sliced.map((m) =>
+      overrideLastMessage && m.id === overrideLastMessage.id
+        ? { ...m, content: overrideLastMessage.content, timestamp: Date.now() }
+        : { ...m }
+    );
+    const anchor = sliced[sliced.length - 1];
+    const preview = anchor ? anchor.content.replace(/\s+/g, ' ').trim().slice(0, 36) : '';
+    const now = Date.now();
+    return {
+      id: `branch-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      title: `Branch: ${preview || sourceSession.title}`.slice(0, 38),
+      createdAt: now,
+      updatedAt: now,
+      parentSessionId: sourceSession.id,
+      branchedFromMessageId: upToMessageId,
+      branchedFromPreview: preview,
+      messages: clonedMessages,
+      turnVariants: {},
+    };
+  };
+
+  const handleBranchFromMessage = (messageId: string) => {
+    handleCancelGeneration();
+    const newBranch = createBranchSession(activeSession, messageId);
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      sessions: [newBranch, ...ws.sessions],
+      activeSessionId: newBranch.id,
+    }));
+  };
+
+  // Swipe between alternative turn variants (< 1 / N >)
+  const handleSwipeTurnVariant = (turnGroupId: string, delta: -1 | 1) => {
+    updateSession(activeTeam.id, activeSession.id, (sess) => {
+      const group = sess.turnVariants?.[turnGroupId];
+      if (!group || group.variants.length <= 1) return sess;
+      const nextIdx = Math.min(
+        Math.max(group.activeIndex + delta, 0),
+        group.variants.length - 1
+      );
+      if (nextIdx === group.activeIndex) return sess;
+
+      const firstIdx = sess.messages.findIndex((m) => m.turnGroupId === turnGroupId);
+      if (firstIdx === -1) return sess;
+
+      let lastIdx = firstIdx;
+      while (
+        lastIdx + 1 < sess.messages.length &&
+        sess.messages[lastIdx + 1].turnGroupId === turnGroupId
+      ) {
+        lastIdx++;
+      }
+
+      const replacement = group.variants[nextIdx];
+      const nextMessages = [
+        ...sess.messages.slice(0, firstIdx),
+        ...replacement,
+        ...sess.messages.slice(lastIdx + 1),
+      ];
+
+      return {
+        ...sess,
+        updatedAt: Date.now(),
+        messages: nextMessages,
+        turnVariants: {
+          ...(sess.turnVariants || {}),
+          [turnGroupId]: {
+            ...group,
+            activeIndex: nextIdx,
+          },
+        },
+      };
+    });
+  };
+
+  // File Workbench Operations
+  const handleSelectFile = (fileId: string) => {
+    updateWorkspace(activeTeam.id, (ws) => ({ ...ws, activeFileId: fileId }));
+  };
+
+  const handleCreateFile = (filename: string, initialContent?: string) => {
+    const clean = filename.trim();
+    if (!clean) return;
+    const now = Date.now();
+    const defaultContent =
+      typeof initialContent === 'string'
+        ? initialContent
+        : clean.toLowerCase().endsWith('.json')
+        ? '{\n  \n}\n'
+        : clean.toLowerCase().endsWith('.html')
+        ? '<!doctype html>\n<html lang="th">\n<head>\n  <meta charset="UTF-8" />\n  <title>Prototype</title>\n</head>\n<body>\n  <h1>Hello Workbench</h1>\n</body>\n</html>\n'
+        : '';
+    const newFile: ProjectFile = {
+      id: `file-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      filename: clean,
+      content: defaultContent,
+      updatedAt: now,
+      versions: [
+        {
+          version: 1,
+          content: defaultContent,
+          timestamp: now,
+          summary: 'สร้างไฟล์ใหม่',
+          author: 'User',
+        },
+      ],
+    };
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      files: [...ws.files, newFile],
+      activeFileId: newFile.id,
+      contextFileIds:
+        ws.contextFileIds === null || ws.contextFileIds === undefined
+          ? null
+          : [...ws.contextFileIds, newFile.id],
+    }));
+    setWorkbenchViewMode('code');
+  };
+
+  const handleSaveCodeBlockToFile = (code: string, lang: string) => {
+    const ext = guessExtensionFromLang(lang);
+    const existingCount = activeWorkspace.files.length + 1;
+    const filename = `snippet_${existingCount}.${ext}`;
+    handleCreateFile(filename, code);
+    if (window.innerWidth < 1024 || !isDesktop) {
+      setMobilePane('workbench');
+    }
+  };
+
+  const handleDeleteFile = (fileId: string) => {
+    updateWorkspace(activeTeam.id, (ws) => {
+      const remaining = ws.files.filter((f) => f.id !== fileId);
+      const nextActive =
+        ws.activeFileId === fileId ? remaining[0]?.id ?? null : ws.activeFileId;
+      return {
+        ...ws,
+        files: remaining,
+        activeFileId: nextActive,
+        contextFileIds: Array.isArray(ws.contextFileIds)
+          ? ws.contextFileIds.filter((id) => id !== fileId)
+          : ws.contextFileIds,
+      };
+    });
+  };
+
+  const handleClearAllFiles = () => {
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      files: [],
+      activeFileId: null,
+      contextFileIds: null,
+    }));
+  };
+
+  const handleUploadFile = (file: File, announceInChat = false) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      const now = Date.now();
+      const targetTeamId = activeTeam.id;
+      const targetSessionId = activeSession.id;
+
+      updateWorkspace(targetTeamId, (ws) => {
+        const existing = ws.files.find(
+          (f) => normalizeFileKey(f.filename) === normalizeFileKey(file.name)
+        );
+        let nextFiles: ProjectFile[];
+        let focusId: string;
+
+        if (existing) {
+          const nextVer =
+            existing.versions.length > 0
+              ? existing.versions[existing.versions.length - 1].version + 1
+              : 1;
+          focusId = existing.id;
+          nextFiles = ws.files.map((f) =>
+            f.id === existing.id
+              ? {
+                  ...f,
+                  content,
+                  updatedAt: now,
+                  versions: [
+                    ...f.versions,
+                    {
+                      version: nextVer,
+                      content,
+                      timestamp: now,
+                      summary: `อัปโหลดไฟล์ทับ (${file.name})`,
+                      author: 'User Upload',
+                    },
+                  ],
+                }
+              : f
+          );
+        } else {
+          const created: ProjectFile = {
+            id: `file-${now}-${Math.random().toString(36).slice(2, 6)}`,
+            filename: file.name,
+            content,
+            updatedAt: now,
+            versions: [
+              {
+                version: 1,
+                content,
+                timestamp: now,
+                summary: `อัปโหลดไฟล์ ${file.name}`,
+                author: 'User Upload',
+              },
+            ],
+          };
+          focusId = created.id;
+          nextFiles = [...ws.files, created];
+        }
+
+        const nextContextIds = Array.isArray(ws.contextFileIds)
+          ? Array.from(new Set([...ws.contextFileIds, focusId]))
+          : ws.contextFileIds;
+
+        const nextSessions = announceInChat
+          ? ws.sessions.map((s) =>
+              s.id === targetSessionId
+                ? {
+                    ...s,
+                    updatedAt: now,
+                    messages: [
+                      ...s.messages,
+                      {
+                        id: `sys-upload-${now}`,
+                        senderType: 'system' as const,
+                        speaker: 'Studio',
+                        content: `แนบไฟล์ "${file.name}" เข้าสู่โปรเจคเรียบร้อยแล้ว ทีม AI สามารถอ่านและอ้างอิงไฟล์นี้ได้ทันที`,
+                        timestamp: now,
+                      },
+                    ],
+                  }
+                : s
+            )
+          : ws.sessions;
+
+        return {
+          ...ws,
+          files: nextFiles,
+          activeFileId: focusId,
+          contextFileIds: nextContextIds,
+          sessions: nextSessions,
+        };
+      });
+    };
+    reader.readAsText(file);
+  };
+
+  const handleUpdateFileContent = (fileId: string, content: string) => {
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      files: ws.files.map((f) =>
+        f.id === fileId ? { ...f, content, updatedAt: Date.now() } : f
+      ),
+    }));
+  };
+
+  const handleSaveManualVersion = (fileId: string, summary = 'บันทึกเวอร์ชันด้วยมือ') => {
+    const now = Date.now();
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      files: ws.files.map((f) => {
+        if (f.id !== fileId) return f;
+        const nextVer =
+          f.versions.length > 0 ? f.versions[f.versions.length - 1].version + 1 : 1;
+        return {
+          ...f,
+          updatedAt: now,
+          versions: [
+            ...f.versions,
+            {
+              version: nextVer,
+              content: f.content,
+              timestamp: now,
+              summary,
+              author: 'User',
+            },
+          ],
+        };
+      }),
+    }));
+  };
+
+  const handleRollbackVersion = (fileId: string, versionNumber: number) => {
+    const now = Date.now();
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      files: ws.files.map((f) => {
+        if (f.id !== fileId) return f;
+        const targetVer = f.versions.find((v) => v.version === versionNumber);
+        if (!targetVer) return f;
+        const nextVer =
+          f.versions.length > 0 ? f.versions[f.versions.length - 1].version + 1 : 1;
+        return {
+          ...f,
+          content: targetVer.content,
+          updatedAt: now,
+          versions: [
+            ...f.versions,
+            {
+              version: nextVer,
+              content: targetVer.content,
+              timestamp: now,
+              summary: `Rollback กลับไปใช้ v${versionNumber}`,
+              author: 'User Rollback',
+            },
+          ],
+        };
+      }),
+    }));
+  };
+
+  // Bulletproof file & diff opener
+  const handleOpenFileByName = (filename: string, openDiff = false, fileId?: string) => {
+    const latestWs = workspacesRef.current[activeTeam.id] || activeWorkspace;
+    const normTarget = normalizeFileKey(filename);
+    const targetBasename = normTarget.split('/').pop() || normTarget;
+
+    const target =
+      (fileId ? latestWs.files.find((f) => f.id === fileId) : undefined) ||
+      latestWs.files.find((f) => normalizeFileKey(f.filename) === normTarget) ||
+      latestWs.files.find(
+        (f) => (normalizeFileKey(f.filename).split('/').pop() || '') === targetBasename
+      );
+
+    if (target) {
+      updateWorkspace(activeTeam.id, (ws) => ({ ...ws, activeFileId: target.id }));
+      setWorkbenchViewMode(openDiff ? 'diff' : 'code');
+      if (window.innerWidth < 1024 || !isDesktop) {
+        setMobilePane('workbench');
+      }
+    } else {
+      updateSession(activeTeam.id, activeSession.id, (sess) => ({
+        ...sess,
+        messages: [
+          ...sess.messages,
+          {
+            id: `sys-missing-${Date.now()}`,
+            senderType: 'system',
+            speaker: 'Studio',
+            content: `ไม่พบไฟล์ "${filename}" ใน Workbench (อาจถูกลบไปแล้ว)`,
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+    }
+  };
+
+  // Proposal Diff Staging Accept / Reject handlers
+  const applyProposalsByIds = (messageId: string, proposalIds: string[]) => {
+    const targetTeamId = activeTeam.id;
+    const targetSessionId = activeSession.id;
+    const latestWs = workspacesRef.current[targetTeamId];
+    const sess = latestWs?.sessions.find((s) => s.id === targetSessionId);
+    const msg = sess?.messages.find((m) => m.id === messageId);
+    if (!msg?.proposals) return;
+
+    const toApply = msg.proposals.filter(
+      (p) => proposalIds.includes(p.id) && p.status === 'pending'
+    );
+    if (toApply.length === 0) return;
+
+    const aiOps: AIFileOperation[] = toApply.map((p) => ({
+      action: p.action,
+      filename: p.filename,
+      summary: p.summary,
+      content: p.content,
+      patches: p.patches,
+    }));
+
+    const engineResult = applyAIFileOperations(
+      latestWs.files,
+      aiOps,
+      toApply[0].author || activeTeam.name
+    );
+
+    updateWorkspace(targetTeamId, (ws) => {
+      const nextContextIds = Array.isArray(ws.contextFileIds)
+        ? Array.from(
+            new Set([
+              ...ws.contextFileIds,
+              ...engineResult.appliedOps
+                .map((op) => op.fileId)
+                .filter((id): id is string => Boolean(id)),
+            ])
+          )
+        : ws.contextFileIds;
+
+      return {
+        ...ws,
+        files: engineResult.nextFiles,
+        activeFileId: engineResult.focusFileId || ws.activeFileId,
+        contextFileIds: nextContextIds,
+        sessions: ws.sessions.map((s) =>
+          s.id !== targetSessionId
+            ? s
+            : {
+                ...s,
+                updatedAt: Date.now(),
+                messages: s.messages.map((m) => {
+                  if (m.id !== messageId || !m.proposals) return m;
+                  let appliedIdx = 0;
+                  return {
+                    ...m,
+                    proposals: m.proposals.map((prop) => {
+                      if (!proposalIds.includes(prop.id) || prop.status !== 'pending') {
+                        return prop;
+                      }
+                      const res = engineResult.appliedOps[appliedIdx++];
+                      return {
+                        ...prop,
+                        status: 'accepted' as const,
+                        appliedFileId: res?.fileId,
+                        appliedVersion: res?.version,
+                        failures: res?.failures,
+                      };
+                    }),
+                  };
+                }),
+              }
+        ),
+      };
+    });
+  };
+
+  const handleRejectProposal = (messageId: string, proposalId: string) => {
+    updateSession(activeTeam.id, activeSession.id, (sess) => ({
+      ...sess,
+      updatedAt: Date.now(),
+      messages: sess.messages.map((m) =>
+        m.id === messageId && m.proposals
+          ? {
+              ...m,
+              proposals: m.proposals.map((p) =>
+                p.id === proposalId ? { ...p, status: 'rejected' as const } : p
+              ),
+            }
+          : m
+      ),
+    }));
+  };
+
+  const handleAcceptAllProposals = (messageId: string) => {
+    const msg = activeSession.messages.find((m) => m.id === messageId);
+    if (!msg?.proposals) return;
+    const pendingIds = msg.proposals.filter((p) => p.status === 'pending').map((p) => p.id);
+    applyProposalsByIds(messageId, pendingIds);
+  };
+
+  const handleSendSelectionToChat = (snippet: SelectionSnippet) => {
+    setAttachedSnippet(snippet);
+    setChatFocusCounter((c) => c + 1);
+    if (window.innerWidth < 1024 || !isDesktop) {
+      setMobilePane('chat');
+    }
+  };
+
+  const isBackendConfigured =
+    apiSettings.provider === 'openai-compatible'
+      ? apiSettings.baseUrl.trim().length > 0
+      : apiSettings.apiKey.trim().length > 0 ||
+        apiSettings.baseUrl.trim().length > 0 ||
+        serverKeyConfigured;
+
+  // Core Real-Time Streaming Multi-Agent Execution (XML Stream, Deep Roundtable & Direct Summon)
+  const executeTeamTurn = async (options: {
+    userText?: string;
+    snippet?: SelectionSnippet;
+    isContinueDebate?: boolean;
+    customDirective?: string;
+    overrideSessionId?: string;
+    overrideBaseMessages?: ChatMessage[];
+    replaceTurnGroupId?: string;
+    priorTurnMessages?: ChatMessage[];
+    skipAppendUserMessage?: boolean;
+    summonedMemberId?: string;
+    mentionedNames?: string[];
+    debateRoundInfo?: { current: number; total: number };
+    suppressAbortError?: boolean;
+    ensureTrailingMessage?: ChatMessage;
+  }): Promise<'completed' | 'interjected' | 'aborted' | 'error'> => {
+    const targetTeam = activeTeam;
+    const targetTeamId = targetTeam.id;
+    const targetSessionId = options.overrideSessionId || activeSession.id;
+
+    if (!isBackendConfigured) {
+      setIsApiModalOpen(true);
+      updateSession(targetTeamId, targetSessionId, (sess) => ({
+        ...sess,
+        messages: [
+          ...sess.messages,
+          {
+            id: `err-nokey-${Date.now()}`,
+            senderType: 'system',
+            speaker: 'Studio',
+            content:
+              'กรุณาตั้งค่า API Key หรือ Proxy Backend ในหน้าต่าง API & Backend Settings ก่อนเริ่มคุยกับทีม',
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+      return 'error';
+    }
+
+    const now = Date.now();
+    const latestWsBefore = workspacesRef.current[targetTeamId] || activeWorkspace;
+    const latestSessBefore =
+      latestWsBefore.sessions.find((s) => s.id === targetSessionId) || activeSession;
+    let historyForPrompt = options.overrideBaseMessages || latestSessBefore.messages;
+
+    if (
+      options.ensureTrailingMessage &&
+      !historyForPrompt.some((m) => m.id === options.ensureTrailingMessage?.id)
+    ) {
+      historyForPrompt = [...historyForPrompt, options.ensureTrailingMessage];
+    }
+
+    if (!options.isContinueDebate && !options.skipAppendUserMessage && options.userText) {
+      const userMsg: ChatMessage = {
+        id: `user-${now}`,
+        senderType: 'user',
+        speaker: 'User',
+        content: options.userText,
+        snippetRef: options.snippet,
+        timestamp: now,
+      };
+      historyForPrompt = [...historyForPrompt, userMsg];
+      updateSession(targetTeamId, targetSessionId, (sess) => {
+        const hasPriorUser = sess.messages.some((m) => m.senderType === 'user');
+        const autoTitle =
+          !hasPriorUser && options.userText
+            ? options.userText.replace(/\s+/g, ' ').trim().slice(0, 34)
+            : sess.title;
+        return {
+          ...sess,
+          title: autoTitle || sess.title,
+          updatedAt: now,
+          messages: [...sess.messages, userMsg],
+        };
+      });
+      setAttachedSnippet(null);
+    }
+
+    const detectedMentions =
+      options.mentionedNames ?? extractMentionedMemberNames(options.userText, targetTeam.members);
+
+    setIsGenerating(true);
+    setStreamingMessages([]);
+    setActiveSpeaker(null);
+    activeRequestRef.current?.abort();
+    const controller = new AbortController();
+    activeRequestRef.current = controller;
+
+    const turnGroupId =
+      options.replaceTurnGroupId || `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    try {
+      const latestWs = workspacesRef.current[targetTeamId] || activeWorkspace;
+      const contextFiles =
+        latestWs.contextFileIds === null || latestWs.contextFileIds === undefined
+          ? latestWs.files
+          : latestWs.files.filter((f) => latestWs.contextFileIds?.includes(f.id));
+
+      const result = await runTeamStreamTurn({
+        provider: apiSettings.provider,
+        baseUrl: apiSettings.baseUrl,
+        apiKey: apiSettings.apiKey,
+        defaultModel: apiSettings.selectedModel,
+        engineMode,
+        fileIntentMode,
+        workshopPhase: latestWs.workshopPhase || 'free',
+        team: targetTeam,
+        history: historyForPrompt,
+        files: contextFiles,
+        bible: latestWs.bible || [],
+        userPrompt: options.userText || '',
+        snippet: options.snippet,
+        isContinueDebate: options.isContinueDebate,
+        customDirective: options.customDirective,
+        summonedMemberId: options.summonedMemberId,
+        mentionedNames: detectedMentions.length > 0 ? detectedMentions : undefined,
+        debateRoundInfo: options.debateRoundInfo,
+        signal: controller.signal,
+        onProgress: (progress) => {
+          setActiveSpeaker(progress.activeSpeaker);
+          setStreamingMessages(
+            progress.messages.map((m, idx) => {
+              const matched = targetTeam.members.find(
+                (mem) => mem.name.toLowerCase() === m.speaker.toLowerCase()
+              );
+              return {
+                id: `stream-${turnGroupId}-${idx}`,
+                senderType: 'agent',
+                speaker: matched?.name || m.speaker,
+                role: matched?.role || m.role,
+                color: matched?.color || 'sky',
+                content: m.content,
+                timestamp: now,
+                turnGroupId,
+                modelUsed: m.modelUsed,
+                isStreaming: m.isStreaming,
+              };
+            })
+          );
+        },
+      });
+
+      setStreamingMessages([]);
+      setActiveSpeaker(null);
+      setIsGenerating(false);
+
+      if (result.messages.length === 0) return 'completed';
+
+      // Partition file operations based on FileIntentMode (Auto-Intent -> Proposals vs Auto-Apply)
+      const currentFiles = workspacesRef.current[targetTeamId]?.files ?? [];
+      const aiAuthor = `${result.messages[result.messages.length - 1].speaker} (${targetTeam.name})`;
+
+      const directApplyOps: AIFileOperation[] = [];
+      const stagedProposals: PendingFileProposal[] = [];
+
+      if (fileIntentMode !== 'chat-only' && result.fileOps.length > 0) {
+        for (let i = 0; i < result.fileOps.length; i++) {
+          const op = result.fileOps[i];
+          if (fileIntentMode === 'auto-apply' || (fileIntentMode === 'auto' && op.mode === 'apply')) {
+            directApplyOps.push(op);
+          } else {
+            stagedProposals.push({
+              id: `prop-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+              filename: op.filename,
+              action: op.action,
+              summary: op.summary,
+              content: op.content,
+              patches: op.patches,
+              author: aiAuthor,
+              status: 'pending',
+            });
+          }
+        }
+      }
+
+      const engineResult =
+        directApplyOps.length > 0
+          ? applyAIFileOperations(currentFiles, directApplyOps, aiAuthor)
+          : { nextFiles: currentFiles, appliedOps: [], focusFileId: null };
+
+      if (directApplyOps.length > 0) {
+        updateWorkspace(targetTeamId, (ws) => ({
+          ...ws,
+          files: engineResult.nextFiles,
+          activeFileId: engineResult.focusFileId || ws.activeFileId,
+        }));
+      }
+
+      const finalAgentMsgs: ChatMessage[] = result.messages.map((item, idx) => {
+        const matchedMember = targetTeam.members.find(
+          (m) => m.name.toLowerCase() === item.speaker.toLowerCase()
+        );
+        const isLast = idx === result.messages.length - 1;
+        return {
+          id: `agent-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          senderType: 'agent',
+          speaker: matchedMember?.name || item.speaker,
+          role: matchedMember?.role || item.role,
+          color: matchedMember?.color || 'sky',
+          content: item.content,
+          timestamp: Date.now() + idx,
+          turnGroupId,
+          modelUsed: item.modelUsed,
+          decisions: isLast && result.decisions.length > 0 ? result.decisions : undefined,
+          proposals: isLast && stagedProposals.length > 0 ? stagedProposals : undefined,
+          fileOps:
+            isLast && engineResult.appliedOps.length > 0
+              ? engineResult.appliedOps
+              : undefined,
+        };
+      });
+
+      updateSession(targetTeamId, targetSessionId, (sess) => {
+        const prevVariants = { ...(sess.turnVariants || {}) };
+        const existingGroup = prevVariants[turnGroupId];
+        if (options.replaceTurnGroupId) {
+          const baseList = existingGroup
+            ? existingGroup.variants
+            : options.priorTurnMessages && options.priorTurnMessages.length > 0
+            ? [options.priorTurnMessages]
+            : [];
+          const nextVariants = [...baseList, finalAgentMsgs];
+          prevVariants[turnGroupId] = {
+            variants: nextVariants,
+            activeIndex: nextVariants.length - 1,
+          };
+        }
+
+        const baseMessages = options.overrideBaseMessages || sess.messages;
+        return {
+          ...sess,
+          updatedAt: Date.now(),
+          messages: [...baseMessages, ...finalAgentMsgs],
+          turnVariants: prevVariants,
+        };
+      });
+
+      return 'completed';
+    } catch (err) {
+      setStreamingMessages([]);
+      setActiveSpeaker(null);
+      setIsGenerating(false);
+
+      if (interjectAbortRef.current) {
+        interjectAbortRef.current = false;
+        return 'interjected';
+      }
+
+      if (controller.signal.aborted) {
+        if (!options.suppressAbortError) {
+          updateSession(targetTeamId, targetSessionId, (sess) => ({
+            ...sess,
+            messages: [
+              ...sess.messages,
+              {
+                id: `sys-abort-${Date.now()}`,
+                senderType: 'system',
+                speaker: 'Studio',
+                content: 'หยุดการสร้างคำตอบตามคำสั่งแล้ว',
+                timestamp: Date.now(),
+              },
+            ],
+          }));
+        }
+        return 'aborted';
+      }
+
+      const errMsg =
+        err instanceof Error ? err.message : 'เกิดข้อผิดพลาดระหว่างเรียก AI Backend';
+      updateSession(targetTeamId, targetSessionId, (sess) => ({
+        ...sess,
+        messages: [
+          ...sess.messages,
+          {
+            id: `err-${Date.now()}`,
+            senderType: 'system',
+            speaker: 'Studio',
+            content: errMsg,
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+      return 'error';
+    }
+  };
+
+  // Direct Summon a single character into the conversation immediately
+  const handleSummonMember = (memberId: string) => {
+    if (isGenerating || autoDebateActiveRef.current) return;
+    const targetMember = activeTeam.members.find((m) => m.id === memberId);
+    if (!targetMember) return;
+    executeTeamTurn({ summonedMemberId: memberId });
+  };
+
+  // Autonomous Multi-Round Debate Loop (2-5 rounds) with Pause / Resume / Interject
+  const waitIfAutoDebatePaused = () =>
+    new Promise<void>((resolve) => {
+      if (!autoDebatePausedRef.current || !autoDebateActiveRef.current) {
+        resolve();
+        return;
+      }
+      pauseResolverRef.current = resolve;
+    });
+
+  const handleStartAutoDebate = async (requestedRounds: number) => {
+    if (isGenerating || autoDebateActiveRef.current) return;
+    const totalRounds = Math.min(Math.max(Math.round(requestedRounds), 2), 5);
+    const targetTeamId = activeTeam.id;
+    const targetSessionId = activeSession.id;
+
+    if (!isBackendConfigured) {
+      setIsApiModalOpen(true);
+      return;
+    }
+
+    autoDebateActiveRef.current = true;
+    autoDebatePausedRef.current = false;
+    interjectQueueRef.current = null;
+    interjectAbortRef.current = false;
+    setAutoDebate({
+      active: true,
+      paused: false,
+      currentRound: 1,
+      totalRounds,
+    });
+
+    const consumeInterjection = (): { text: string; message: ChatMessage } | null => {
+      const queued = interjectQueueRef.current;
+      interjectQueueRef.current = null;
+      return queued;
+    };
+
+    try {
+      let round = 1;
+      while (round <= totalRounds && autoDebateActiveRef.current) {
+        await waitIfAutoDebatePaused();
+        if (!autoDebateActiveRef.current) break;
+
+        setAutoDebate((prev) => ({
+          ...prev,
+          active: true,
+          currentRound: round,
+          totalRounds,
+        }));
+
+        const pendingInterject = consumeInterjection();
+
+        const status = await executeTeamTurn({
+          overrideSessionId: targetSessionId,
+          isContinueDebate: !pendingInterject,
+          userText: pendingInterject?.text,
+          skipAppendUserMessage: Boolean(pendingInterject),
+          ensureTrailingMessage: pendingInterject?.message,
+          debateRoundInfo: { current: round, total: totalRounds },
+          suppressAbortError: true,
+        });
+
+        if (!autoDebateActiveRef.current) break;
+
+        if (status === 'interjected') {
+          // Immediately re-enter loop without advancing round so the team responds to Director's interjection
+          continue;
+        }
+
+        if (status === 'error' || status === 'aborted') {
+          break;
+        }
+
+        if (round < totalRounds) {
+          // Brief pacing gap between rounds so Director can read, pause, or interject
+          await new Promise<void>((resolve) => {
+            const timer = window.setTimeout(resolve, 650);
+            // Allow immediate wake if stopped during gap
+            const checkInterval = window.setInterval(() => {
+              if (!autoDebateActiveRef.current || interjectQueueRef.current) {
+                window.clearTimeout(timer);
+                window.clearInterval(checkInterval);
+                resolve();
+              }
+            }, 80);
+            window.setTimeout(() => window.clearInterval(checkInterval), 700);
+          });
+          if (!autoDebateActiveRef.current) break;
+          await waitIfAutoDebatePaused();
+          if (!autoDebateActiveRef.current) break;
+        }
+
+        round += 1;
+      }
+
+      if (autoDebateActiveRef.current) {
+        updateSession(targetTeamId, targetSessionId, (sess) => ({
+          ...sess,
+          updatedAt: Date.now(),
+          messages: [
+            ...sess.messages,
+            {
+              id: `sys-debate-done-${Date.now()}`,
+              senderType: 'system',
+              speaker: 'Studio',
+              content: `Auto-Debate ครบ ${totalRounds} รอบเรียบร้อยแล้ว — คุณสามารถสรุปแนวทาง เลือกโหวต หรือสั่งถกต่อได้ทันที`,
+              timestamp: Date.now(),
+            },
+          ],
+        }));
+      }
+    } finally {
+      resetAutoDebateState();
+    }
+  };
+
+  const handleTogglePauseAutoDebate = () => {
+    if (!autoDebateActiveRef.current) return;
+    const nextPaused = !autoDebatePausedRef.current;
+    autoDebatePausedRef.current = nextPaused;
+    setAutoDebate((prev) => ({ ...prev, paused: nextPaused }));
+    if (!nextPaused && pauseResolverRef.current) {
+      const resolve = pauseResolverRef.current;
+      pauseResolverRef.current = null;
+      resolve();
+    }
+  };
+
+  const handleStopAutoDebate = () => {
+    handleCancelGeneration();
+  };
+
+  const handleInterjectAutoDebate = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || !autoDebateActiveRef.current) return;
+
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: `user-interject-${now}`,
+      senderType: 'user',
+      speaker: 'User',
+      content: trimmed,
+      snippetRef: attachedSnippet || undefined,
+      timestamp: now,
+    };
+
+    updateSession(activeTeam.id, activeSession.id, (sess) => ({
+      ...sess,
+      updatedAt: now,
+      messages: [...sess.messages, userMsg],
+    }));
+    setAttachedSnippet(null);
+
+    interjectQueueRef.current = { text: trimmed, message: userMsg };
+
+    // If paused, resume immediately to react to Director's interjection
+    if (autoDebatePausedRef.current) {
+      autoDebatePausedRef.current = false;
+      setAutoDebate((prev) => ({ ...prev, paused: false }));
+      if (pauseResolverRef.current) {
+        const resolve = pauseResolverRef.current;
+        pauseResolverRef.current = null;
+        resolve();
+      }
+    }
+
+    // If mid-stream, cleanly interrupt the in-flight round so the team pivots to the interjection
+    if (activeRequestRef.current) {
+      interjectAbortRef.current = true;
+      activeRequestRef.current.abort();
+      activeRequestRef.current = null;
+    }
+  };
+
+  // Edit User Message & Regenerate (In-place or via new Branch)
+  const handleEditUserMessage = (
+    messageId: string,
+    newContent: string,
+    createBranch: boolean
+  ) => {
+    const idx = activeSession.messages.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+    const origMsg = activeSession.messages[idx];
+
+    if (createBranch) {
+      const newBranch = createBranchSession(activeSession, messageId, {
+        id: messageId,
+        content: newContent,
+      });
+      updateWorkspace(activeTeam.id, (ws) => ({
+        ...ws,
+        sessions: [newBranch, ...ws.sessions],
+        activeSessionId: newBranch.id,
+      }));
+      executeTeamTurn({
+        userText: newContent,
+        snippet: origMsg.snippetRef,
+        overrideSessionId: newBranch.id,
+        overrideBaseMessages: newBranch.messages,
+        skipAppendUserMessage: true,
+      });
+      return;
+    }
+
+    const truncated = activeSession.messages.slice(0, idx + 1).map((m) =>
+      m.id === messageId ? { ...m, content: newContent, timestamp: Date.now() } : m
+    );
+    updateSession(activeTeam.id, activeSession.id, (sess) => ({
+      ...sess,
+      updatedAt: Date.now(),
+      messages: truncated,
+    }));
+    executeTeamTurn({
+      userText: newContent,
+      snippet: origMsg.snippetRef,
+      overrideSessionId: activeSession.id,
+      overrideBaseMessages: truncated,
+      skipAppendUserMessage: true,
+    });
+  };
+
+  // Regenerate from a User message OR from an Agent turn (preserving prior turn for Swipe!)
+  const handleRegenerateFromMessage = (messageId: string) => {
+    const idx = activeSession.messages.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+    const target = activeSession.messages[idx];
+
+    if (target.senderType === 'user') {
+      // Find immediate agent turn right after this user message (if any) to store as Swipe variant
+      const nextMsg = activeSession.messages[idx + 1];
+      let priorTurn: ChatMessage[] = [];
+      let turnGroupId = `turn-${Date.now()}`;
+      if (nextMsg && nextMsg.senderType === 'agent' && nextMsg.turnGroupId) {
+        turnGroupId = nextMsg.turnGroupId;
+        priorTurn = activeSession.messages.filter((m) => m.turnGroupId === turnGroupId);
+      }
+
+      const truncated = activeSession.messages.slice(0, idx + 1);
+      updateSession(activeTeam.id, activeSession.id, (sess) => ({
+        ...sess,
+        updatedAt: Date.now(),
+        messages: truncated,
+      }));
+      executeTeamTurn({
+        userText: target.content,
+        snippet: target.snippetRef,
+        overrideSessionId: activeSession.id,
+        overrideBaseMessages: truncated,
+        replaceTurnGroupId: priorTurn.length > 0 ? turnGroupId : undefined,
+        priorTurnMessages: priorTurn.length > 0 ? priorTurn : undefined,
+        skipAppendUserMessage: true,
+      });
+      return;
+    }
+
+    if (target.senderType === 'agent') {
+      const turnGroupId = target.turnGroupId || `turn-legacy-${target.id}`;
+      const firstOfTurn = target.turnGroupId
+        ? activeSession.messages.findIndex((m) => m.turnGroupId === target.turnGroupId)
+        : idx;
+      const priorTurn = target.turnGroupId
+        ? activeSession.messages.filter((m) => m.turnGroupId === target.turnGroupId)
+        : [target];
+
+      const beforeTurn = activeSession.messages.slice(0, firstOfTurn);
+      const lastUserBefore = [...beforeTurn].reverse().find((m) => m.senderType === 'user');
+
+      updateSession(activeTeam.id, activeSession.id, (sess) => ({
+        ...sess,
+        updatedAt: Date.now(),
+        messages: beforeTurn,
+      }));
+
+      executeTeamTurn({
+        userText: lastUserBefore?.content || '',
+        snippet: lastUserBefore?.snippetRef,
+        isContinueDebate: !lastUserBefore,
+        overrideSessionId: activeSession.id,
+        overrideBaseMessages: beforeTurn,
+        replaceTurnGroupId: turnGroupId,
+        priorTurnMessages: priorTurn,
+        skipAppendUserMessage: true,
+      });
+    }
+  };
+
+  // Decision Vote Selection -> Mark chosen & trigger team follow-up
+  const handleSelectDecisionOption = (
+    messageId: string,
+    decisionId: string,
+    option: DecisionOption,
+    followUp: boolean
+  ) => {
+    updateSession(activeTeam.id, activeSession.id, (sess) => ({
+      ...sess,
+      updatedAt: Date.now(),
+      messages: sess.messages.map((m) =>
+        m.id === messageId && m.decisions
+          ? {
+              ...m,
+              decisions: m.decisions.map((d) =>
+                d.id === decisionId ? { ...d, chosenOptionId: option.id } : d
+              ),
+            }
+          : m
+      ),
+    }));
+
+    if (followUp && !isGenerating) {
+      executeTeamTurn({
+        userText: `ผมตัดสินใจเลือกแนวทาง [${option.id}] "${option.label}" — ให้ทีมช่วยลงรายละเอียดเชิงลึก วางแผนขั้นถัดไป และจัดการความเสี่ยงของแนวทางนี้ต่อเลย`,
+      });
+    }
+  };
+
+  // Synthesize Blueprint 1-Click Action
+  const handleSynthesizeBlueprint = () => {
+    handleChangeWorkshopPhase('blueprint');
+    executeTeamTurn({
+      userText:
+        'ช่วยสังเคราะห์ประเด็นทั้งหมดที่เราคุยกันและข้อสรุปใน Project Bible ออกมาเป็นเอกสาร Master Blueprint ฉบับละเอียด พร้อมโครงสร้าง หัวข้อ ตารางสเปก และเสนอสร้าง/อัปเดตไฟล์ Blueprint ลง Workbench ให้ผมตรวจด้วย',
+    });
+  };
+
+  const handleCycleFileIntentMode = () => {
+    setFileIntentMode((prev) =>
+      prev === 'auto' ? 'chat-only' : prev === 'chat-only' ? 'auto-apply' : 'auto'
+    );
+  };
+
+  const sidebarElement = (
+    <Sidebar
+      teams={teams}
+      activeTeamId={activeTeam.id}
+      apiSettings={apiSettings}
+      serverKeyConfigured={serverKeyConfigured}
+      onSelectTeam={handleSelectTeam}
+      onCreateTeam={() => {
+        setEditingTeam(null);
+        setIsTeamModalOpen(true);
+      }}
+      onEditTeam={(team) => {
+        setEditingTeam(team);
+        setIsTeamModalOpen(true);
+      }}
+      onOpenApiSettings={() => setIsApiModalOpen(true)}
+      onExportBackup={handleExportBackup}
+      onImportBackup={handleImportBackup}
+    />
+  );
+
+  const chatElement = (
+    <ChatPane
+      team={activeTeam}
+      sessions={activeWorkspace.sessions}
+      activeSession={activeSession}
+      messages={activeSession.messages}
+      streamingMessages={streamingMessages}
+      existingFiles={activeWorkspace.files}
+      bibleCount={(activeWorkspace.bible || []).filter((b) => b.enabled).length}
+      totalContextTokens={tokenBreakdown.totalTokens}
+      engineMode={engineMode}
+      fileIntentMode={fileIntentMode}
+      workshopPhase={activeWorkspace.workshopPhase || 'free'}
+      isGenerating={isGenerating}
+      activeSpeaker={activeSpeaker}
+      autoDebate={autoDebate}
+      attachedSnippet={attachedSnippet}
+      onChangeEngineMode={setEngineMode}
+      onCycleFileIntentMode={handleCycleFileIntentMode}
+      onChangeWorkshopPhase={handleChangeWorkshopPhase}
+      onSynthesizeBlueprint={handleSynthesizeBlueprint}
+      onOpenBible={() => setIsBibleModalOpen(true)}
+      onClearSnippet={() => setAttachedSnippet(null)}
+      onSendMessage={(text) =>
+        executeTeamTurn({ userText: text, snippet: attachedSnippet || undefined })
+      }
+      onContinueDebate={() => executeTeamTurn({ isContinueDebate: true })}
+      onSummonMember={handleSummonMember}
+      onStartAutoDebate={handleStartAutoDebate}
+      onTogglePauseAutoDebate={handleTogglePauseAutoDebate}
+      onStopAutoDebate={handleStopAutoDebate}
+      onInterjectAutoDebate={handleInterjectAutoDebate}
+      onCancelGeneration={handleCancelGeneration}
+      onToggleMemberMute={handleToggleMemberMute}
+      onUploadProjectFile={(file) => handleUploadFile(file, true)}
+      onOpenFile={handleOpenFileByName}
+      onSaveCodeBlockToFile={handleSaveCodeBlockToFile}
+      onDeleteMessage={handleDeleteMessage}
+      onEditUserMessage={handleEditUserMessage}
+      onRegenerateFromMessage={handleRegenerateFromMessage}
+      onSwipeTurnVariant={handleSwipeTurnVariant}
+      onBranchFromMessage={handleBranchFromMessage}
+      onPinMessageToBible={handlePinMessageToBible}
+      onSelectDecisionOption={handleSelectDecisionOption}
+      onPinDecisionToBible={handlePinDecisionToBible}
+      onAcceptProposal={(msgId, propId) => applyProposalsByIds(msgId, [propId])}
+      onRejectProposal={handleRejectProposal}
+      onAcceptAllProposals={handleAcceptAllProposals}
+      onNewChatSession={handleNewChatSession}
+      onSelectChatSession={handleSelectChatSession}
+      onDeleteChatSession={handleDeleteChatSession}
+      onEditTeam={() => {
+        setEditingTeam(activeTeam);
+        setIsTeamModalOpen(true);
+      }}
+      inputFocusTrigger={chatFocusCounter}
+    />
+  );
+
+  const workbenchElement = (
+    <ArtifactWorkbench
+      files={activeWorkspace.files}
+      activeFileId={activeWorkspace.activeFileId}
+      contextFileIds={activeWorkspace.contextFileIds}
+      totalContextTokens={tokenBreakdown.totalTokens}
+      viewMode={workbenchViewMode}
+      onChangeViewMode={setWorkbenchViewMode}
+      onSelectFile={handleSelectFile}
+      onCreateFile={(fname) => handleCreateFile(fname)}
+      onDeleteFile={handleDeleteFile}
+      onClearAllFiles={handleClearAllFiles}
+      onUploadFile={(file) => handleUploadFile(file, false)}
+      onUpdateFileContent={handleUpdateFileContent}
+      onSaveManualVersion={handleSaveManualVersion}
+      onRollbackVersion={handleRollbackVersion}
+      onSendSelectionToChat={handleSendSelectionToChat}
+      onToggleContextFile={handleToggleContextFile}
+      onSetAllContextFiles={handleSetAllContextFiles}
+    />
+  );
+
+  return (
+    <div
+      ref={containerRef}
+      className="flex flex-col lg:flex-row h-[100dvh] w-full overflow-hidden bg-[#0B1120] text-slate-100"
+    >
+      {isDesktop ? (
+        <>
+          <div style={{ width: `${leftWidth}px` }} className="h-full shrink-0">
+            {sidebarElement}
+          </div>
+
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="ปรับขนาดแถบซ้าย"
+            onMouseDown={() => startDrag('left')}
+            className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/50 active:bg-sky-400 transition-colors"
+          />
+
+          <div className="flex-1 min-w-[320px] h-full overflow-hidden">
+            {chatElement}
+          </div>
+
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="ปรับขนาดแถบขวา"
+            onMouseDown={() => startDrag('right')}
+            className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/50 active:bg-sky-400 transition-colors"
+          />
+
+          <div style={{ width: `${rightWidth}px` }} className="h-full shrink-0">
+            {workbenchElement}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="flex-1 min-h-0 w-full overflow-hidden">
+            {mobilePane === 'teams' && sidebarElement}
+            {mobilePane === 'chat' && chatElement}
+            {mobilePane === 'workbench' && workbenchElement}
+          </div>
+
+          <nav
+            aria-label="เมนูหลักบนมือถือ"
+            className="grid grid-cols-4 h-14 shrink-0 border-t border-slate-800 bg-[#0D1424]/95 backdrop-blur-md"
+          >
+            <button
+              type="button"
+              onClick={() => setMobilePane('teams')}
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
+                mobilePane === 'teams'
+                  ? 'text-sky-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Users className="h-5 w-5" />
+              <span>ทีม ({teams.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobilePane('chat')}
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
+                mobilePane === 'chat'
+                  ? 'text-sky-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <MessageSquare className="h-5 w-5" />
+              <span>แชท</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobilePane('workbench')}
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
+                mobilePane === 'workbench'
+                  ? 'text-sky-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <FileCode2 className="h-5 w-5" />
+              <span>ไฟล์ ({activeWorkspace.files.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsApiModalOpen(true)}
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
+                !isBackendConfigured
+                  ? 'text-amber-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Settings className="h-5 w-5" />
+              <span>Backend</span>
+            </button>
+          </nav>
+        </>
+      )}
+
+      {/* Modals */}
+      <ApiSettingsModal
+        isOpen={isApiModalOpen}
+        settings={apiSettings}
+        serverKeyConfigured={serverKeyConfigured}
+        onSave={setApiSettings}
+        onClose={() => setIsApiModalOpen(false)}
+      />
+
+      <TeamEditorModal
+        isOpen={isTeamModalOpen}
+        editingTeam={editingTeam}
+        availableModels={apiSettings.syncedModels}
+        defaultModel={apiSettings.selectedModel}
+        onSaveTeam={handleSaveTeam}
+        onDeleteTeam={handleDeleteTeam}
+        onResetDefaults={handleResetDefaultTeams}
+        canDelete={teams.length > 1}
+        onClose={() => setIsTeamModalOpen(false)}
+      />
+
+      <ProjectBibleModal
+        isOpen={isBibleModalOpen}
+        teamName={activeTeam.name}
+        items={activeWorkspace.bible || []}
+        onAddItem={handleAddBibleItem}
+        onUpdateItem={handleUpdateBibleItem}
+        onDeleteItem={handleDeleteBibleItem}
+        onClose={() => setIsBibleModalOpen(false)}
+      />
+    </div>
+  );
+}

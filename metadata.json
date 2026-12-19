@@ -1,0 +1,6 @@
+{
+  "name": "Multi-Agent AI Studio & Artifact Workbench",
+  "description": "A local-first multi-agent brainstorming studio and interactive artifact workbench powered by Gemini API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
