@@ -1211,7 +1211,14 @@ export async function generateMeetingMinutes(params: {
   const data = await response.json().catch(() => ({}));
   const latencyMs = Math.round(performance.now() - startMs);
 
-  if (!response.ok || !data?.text) {
+  const returnedText =
+    typeof data?.text === 'string' && data.text.trim()
+      ? data.text
+      : typeof data?.rawText === 'string' && data.rawText.trim()
+      ? data.rawText
+      : '';
+
+  if (!response.ok || !returnedText) {
     params.onUsageRecord?.({
       id: `usage-${Date.now()}-min`,
       timestamp: Date.now(),
@@ -1226,7 +1233,7 @@ export async function generateMeetingMinutes(params: {
     throw new Error(data?.error || `ไม่สามารถสรุป Meeting Minutes ได้ (HTTP ${response.status})`);
   }
 
-  const rawText: string = String(data.text);
+  const rawText: string = returnedText;
   params.onUsageRecord?.({
     id: `usage-${Date.now()}-min`,
     timestamp: Date.now(),
@@ -1246,9 +1253,22 @@ export async function generateMeetingMinutes(params: {
     .trim();
   const jsonStart = cleaned.indexOf('{');
   const jsonEnd = cleaned.lastIndexOf('}');
-  const parsed = JSON.parse(
-    jsonStart >= 0 && jsonEnd > jsonStart ? cleaned.slice(jsonStart, jsonEnd + 1) : cleaned
-  );
+  const jsonCandidate =
+    jsonStart >= 0 && jsonEnd > jsonStart ? cleaned.slice(jsonStart, jsonEnd + 1) : cleaned;
+
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = JSON.parse(jsonCandidate) as Record<string, unknown>;
+  } catch {
+    // Graceful fallback if model returned plain prose instead of strict JSON
+    parsed = {
+      overview: cleaned.slice(0, 600),
+      consensus: [],
+      disagreements: [],
+      risks: [],
+      actionItems: [],
+    };
+  }
 
   const normalizeItems = (arr: unknown) =>
     Array.isArray(arr)

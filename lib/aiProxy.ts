@@ -985,7 +985,7 @@ export async function handleChatNonStreamPayload(body: Record<string, unknown>):
       };
     }
 
-    return { status: 200, payload: { rawText, sources } };
+    return { status: 200, payload: { text: rawText, rawText, sources } };
   } catch (err) {
     return { status: 502, payload: { error: toFriendlyError(model, err) } };
   }

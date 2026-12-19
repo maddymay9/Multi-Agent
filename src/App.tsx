@@ -2209,6 +2209,14 @@ export default function App() {
         isOpen={handbookState.open}
         initialTopic={handbookState.topic}
         onClose={() => setHandbookState({ open: false })}
+        onQuickAction={(action) => {
+          if (action === 'skills') setIsSkillsModalOpen(true);
+          else if (action === 'api') setIsApiModalOpen(true);
+          else if (action === 'backup') setIsBackupModalOpen(true);
+          else if (action === 'bible') setIsBibleModalOpen(true);
+          else if (action === 'export') setIsExportModalOpen(true);
+          else if (action === 'usage') setIsUsageModalOpen(true);
+        }}
       />
     </div>
   );

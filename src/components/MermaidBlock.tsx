@@ -40,6 +40,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, onSaveCodeToFi
     }
 
     const timer = window.setTimeout(async () => {
+      const renderId = `mmd_${uniqueId}_${Date.now()}`;
       try {
         const currentTheme =
           document.documentElement.getAttribute('data-theme') === 'paper' ? 'default' : 'dark';
@@ -48,18 +49,20 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, onSaveCodeToFi
             startOnLoad: false,
             securityLevel: 'strict',
             theme: currentTheme,
+            suppressErrorRendering: true,
             fontFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
           });
           lastInitTheme = currentTheme;
         }
 
-        const renderId = `mmd_${uniqueId}_${Date.now()}`;
         const { svg } = await mermaid.render(renderId, trimmed);
         if (!cancelled) {
           setSvgMarkup(svg);
           setErrorMsg(null);
         }
       } catch (err) {
+        document.getElementById(`d${renderId}`)?.remove();
+        document.getElementById(renderId)?.remove();
         if (!cancelled) {
           setErrorMsg(
             err instanceof Error ? err.message : 'กำลังรอโค้ดแผนภาพ Mermaid ให้สมบูรณ์...'
