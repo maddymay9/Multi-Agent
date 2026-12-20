@@ -51,14 +51,33 @@ export interface AutoDebateState {
 
 export type StudioThemeId = 'midnight' | 'paper' | 'nord' | 'tokyo' | 'espresso' | 'forest';
 
+export type NotificationToneId =
+  | 'soft-chime'
+  | 'studio-bell'
+  | 'crystal-chord'
+  | 'arcade-ping'
+  | 'zen-gong';
+
+export interface NotificationEventPrefs {
+  teamReply: boolean;
+  fileUpdate: boolean;
+  autoDebateDone: boolean;
+  meetingMinutes: boolean;
+}
+
 export interface UiPreferences {
   theme: StudioThemeId;
   fontSize: 'sm' | 'md' | 'lg';
   density: 'compact' | 'cozy';
   zenMode: boolean;
   foldLongMessages: boolean;
+  showMessageLedger?: boolean;
   notifyOnComplete?: boolean;
   notifySound?: boolean;
+  notifyTone?: NotificationToneId;
+  notifyVolume?: number;
+  notifySoundWhenFocused?: boolean;
+  notifyEvents?: NotificationEventPrefs;
 }
 
 export interface WebSourceCitation {
@@ -192,6 +211,18 @@ export interface SelectionSnippet {
   text: string;
 }
 
+export interface MessageMetrics {
+  latencyMs: number;
+  firstTokenMs?: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  isExact?: boolean;
+  presetName?: string;
+  usedFallback?: boolean;
+  notice?: string;
+}
+
 export interface ChatMessage {
   id: string;
   senderType: 'user' | 'agent' | 'system';
@@ -202,6 +233,7 @@ export interface ChatMessage {
   timestamp: number;
   turnGroupId?: string;
   modelUsed?: string;
+  metrics?: MessageMetrics;
   snippetRef?: SelectionSnippet;
   replyTo?: ReplyQuoteRef;
   usedSkillSlugs?: string[];
@@ -319,8 +351,12 @@ export interface ApiUsageRecord {
   provider: BackendProvider;
   model: string;
   latencyMs: number;
+  firstTokenMs?: number;
   estInputTokens: number;
   estOutputTokens: number;
+  isExactTokens?: boolean;
+  sessionId?: string;
+  teamId?: string;
   status: 'ok' | 'error';
   usedFallback?: boolean;
 }

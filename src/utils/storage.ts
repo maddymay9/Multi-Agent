@@ -42,14 +42,32 @@ const VALID_THEMES: StudioThemeId[] = [
   'forest',
 ];
 
+const VALID_TONES = [
+  'soft-chime',
+  'studio-bell',
+  'crystal-chord',
+  'arcade-ping',
+  'zen-gong',
+] as const;
+
 export const DEFAULT_UI_PREFS: UiPreferences = {
   theme: 'midnight',
   fontSize: 'md',
   density: 'cozy',
   zenMode: false,
   foldLongMessages: false,
+  showMessageLedger: true,
   notifyOnComplete: false,
   notifySound: true,
+  notifyTone: 'soft-chime',
+  notifyVolume: 70,
+  notifySoundWhenFocused: false,
+  notifyEvents: {
+    teamReply: true,
+    fileUpdate: true,
+    autoDebateDone: true,
+    meetingMinutes: true,
+  },
 };
 
 function ensureDefaultPresets(settings: ApiSettings): ApiSettings {
@@ -374,8 +392,37 @@ export function loadUiPrefs(): UiPreferences {
             : DEFAULT_UI_PREFS.density,
         zenMode: Boolean(parsed.zenMode),
         foldLongMessages: Boolean(parsed.foldLongMessages),
+        showMessageLedger:
+          parsed.showMessageLedger === undefined ? true : Boolean(parsed.showMessageLedger),
         notifyOnComplete: Boolean(parsed.notifyOnComplete),
         notifySound: parsed.notifySound === undefined ? true : Boolean(parsed.notifySound),
+        notifyTone:
+          parsed.notifyTone && (VALID_TONES as readonly string[]).includes(parsed.notifyTone)
+            ? parsed.notifyTone
+            : 'soft-chime',
+        notifyVolume:
+          typeof parsed.notifyVolume === 'number' && !Number.isNaN(parsed.notifyVolume)
+            ? Math.min(Math.max(Math.round(parsed.notifyVolume), 0), 100)
+            : 70,
+        notifySoundWhenFocused: Boolean(parsed.notifySoundWhenFocused),
+        notifyEvents: {
+          teamReply:
+            parsed.notifyEvents?.teamReply === undefined
+              ? true
+              : Boolean(parsed.notifyEvents.teamReply),
+          fileUpdate:
+            parsed.notifyEvents?.fileUpdate === undefined
+              ? true
+              : Boolean(parsed.notifyEvents.fileUpdate),
+          autoDebateDone:
+            parsed.notifyEvents?.autoDebateDone === undefined
+              ? true
+              : Boolean(parsed.notifyEvents.autoDebateDone),
+          meetingMinutes:
+            parsed.notifyEvents?.meetingMinutes === undefined
+              ? true
+              : Boolean(parsed.notifyEvents.meetingMinutes),
+        },
       };
     }
   } catch {

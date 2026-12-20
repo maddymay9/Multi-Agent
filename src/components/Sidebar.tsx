@@ -12,6 +12,7 @@ import {
   Activity,
   Sparkles,
   BookOpen,
+  Sliders,
 } from 'lucide-react';
 import { ApiSettings, TeamPreset } from '../types';
 import { getAgentColorInlineStyles } from '../data/presets';
@@ -32,6 +33,7 @@ interface SidebarProps {
   onOpenBackupModal: () => void;
   onOpenUsageStats: () => void;
   onOpenSkillsModal: () => void;
+  onOpenStudioSettings: (tab?: 'display' | 'notifications' | 'system') => void;
   onOpenHandbook: (topic?: string) => void;
 }
 
@@ -50,6 +52,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenBackupModal,
   onOpenUsageStats,
   onOpenSkillsModal,
+  onOpenStudioSettings,
   onOpenHandbook,
 }) => {
   const isReady =
@@ -205,6 +208,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {usageCallsCount > 0 && (
               <span className="text-[10px] font-mono text-slate-500">{usageCallsCount}</span>
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenStudioSettings('display')}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800/60 hover:text-sky-300 transition-colors"
+          >
+            <Sliders className="h-3.5 w-3.5 text-amber-400" />
+            <span>ตั้งค่าสตูดิโอ (ธีม & เสียง)</span>
           </button>
           <button
             type="button"

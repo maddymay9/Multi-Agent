@@ -10,6 +10,7 @@ import {
   FileIntentMode,
   GeminiModelInfo,
   MeetingMinutesData,
+  MessageMetrics,
   ProjectBibleItem,
   ProjectFile,
   ReplyQuoteRef,
@@ -497,6 +498,7 @@ interface SseStreamResult {
   sources: WebSourceCitation[];
   modelUsed: string;
   usedFallback: boolean;
+  metrics: MessageMetrics;
 }
 
 async function executeSingleSseCall(params: {
@@ -505,6 +507,8 @@ async function executeSingleSseCall(params: {
   apiKey: string;
   model: string;
   presetName: string;
+  sessionId?: string;
+  teamId?: string;
   temperature?: number;
   enableGoogleSearch?: boolean;
   systemInstruction: string;
@@ -515,6 +519,12 @@ async function executeSingleSseCall(params: {
   onUsageRecord?: (record: ApiUsageRecord) => void;
 }): Promise<SseStreamResult> {
   const startMs = performance.now();
+  let firstTokenMs: number | undefined;
+  let exactUsage:
+    | { inputTokens: number; outputTokens: number; totalTokens: number; isExact: boolean }
+    | undefined;
+  let streamNotice: string | undefined;
+
   const timeoutController = new AbortController();
   const timeoutId = window.setTimeout(() => timeoutController.abort('timeout'), 215000);
   const onExternalAbort = () => timeoutController.abort('user_cancelled');
@@ -523,19 +533,41 @@ async function executeSingleSseCall(params: {
   const cleanModel = params.model.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
   const estIn = estimateTokens(params.systemInstruction + params.promptText);
 
-  const emitUsage = (status: 'ok' | 'error', outText: string) => {
+  const emitUsage = (status: 'ok' | 'error', outText: string): MessageMetrics => {
+    const latencyMs = Math.round(performance.now() - startMs);
+    const inputTokens = exactUsage?.inputTokens ?? estIn;
+    const outputTokens = exactUsage?.outputTokens ?? estimateTokens(outText);
+    const totalTokens = exactUsage?.totalTokens ?? inputTokens + outputTokens;
+    const isExact = Boolean(exactUsage?.isExact);
+
     params.onUsageRecord?.({
       id: `usage-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: Date.now(),
       presetName: params.presetName || 'Default',
       provider: params.provider,
       model: cleanModel,
-      latencyMs: Math.round(performance.now() - startMs),
-      estInputTokens: estIn,
-      estOutputTokens: estimateTokens(outText),
+      latencyMs,
+      firstTokenMs,
+      estInputTokens: inputTokens,
+      estOutputTokens: outputTokens,
+      isExactTokens: isExact,
+      sessionId: params.sessionId,
+      teamId: params.teamId,
       status,
       usedFallback: params.usedFallback,
     });
+
+    return {
+      latencyMs,
+      firstTokenMs,
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      isExact,
+      presetName: params.presetName || 'Default',
+      usedFallback: params.usedFallback,
+      notice: streamNotice,
+    };
   };
 
   let response: Response;
@@ -608,6 +640,13 @@ async function executeSingleSseCall(params: {
             done?: boolean;
             error?: string;
             sources?: WebSourceCitation[];
+            usage?: {
+              inputTokens?: number;
+              outputTokens?: number;
+              totalTokens?: number;
+              isExact?: boolean;
+            };
+            notice?: string;
           };
           try {
             parsed = JSON.parse(payloadStr);
@@ -616,6 +655,19 @@ async function executeSingleSseCall(params: {
           }
           if (parsed.error) {
             throw new Error(parsed.error);
+          }
+          if (parsed.usage && (parsed.usage.inputTokens || parsed.usage.outputTokens)) {
+            const inp = Number(parsed.usage.inputTokens || 0);
+            const out = Number(parsed.usage.outputTokens || 0);
+            exactUsage = {
+              inputTokens: inp,
+              outputTokens: out,
+              totalTokens: Number(parsed.usage.totalTokens || inp + out),
+              isExact: Boolean(parsed.usage.isExact),
+            };
+          }
+          if (typeof parsed.notice === 'string' && parsed.notice.trim()) {
+            streamNotice = parsed.notice.trim();
           }
           if (Array.isArray(parsed.sources)) {
             for (const src of parsed.sources) {
@@ -627,6 +679,9 @@ async function executeSingleSseCall(params: {
             params.onRawText(accumulated, [...collectedSources]);
           }
           if (parsed.delta) {
+            if (firstTokenMs === undefined) {
+              firstTokenMs = Math.round(performance.now() - startMs);
+            }
             accumulated += parsed.delta;
             params.onRawText(accumulated, [...collectedSources]);
           }
@@ -634,12 +689,13 @@ async function executeSingleSseCall(params: {
       }
     }
 
-    emitUsage('ok', accumulated);
+    const metrics = emitUsage('ok', accumulated);
     return {
       text: accumulated,
       sources: collectedSources,
       modelUsed: cleanModel,
       usedFallback: Boolean(params.usedFallback),
+      metrics,
     };
   } catch (err) {
     emitUsage('error', accumulated);
@@ -664,6 +720,8 @@ async function fetchSseWithFallback(params: {
   apiKey: string;
   model: string;
   presetName: string;
+  sessionId?: string;
+  teamId?: string;
   fallbackPreset?: ApiPreset;
   temperature?: number;
   enableGoogleSearch?: boolean;
@@ -687,6 +745,8 @@ async function fetchSseWithFallback(params: {
         apiKey: fb.apiKey,
         model: fb.selectedModel,
         presetName: `${fb.name} (Fallback)`,
+        sessionId: params.sessionId,
+        teamId: params.teamId,
         temperature: params.temperature,
         enableGoogleSearch: params.enableGoogleSearch && fb.provider === 'gemini',
         systemInstruction: params.systemInstruction,
@@ -719,6 +779,7 @@ export interface RunTeamStreamParams {
   apiKey: string;
   defaultModel: string;
   presetName?: string;
+  sessionId?: string;
   fallbackPreset?: ApiPreset;
   engineMode: EngineMode;
   fileIntentMode: FileIntentMode;
@@ -747,6 +808,7 @@ export interface RunTeamStreamResult {
     role: string;
     content: string;
     modelUsed?: string;
+    metrics?: MessageMetrics;
     sources?: WebSourceCitation[];
   }>;
   fileOps: AIFileOperation[];
@@ -771,6 +833,7 @@ export async function runTeamStreamTurn(
     apiKey,
     defaultModel,
     presetName = 'Primary',
+    sessionId,
     fallbackPreset,
     engineMode,
     fileIntentMode,
@@ -845,6 +908,8 @@ export async function runTeamStreamTurn(
       apiKey,
       model: memberModel,
       presetName,
+      sessionId,
+      teamId: team.id,
       fallbackPreset,
       temperature: member.temperature,
       enableGoogleSearch,
@@ -916,6 +981,7 @@ export async function runTeamStreamTurn(
             role: m.role,
             content: stripInspectTags(m.content),
             modelUsed: streamRes.modelUsed,
+            metrics: idx === parsedFinal.messages.length - 1 ? streamRes.metrics : undefined,
             sources:
               idx === parsedFinal.messages.length - 1 && streamRes.sources.length > 0
                 ? streamRes.sources
@@ -937,6 +1003,7 @@ export async function runTeamStreamTurn(
               role: member.role,
               content: finalText,
               modelUsed: streamRes.modelUsed,
+              metrics: streamRes.metrics,
               sources: streamRes.sources.length > 0 ? streamRes.sources : undefined,
             },
           ]
@@ -1006,6 +1073,8 @@ export async function runTeamStreamTurn(
         apiKey,
         model: cleanDefaultModel,
         presetName,
+        sessionId,
+        teamId: team.id,
         fallbackPreset,
         enableGoogleSearch,
         systemInstruction,
@@ -1069,6 +1138,7 @@ export async function runTeamStreamTurn(
           role: m.role,
           content: stripInspectTags(m.content),
           modelUsed: streamRes.modelUsed,
+          metrics: idx === messages.length - 1 ? streamRes.metrics : undefined,
           sources:
             idx === messages.length - 1 && streamRes.sources.length > 0
               ? streamRes.sources
@@ -1088,6 +1158,7 @@ export async function runTeamStreamTurn(
     role: string;
     content: string;
     modelUsed: string;
+    metrics?: MessageMetrics;
     sources?: WebSourceCitation[];
   }> = [];
   let collectedFileOps: AIFileOperation[] = [];
@@ -1144,6 +1215,8 @@ export async function runTeamStreamTurn(
         apiKey,
         model: memberModel,
         presetName,
+        sessionId,
+        teamId: team.id,
         fallbackPreset,
         temperature: member.temperature,
         enableGoogleSearch,
@@ -1213,6 +1286,7 @@ export async function runTeamStreamTurn(
             role: m.role,
             content: cleaned,
             modelUsed: streamRes.modelUsed,
+            metrics: idx === parsedFinal.messages.length - 1 ? streamRes.metrics : undefined,
             sources:
               idx === parsedFinal.messages.length - 1 && streamRes.sources.length > 0
                 ? streamRes.sources
@@ -1228,6 +1302,7 @@ export async function runTeamStreamTurn(
           role: member.role,
           content: finalText,
           modelUsed: streamRes.modelUsed,
+          metrics: streamRes.metrics,
           sources: streamRes.sources.length > 0 ? streamRes.sources : undefined,
         });
       }

@@ -501,3 +501,198 @@ export function parseStreamingOutput(
     hasStructuredTags: false,
   };
 }
+
+/**
+ * Splits a previously merged multi-agent message offline (0 API tokens).
+ * Layer 1: Standard XML / JSON / Markdown speaker-header parser.
+ * Layer 2: Multi-signal conversational boundary splitter across triple-newlines (`\n\n\n`)
+ *          or horizontal rules (`---`), detecting handoffs ("โยนไม้ให้ Dev"), explicit role
+ *          self-identifications ("ในฐานะ Narrative Designer"), and `[RED TEAM]` markers.
+ */
+export function reparseMergedAgentMessage(
+  rawContent: string,
+  currentSpeaker: { speaker: string; role: string },
+  knownMembers: KnownSpeakerHint[]
+): Array<AIMessageItem> {
+  const parsed = parseStreamingOutput(rawContent, currentSpeaker, true, knownMembers);
+  if (parsed.messages.length >= 2) {
+    return parsed.messages.map((m) => ({
+      speaker: m.speaker,
+      role: m.role,
+      content: m.content,
+    }));
+  }
+
+  if (knownMembers.length < 2) {
+    return [{ speaker: currentSpeaker.speaker, role: currentSpeaker.role, content: rawContent.trim() }];
+  }
+
+  // Split by triple+ newlines or standalone horizontal rules outside code fences
+  const lines = rawContent.split('\n');
+  const blocks: string[] = [];
+  let buf: string[] = [];
+  let inFence = false;
+  let consecutiveBlank = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      consecutiveBlank = 0;
+      buf.push(line);
+      continue;
+    }
+    if (!inFence) {
+      if (trimmed === '') {
+        consecutiveBlank += 1;
+        buf.push(line);
+        continue;
+      }
+      if (/^(?:---|\*\*\*|___)$/.test(trimmed)) {
+        const text = buf.join('\n').trim();
+        if (text) blocks.push(text);
+        buf = [];
+        consecutiveBlank = 0;
+        continue;
+      }
+      if (consecutiveBlank >= 2 && buf.join('\n').trim().length > 0) {
+        blocks.push(buf.join('\n').trim());
+        buf = [line];
+        consecutiveBlank = 0;
+        continue;
+      }
+      // Also split immediately before explicit [RED TEAM] heading if preceded by a blank line
+      if (
+        consecutiveBlank >= 1 &&
+        /^#{1,4}\s*.*\[?\s*RED\s*TEAM\s*\]?/i.test(trimmed) &&
+        buf.join('\n').trim().length > 0
+      ) {
+        blocks.push(buf.join('\n').trim());
+        buf = [line];
+        consecutiveBlank = 0;
+        continue;
+      }
+    }
+    consecutiveBlank = 0;
+    buf.push(line);
+  }
+  const trailing = buf.join('\n').trim();
+  if (trailing) blocks.push(trailing);
+
+  if (blocks.length < 2) {
+    return [{ speaker: currentSpeaker.speaker, role: currentSpeaker.role, content: rawContent.trim() }];
+  }
+
+  const findMemberByMention = (text: string): KnownSpeakerHint | null => {
+    const sorted = [...knownMembers].sort((a, b) => b.name.length - a.name.length);
+    for (const m of sorted) {
+      const re = new RegExp(`(?:\\*\\*)?${escapeRegExp(m.name)}(?:\\*\\*)?`, 'i');
+      if (re.test(text)) return m;
+    }
+    return null;
+  };
+
+  const findMemberByRoleInText = (text: string): KnownSpeakerHint | null => {
+    // Red Team / QA / Critic detection
+    if (/\[?\s*red\s*team\s*\]?|💀/i.test(text.slice(0, 140))) {
+      const critic = knownMembers.find((m) =>
+        /red\s*team|qa|playtest|critic|skeptic|review|balance|test/i.test(m.role)
+      );
+      if (critic) return critic;
+    }
+    for (const m of knownMembers) {
+      const roleWords = m.role
+        .split(/[\s/&,-]+/)
+        .map((w) => w.trim())
+        .filter((w) => w.length >= 4);
+      if (
+        roleWords.some((w) =>
+          new RegExp(`(?:ในฐานะ|as\\s+a?\\s+|มุมของ|ฝั่ง)\\s*[^\\n]{0,24}${escapeRegExp(w)}`, 'i').test(
+            text.slice(0, 320)
+          )
+        )
+      ) {
+        return m;
+      }
+    }
+    return null;
+  };
+
+  const results: AIMessageItem[] = [];
+  let rrIdx = Math.max(
+    0,
+    knownMembers.findIndex((m) => m.name.toLowerCase() === currentSpeaker.speaker.toLowerCase())
+  );
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    let assigned: KnownSpeakerHint | null = null;
+
+    if (i === 0) {
+      assigned =
+        knownMembers.find((m) => m.name.toLowerCase() === currentSpeaker.speaker.toLowerCase()) ||
+        knownMembers[0];
+    } else {
+      const prevBlock = blocks[i - 1];
+      const prevSpeakerName = results[i - 1]?.speaker.toLowerCase() || '';
+
+      // 1. Explicit role/Red-Team self-ID inside this block
+      assigned = findMemberByRoleInText(block);
+
+      // 2. Handoff at the end of the previous block (e.g. "โยนไม้ให้ **Dev**")
+      if (!assigned) {
+        const prevTail = prevBlock.slice(-220);
+        if (/โยนไม้|ส่งต่อ|เชิญ|ขอฟัง|ให้\s*\*\*?[A-Za-zก-๙]|ถาม\s*\*\*?[A-Za-zก-๙]|next|hand\s*over/i.test(prevTail)) {
+          const handed = findMemberByMention(prevTail);
+          if (handed && handed.name.toLowerCase() !== prevSpeakerName) {
+            assigned = handed;
+          }
+        }
+      }
+
+      // 3. Summary wrap-up referencing multiple teammates -> likely lead speaker (member[0])
+      if (!assigned && i === blocks.length - 1) {
+        const firstLine = block.slice(0, 220);
+        const mentionedInOpening = knownMembers.filter((m) =>
+          new RegExp(escapeRegExp(m.name), 'i').test(firstLine)
+        );
+        if (mentionedInOpening.length >= 2) {
+          const lead = knownMembers.find(
+            (m) => !mentionedInOpening.some((x) => x.name === m.name)
+          );
+          if (lead) assigned = lead;
+        }
+      }
+
+      // 4. Round-robin next unaddressed teammate
+      if (!assigned) {
+        const intro = block.slice(0, 160);
+        for (let step = 1; step <= knownMembers.length; step++) {
+          const cand = knownMembers[(rrIdx + step) % knownMembers.length];
+          const isPrev = cand.name.toLowerCase() === prevSpeakerName;
+          const isAddressed = new RegExp(`(?:ทัก|ถึง|ของ)\\s*\\*?\\*?${escapeRegExp(cand.name)}`, 'i').test(intro);
+          if (!isPrev && !isAddressed) {
+            assigned = cand;
+            break;
+          }
+        }
+        if (!assigned) {
+          assigned = knownMembers[(rrIdx + 1) % knownMembers.length];
+        }
+      }
+    }
+
+    const chosen = assigned || { name: currentSpeaker.speaker, role: currentSpeaker.role };
+    const foundIdx = knownMembers.findIndex((m) => m.name === chosen.name);
+    if (foundIdx !== -1) rrIdx = foundIdx;
+
+    results.push({
+      speaker: chosen.name,
+      role: chosen.role,
+      content: block,
+    });
+  }
+
+  return results;
+}

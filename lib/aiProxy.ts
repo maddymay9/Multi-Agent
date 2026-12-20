@@ -9,6 +9,13 @@ export interface WebSourceCitation {
   title?: string;
 }
 
+export interface TokenUsageInfo {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  isExact: boolean;
+}
+
 const MODELS_NO_TEMPERATURE = new Set([
   'gemini-helium',
   'gemini-4-hydrogen',
@@ -71,9 +78,18 @@ export function extractErrorInfo(err: unknown): { status: number; message: strin
   return { status: 0, message: String(err || 'Unknown server error') };
 }
 
+function compactUpstreamDetail(raw: string): string {
+  const clean = raw
+    .replace(/key=[^&\s"']+/gi, 'key=***')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.length > 180 ? `${clean.slice(0, 177)}...` : clean;
+}
+
 export function toFriendlyError(model: string, err: unknown): string {
   const { status, message } = extractErrorInfo(err);
   const lower = message.toLowerCase();
+  const detail = compactUpstreamDetail(message);
 
   if (lower.includes('timeout') || lower.includes('aborted')) {
     return `โมเดล "${model}" ใช้เวลาตอบเกินกำหนด (Timeout) — ลองเปลี่ยนตลับ API หรือตรวจสอบ Proxy Backend`;
@@ -85,9 +101,13 @@ export function toFriendlyError(model: string, err: unknown): string {
     return `ไม่พบโมเดล "${model}" บน Backend นี้ — กรุณากด Sync Models แล้วเลือกโมเดลใหม่`;
   }
   if (status === 429 || lower.includes('quota') || lower.includes('resource_exhausted')) {
-    return `เกินโควต้าการใช้งานของโมเดล "${model}" (429) — ลองรอสักครู่หรือสลับตลับ API`;
+    const searchHint =
+      lower.includes('grounding') || lower.includes('google_search') || lower.includes('search')
+        ? ' (สาเหตุ: โควต้า /web-search Google Search Grounding)'
+        : '';
+    return `เกินโควต้าการใช้งานของโมเดล "${model}" (429)${searchHint} — ลองรอสักครู่ ปิด /web-search หรือสลับตลับ API [${detail}]`;
   }
-  return message;
+  return detail || message;
 }
 
 function dedupeSources(sources: WebSourceCitation[]): WebSourceCitation[] {
@@ -128,7 +148,7 @@ export async function callGeminiRestGenerateContent(params: {
   enableGoogleSearch?: boolean;
   timeoutMs: number;
   signal?: AbortSignal;
-}): Promise<{ text: string; sources: WebSourceCitation[] }> {
+}): Promise<{ text: string; sources: WebSourceCitation[]; usage?: TokenUsageInfo }> {
   const {
     baseUrl,
     apiKey,
@@ -186,9 +206,22 @@ export async function callGeminiRestGenerateContent(params: {
     data?.candidates?.[0]?.content?.parts
       ?.map((p: { text?: string }) => p.text || '')
       .join('') || '';
+  const um = data?.usageMetadata;
+  const usage: TokenUsageInfo | undefined =
+    um && (typeof um.promptTokenCount === 'number' || typeof um.candidatesTokenCount === 'number')
+      ? {
+          inputTokens: Number(um.promptTokenCount || 0),
+          outputTokens: Number(um.candidatesTokenCount || 0),
+          totalTokens:
+            Number(um.totalTokenCount || 0) ||
+            Number(um.promptTokenCount || 0) + Number(um.candidatesTokenCount || 0),
+          isExact: true,
+        }
+      : undefined;
   return {
     text: text.trim(),
     sources: dedupeSources(extractRestGroundingSources(data)),
+    usage,
   };
 }
 
@@ -204,6 +237,7 @@ export async function streamGeminiRestGenerateContent(params: {
   signal: AbortSignal;
   onDelta: (text: string) => void;
   onSources?: (sources: WebSourceCitation[]) => void;
+  onUsage?: (usage: TokenUsageInfo) => void;
 }): Promise<number> {
   const {
     baseUrl,
@@ -217,6 +251,7 @@ export async function streamGeminiRestGenerateContent(params: {
     signal,
     onDelta,
     onSources,
+    onUsage,
   } = params;
   const cleanModel = model.replace(/^models\//, '').trim();
   const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
@@ -259,6 +294,22 @@ export async function streamGeminiRestGenerateContent(params: {
   }
 
   const allSources: WebSourceCitation[] = [];
+  const captureRestUsage = (chunk: Record<string, unknown>) => {
+    const um = chunk?.usageMetadata as
+      | { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
+      | undefined;
+    if (um && (typeof um.promptTokenCount === 'number' || typeof um.candidatesTokenCount === 'number')) {
+      const inp = Number(um.promptTokenCount || 0);
+      const out = Number(um.candidatesTokenCount || 0);
+      onUsage?.({
+        inputTokens: inp,
+        outputTokens: out,
+        totalTokens: Number(um.totalTokenCount || 0) || inp + out,
+        isExact: true,
+      });
+    }
+  };
+
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('application/json')) {
     const data = await res.json().catch(() => ({}));
@@ -266,6 +317,7 @@ export async function streamGeminiRestGenerateContent(params: {
     let total = 0;
     for (const chunk of list) {
       allSources.push(...extractRestGroundingSources(chunk));
+      captureRestUsage(chunk);
       const text: string =
         chunk?.candidates?.[0]?.content?.parts
           ?.map((p: { text?: string }) => p.text || '')
@@ -300,6 +352,7 @@ export async function streamGeminiRestGenerateContent(params: {
       try {
         const parsed = JSON.parse(payload);
         allSources.push(...extractRestGroundingSources(parsed));
+        captureRestUsage(parsed);
         const text: string =
           parsed?.candidates?.[0]?.content?.parts
             ?.map((p: { text?: string }) => p.text || '')
@@ -388,6 +441,7 @@ export async function streamOpenAICompatibleChat(params: {
   timeoutMs: number;
   signal: AbortSignal;
   onDelta: (text: string) => void;
+  onUsage?: (usage: TokenUsageInfo) => void;
 }): Promise<number> {
   const {
     baseUrl,
@@ -399,6 +453,7 @@ export async function streamOpenAICompatibleChat(params: {
     timeoutMs,
     signal,
     onDelta,
+    onUsage,
   } = params;
   const url = `${baseUrl}/chat/completions`;
   const headers: Record<string, string> = {
@@ -434,9 +489,26 @@ export async function streamOpenAICompatibleChat(params: {
     throw err;
   }
 
+  const captureOpenAiUsage = (chunk: Record<string, unknown>) => {
+    const u = chunk?.usage as
+      | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
+      | undefined;
+    if (u && (typeof u.prompt_tokens === 'number' || typeof u.completion_tokens === 'number')) {
+      const inp = Number(u.prompt_tokens || 0);
+      const out = Number(u.completion_tokens || 0);
+      onUsage?.({
+        inputTokens: inp,
+        outputTokens: out,
+        totalTokens: Number(u.total_tokens || 0) || inp + out,
+        isExact: true,
+      });
+    }
+  };
+
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('application/json')) {
     const data = await res.json().catch(() => ({}));
+    captureOpenAiUsage(data);
     const content = data?.choices?.[0]?.message?.content;
     const text =
       typeof content === 'string'
@@ -468,6 +540,7 @@ export async function streamOpenAICompatibleChat(params: {
       if (!payload || payload === '[DONE]') continue;
       try {
         const parsed = JSON.parse(payload);
+        captureOpenAiUsage(parsed);
         const delta = parsed?.choices?.[0]?.delta?.content;
         if (typeof delta === 'string' && delta.length > 0) {
           onDelta(delta);
@@ -743,6 +816,9 @@ export async function executeChatStream(params: {
   try {
     let totalChars = 0;
     const collectedSources: WebSourceCitation[] = [];
+    let exactUsage: TokenUsageInfo | undefined;
+    let streamNotice: string | undefined;
+
     const onDelta = (text: string) => {
       if (!text) return;
       totalChars += text.length;
@@ -750,6 +826,61 @@ export async function executeChatStream(params: {
     };
     const onSources = (sources: WebSourceCitation[]) => {
       collectedSources.push(...sources);
+    };
+    const onUsage = (usage: TokenUsageInfo) => {
+      exactUsage = usage;
+    };
+
+    const runGeminiRestWithSearchFallback = async (targetBaseUrl: string) => {
+      try {
+        return await streamGeminiRestGenerateContent({
+          baseUrl: targetBaseUrl,
+          apiKey,
+          model,
+          systemInstruction,
+          promptText,
+          temperature,
+          enableGoogleSearch,
+          timeoutMs: CHAT_TIMEOUT_MS,
+          signal,
+          onDelta,
+          onSources,
+          onUsage,
+        });
+      } catch (restErr) {
+        if (signal.aborted) return 0;
+        const rInfo = extractErrorInfo(restErr);
+        const rLower = rInfo.message.toLowerCase();
+        const isSearchQuotaOrReject =
+          enableGoogleSearch &&
+          totalChars === 0 &&
+          (rInfo.status === 429 ||
+            rInfo.status === 400 ||
+            rInfo.status === 403 ||
+            rLower.includes('quota') ||
+            rLower.includes('resource_exhausted') ||
+            rLower.includes('search') ||
+            rLower.includes('grounding'));
+        if (isSearchQuotaOrReject) {
+          streamNotice =
+            'โควต้า /web-search (Google Search Grounding) บนคีย์หรือโมเดลนี้ถูกจำกัด — สลับตอบแบบปกติให้อัตโนมัติแล้ว';
+          return await streamGeminiRestGenerateContent({
+            baseUrl: targetBaseUrl,
+            apiKey,
+            model,
+            systemInstruction,
+            promptText,
+            temperature,
+            enableGoogleSearch: false,
+            timeoutMs: CHAT_TIMEOUT_MS,
+            signal,
+            onDelta,
+            onSources,
+            onUsage,
+          });
+        }
+        throw restErr;
+      }
     };
 
     if (provider === 'openai-compatible') {
@@ -763,21 +894,10 @@ export async function executeChatStream(params: {
         timeoutMs: CHAT_TIMEOUT_MS,
         signal,
         onDelta,
+        onUsage,
       });
     } else if (customBaseUrl) {
-      totalChars = await streamGeminiRestGenerateContent({
-        baseUrl: customBaseUrl,
-        apiKey,
-        model,
-        systemInstruction,
-        promptText,
-        temperature,
-        enableGoogleSearch,
-        timeoutMs: CHAT_TIMEOUT_MS,
-        signal,
-        onDelta,
-        onSources,
-      });
+      totalChars = await runGeminiRestWithSearchFallback(customBaseUrl);
     } else {
       const ai = createAiClient(apiKey, CHAT_TIMEOUT_MS);
       try {
@@ -805,15 +925,38 @@ export async function executeChatStream(params: {
           ) {
             onDelta(event.delta.text);
           }
-          // Capture Google Search citations on interaction.completed
-          if (event.event_type === 'interaction.completed' && event.interaction?.steps) {
-            for (const step of event.interaction.steps) {
-              if (step.type === 'model_output' && Array.isArray(step.content)) {
-                for (const block of step.content) {
-                  if (block.type === 'text' && Array.isArray(block.annotations)) {
-                    for (const ann of block.annotations) {
-                      if (ann.type === 'url_citation' && ann.url) {
-                        collectedSources.push({ url: ann.url, title: ann.title });
+          // Capture Google Search citations & exact usage on interaction.completed
+          if (event.event_type === 'interaction.completed' && event.interaction) {
+            const rawUsage = (event.interaction as unknown as {
+              usage?: {
+                total_input_tokens?: number;
+                total_output_tokens?: number;
+                total_tokens?: number;
+                input_tokens?: number;
+                output_tokens?: number;
+              };
+            }).usage;
+            if (rawUsage) {
+              const inp = Number(rawUsage.total_input_tokens ?? rawUsage.input_tokens ?? 0);
+              const out = Number(rawUsage.total_output_tokens ?? rawUsage.output_tokens ?? 0);
+              if (inp > 0 || out > 0) {
+                onUsage({
+                  inputTokens: inp,
+                  outputTokens: out,
+                  totalTokens: Number(rawUsage.total_tokens ?? inp + out),
+                  isExact: true,
+                });
+              }
+            }
+            if (Array.isArray(event.interaction.steps)) {
+              for (const step of event.interaction.steps) {
+                if (step.type === 'model_output' && Array.isArray(step.content)) {
+                  for (const block of step.content) {
+                    if (block.type === 'text' && Array.isArray(block.annotations)) {
+                      for (const ann of block.annotations) {
+                        if (ann.type === 'url_citation' && ann.url) {
+                          collectedSources.push({ url: ann.url, title: ann.title });
+                        }
                       }
                     }
                   }
@@ -825,20 +968,22 @@ export async function executeChatStream(params: {
       } catch (primaryErr) {
         if (signal.aborted) return;
         const info = extractErrorInfo(primaryErr);
-        if ((info.status === 400 || info.status === 404) && totalChars === 0) {
-          totalChars = await streamGeminiRestGenerateContent({
-            baseUrl: OFFICIAL_GEMINI_REST_BASE,
-            apiKey,
-            model,
-            systemInstruction,
-            promptText,
-            temperature,
-            enableGoogleSearch,
-            timeoutMs: CHAT_TIMEOUT_MS,
-            signal,
-            onDelta,
-            onSources,
-          });
+        const lower = info.message.toLowerCase();
+        // Fall back to standard v1beta streamGenerateContent on Interactions quota/429/400/404/403/503
+        // (Standard generateContent has full user API key quota and handles google_search fallback cleanly)
+        const shouldFallbackToRest =
+          totalChars === 0 &&
+          (info.status === 400 ||
+            info.status === 403 ||
+            info.status === 404 ||
+            info.status === 429 ||
+            info.status === 503 ||
+            lower.includes('quota') ||
+            lower.includes('resource_exhausted') ||
+            lower.includes('not found') ||
+            lower.includes('unsupported'));
+        if (shouldFallbackToRest) {
+          totalChars = await runGeminiRestWithSearchFallback(OFFICIAL_GEMINI_REST_BASE);
         } else {
           throw primaryErr;
         }
@@ -848,6 +993,12 @@ export async function executeChatStream(params: {
     if (!signal.aborted) {
       if (collectedSources.length > 0) {
         writeEvent({ sources: dedupeSources(collectedSources) });
+      }
+      if (exactUsage) {
+        writeEvent({ usage: exactUsage });
+      }
+      if (streamNotice) {
+        writeEvent({ notice: streamNotice });
       }
       if (totalChars === 0) {
         writeEvent({
@@ -958,19 +1109,47 @@ export async function handleChatNonStreamPayload(body: Record<string, unknown>):
           sources = dedupeSources(sources);
         } catch (primaryErr) {
           const info = extractErrorInfo(primaryErr);
-          if (info.status === 400 || info.status === 404) {
-            const res = await callGeminiRestGenerateContent({
-              baseUrl: OFFICIAL_GEMINI_REST_BASE,
-              apiKey,
-              model,
-              systemInstruction,
-              promptText,
-              temperature,
-              enableGoogleSearch,
-              timeoutMs: CHAT_TIMEOUT_MS,
-            });
-            rawText = res.text;
-            sources = res.sources;
+          const lower = info.message.toLowerCase();
+          if (
+            info.status === 400 ||
+            info.status === 403 ||
+            info.status === 404 ||
+            info.status === 429 ||
+            info.status === 503 ||
+            lower.includes('quota') ||
+            lower.includes('resource_exhausted')
+          ) {
+            try {
+              const res = await callGeminiRestGenerateContent({
+                baseUrl: OFFICIAL_GEMINI_REST_BASE,
+                apiKey,
+                model,
+                systemInstruction,
+                promptText,
+                temperature,
+                enableGoogleSearch,
+                timeoutMs: CHAT_TIMEOUT_MS,
+              });
+              rawText = res.text;
+              sources = res.sources;
+            } catch (restErr) {
+              if (enableGoogleSearch) {
+                const resNoSearch = await callGeminiRestGenerateContent({
+                  baseUrl: OFFICIAL_GEMINI_REST_BASE,
+                  apiKey,
+                  model,
+                  systemInstruction,
+                  promptText,
+                  temperature,
+                  enableGoogleSearch: false,
+                  timeoutMs: CHAT_TIMEOUT_MS,
+                });
+                rawText = resNoSearch.text;
+                sources = resNoSearch.sources;
+              } else {
+                throw restErr;
+              }
+            }
           } else {
             throw primaryErr;
           }

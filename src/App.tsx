@@ -14,6 +14,7 @@ import {
   EngineMode,
   FileIntentMode,
   MeetingMinutesData,
+  NotificationEventPrefs,
   PendingFileProposal,
   ProjectBibleItem,
   ProjectFile,
@@ -57,6 +58,7 @@ import {
   runTeamStreamTurn,
 } from './services/geminiService';
 import { applyAIFileOperations } from './utils/fileEngine';
+import { reparseMergedAgentMessage } from './utils/streamParser';
 import { estimateWorkspaceContextTokens } from './utils/tokens';
 import { Sidebar } from './components/Sidebar';
 import { ChatPane } from './components/ChatPane';
@@ -70,6 +72,7 @@ import { MeetingMinutesModal } from './components/MeetingMinutesModal';
 import { ChatExportModal } from './components/ChatExportModal';
 import { BackupModal } from './components/BackupModal';
 import { HandbookModal } from './components/HandbookModal';
+import { StudioSettingsModal } from './components/StudioSettingsModal';
 import { OfflineIndicator, PWAUpdateToast } from './components/PWAInstallButton';
 import {
   acquireGenerationWakeLock,
@@ -214,6 +217,15 @@ export default function App() {
   const [isUsageModalOpen, setIsUsageModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [studioSettingsModal, setStudioSettingsModal] = useState<{
+    open: boolean;
+    tab: 'display' | 'notifications' | 'system';
+  }>({ open: false, tab: 'display' });
+  const [reparseToast, setReparseToast] = useState<{
+    message: string;
+    undo?: () => void;
+  } | null>(null);
+  const reparseToastTimerRef = useRef<number | null>(null);
   const [handbookState, setHandbookState] = useState<{ open: boolean; topic?: string }>({
     open: false,
   });
@@ -429,6 +441,22 @@ export default function App() {
       }),
     [activeSession.messages, selectedContextFiles, activeWorkspace.bible, activeTeam.members]
   );
+
+  const sessionTotalTokens = useMemo(() => {
+    const byUsage = usageRecords
+      .filter((r) => r.sessionId === activeSession.id)
+      .reduce((sum, r) => sum + (r.estInputTokens || 0) + (r.estOutputTokens || 0), 0);
+    if (byUsage > 0) return byUsage;
+    const seenTurns = new Set<string>();
+    let total = 0;
+    for (const msg of activeSession.messages) {
+      if (!msg.metrics) continue;
+      if (msg.turnGroupId && seenTurns.has(msg.turnGroupId)) continue;
+      if (msg.turnGroupId) seenTurns.add(msg.turnGroupId);
+      total += msg.metrics.totalTokens || 0;
+    }
+    return total;
+  }, [usageRecords, activeSession.id, activeSession.messages]);
 
   const activeApiPreset = useMemo(
     () => apiSettings.presets?.find((p) => p.id === apiSettings.activePresetId),
@@ -774,6 +802,137 @@ export default function App() {
       updatedAt: Date.now(),
       messages: sess.messages.filter((m) => m.id !== messageId),
     }));
+  };
+
+  const showReparseFeedback = (message: string, undo?: () => void) => {
+    if (reparseToastTimerRef.current) {
+      window.clearTimeout(reparseToastTimerRef.current);
+    }
+    setReparseToast({ message, undo });
+    reparseToastTimerRef.current = window.setTimeout(() => {
+      setReparseToast(null);
+      reparseToastTimerRef.current = null;
+    }, 6500);
+  };
+
+  const splitSingleAgentMessage = (msg: ChatMessage, members: AgentMember[]): ChatMessage[] => {
+    if (msg.senderType !== 'agent' || !msg.content || members.length < 2) {
+      return [msg];
+    }
+    const hints = members.map((m) => ({ name: m.name, role: m.role }));
+    const segments = reparseMergedAgentMessage(
+      msg.content,
+      { speaker: msg.speaker, role: msg.role || '' },
+      hints
+    );
+    if (segments.length <= 1) return [msg];
+
+    const baseTs = msg.timestamp || Date.now();
+    return segments.map((seg, idx) => {
+      const matched = members.find(
+        (m) => m.name.toLowerCase() === seg.speaker.toLowerCase()
+      );
+      const isLast = idx === segments.length - 1;
+      return {
+        id: idx === 0 ? msg.id : `${msg.id}-split-${idx}`,
+        senderType: 'agent',
+        speaker: matched?.name || seg.speaker,
+        role: matched?.role || seg.role,
+        color: matched?.color || msg.color || 'sky',
+        content: seg.content,
+        timestamp: baseTs + idx,
+        turnGroupId: msg.turnGroupId,
+        modelUsed: msg.modelUsed,
+        metrics: isLast ? msg.metrics : undefined,
+        sources: isLast ? msg.sources : undefined,
+        decisions: isLast ? msg.decisions : undefined,
+        proposals: isLast ? msg.proposals : undefined,
+        fileOps: isLast ? msg.fileOps : undefined,
+      };
+    });
+  };
+
+  const handleReparseMessage = (messageId: string) => {
+    const targetTeamId = activeTeam.id;
+    const targetSessionId = activeSession.id;
+    const prevMessages = activeSession.messages;
+    const targetMsg = prevMessages.find((m) => m.id === messageId);
+    if (!targetMsg || targetMsg.senderType !== 'agent') return;
+
+    const splitResult = splitSingleAgentMessage(targetMsg, activeTeam.members);
+    if (splitResult.length <= 1) {
+      showReparseFeedback('ข้อความนี้ไม่มีจุดสลับตัวละครที่แยกเพิ่มได้ (ฟรี 0 Token)');
+      return;
+    }
+
+    const nextMessages: ChatMessage[] = [];
+    for (const m of prevMessages) {
+      if (m.id === messageId) {
+        nextMessages.push(...splitResult);
+      } else {
+        nextMessages.push(m);
+      }
+    }
+
+    updateSession(targetTeamId, targetSessionId, (sess) => ({
+      ...sess,
+      updatedAt: Date.now(),
+      messages: nextMessages,
+    }));
+
+    showReparseFeedback(`แยกบับเบิลสำเร็จเป็น ${splitResult.length} ตัวละคร (ฟรี 0 Token)`, () => {
+      updateSession(targetTeamId, targetSessionId, (sess) => ({
+        ...sess,
+        updatedAt: Date.now(),
+        messages: prevMessages,
+      }));
+      setReparseToast(null);
+    });
+  };
+
+  const handleReparseSession = () => {
+    const targetTeamId = activeTeam.id;
+    const targetSessionId = activeSession.id;
+    const prevMessages = activeSession.messages;
+    let splitBubbleCount = 0;
+    let expandedCount = 0;
+    const nextMessages: ChatMessage[] = [];
+
+    for (const m of prevMessages) {
+      if (m.senderType === 'agent' && m.content.length > 180) {
+        const parts = splitSingleAgentMessage(m, activeTeam.members);
+        if (parts.length > 1) {
+          splitBubbleCount += 1;
+          expandedCount += parts.length;
+          nextMessages.push(...parts);
+          continue;
+        }
+      }
+      nextMessages.push(m);
+    }
+
+    if (splitBubbleCount === 0) {
+      showReparseFeedback('ไม่พบข้อความที่ถูกรวมบับเบิลในห้องแชทนี้ (ฟรี 0 Token)');
+      return;
+    }
+
+    updateSession(targetTeamId, targetSessionId, (sess) => ({
+      ...sess,
+      updatedAt: Date.now(),
+      messages: nextMessages,
+    }));
+
+    showReparseFeedback(
+      `แยกย้อนหลัง ${splitBubbleCount} ข้อความ → ${expandedCount} บับเบิลเรียบร้อย (ฟรี 0 Token)`,
+      () => {
+        updateSession(targetTeamId, targetSessionId, (sess) => ({
+          ...sess,
+          updatedAt: Date.now(),
+          messages: prevMessages,
+        }));
+        setReparseToast(null);
+      }
+    );
   };
 
   const createBranchSession = (
@@ -1287,6 +1446,7 @@ export default function App() {
         tag: `minutes-${activeSession.id}`,
         teamId: activeTeam.id,
         sessionId: activeSession.id,
+        eventType: 'meetingMinutes',
       });
     } catch (err) {
       setMinutesError(err instanceof Error ? err.message : 'ไม่สามารถสร้าง Meeting Minutes ได้');
@@ -1301,15 +1461,26 @@ export default function App() {
     tag: string;
     teamId: string;
     sessionId: string;
+    eventType: keyof NotificationEventPrefs;
+    secondaryEventType?: keyof NotificationEventPrefs;
   }) => {
     const prefs = uiPrefsRef.current;
     if (!prefs.notifyOnComplete) return;
 
+    const events = prefs.notifyEvents;
+    if (events) {
+      const primaryEnabled = events[params.eventType] !== false;
+      const secondaryEnabled = params.secondaryEventType
+        ? events[params.secondaryEventType] !== false
+        : false;
+      if (!primaryEnabled && !secondaryEnabled) return;
+    }
+
     const isInBackground =
       typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
 
-    if (prefs.notifySound !== false) {
-      playNotificationChime();
+    if (prefs.notifySound !== false && (isInBackground || prefs.notifySoundWhenFocused !== false)) {
+      playNotificationChime(prefs.notifyTone || 'soft-chime', prefs.notifyVolume ?? 70);
     }
 
     if (isInBackground) {
@@ -1449,6 +1620,7 @@ export default function App() {
         apiKey: apiSettings.apiKey,
         defaultModel: apiSettings.selectedModel,
         presetName: activeApiPreset?.name || 'Primary',
+        sessionId: targetSessionId,
         fallbackPreset: fallbackApiPreset,
         engineMode,
         fileIntentMode,
@@ -1556,6 +1728,7 @@ export default function App() {
           timestamp: Date.now() + idx,
           turnGroupId,
           modelUsed: item.modelUsed,
+          metrics: item.metrics,
           sources: item.sources,
           decisions: isLast && result.decisions.length > 0 ? result.decisions : undefined,
           proposals: isLast && stagedProposals.length > 0 ? stagedProposals : undefined,
@@ -1593,6 +1766,7 @@ export default function App() {
       if (!options.debateRoundInfo) {
         const appliedCount = engineResult.appliedOps.length;
         const proposedCount = stagedProposals.length;
+        const hasFileChange = appliedCount > 0 || proposedCount > 0;
         const details: string[] = [`ตอบครบ ${finalAgentMsgs.length} ข้อความ`];
         if (appliedCount > 0) details.push(`อัปเดต ${appliedCount} ไฟล์`);
         if (proposedCount > 0) details.push(`เสนอไฟล์ ${proposedCount} รายการ`);
@@ -1605,6 +1779,8 @@ export default function App() {
           tag: `reply-${targetSessionId}`,
           teamId: targetTeamId,
           sessionId: targetSessionId,
+          eventType: hasFileChange ? 'fileUpdate' : 'teamReply',
+          secondaryEventType: hasFileChange ? 'teamReply' : undefined,
         });
       }
 
@@ -1789,6 +1965,7 @@ export default function App() {
           tag: `debate-${targetSessionId}`,
           teamId: targetTeamId,
           sessionId: targetSessionId,
+          eventType: 'autoDebateDone',
         });
       }
     } finally {
@@ -2032,6 +2209,7 @@ export default function App() {
       onOpenBackupModal={() => setIsBackupModalOpen(true)}
       onOpenUsageStats={() => setIsUsageModalOpen(true)}
       onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
+      onOpenStudioSettings={(tab = 'display') => setStudioSettingsModal({ open: true, tab })}
       onOpenHandbook={(topic) => setHandbookState({ open: true, topic })}
     />
   );
@@ -2046,6 +2224,7 @@ export default function App() {
       existingFiles={activeWorkspace.files}
       bibleCount={(activeWorkspace.bible || []).filter((b) => b.enabled).length}
       totalContextTokens={tokenBreakdown.totalTokens}
+      sessionTotalTokens={sessionTotalTokens}
       engineMode={engineMode}
       fileIntentMode={fileIntentMode}
       workshopPhase={activeWorkspace.workshopPhase || 'free'}
@@ -2063,6 +2242,8 @@ export default function App() {
       onUpdateUiPrefs={(patch) => setUiPrefs((prev) => ({ ...prev, ...patch }))}
       onToggleSkill={handleToggleSkill}
       onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
+      onOpenStudioSettings={(tab = 'display') => setStudioSettingsModal({ open: true, tab })}
+      onOpenUsageStats={() => setIsUsageModalOpen(true)}
       onOpenMeetingMinutes={handleRunMeetingMinutes}
       onOpenChatExport={() => setIsExportModalOpen(true)}
       onOpenHandbook={(topic) => setHandbookState({ open: true, topic })}
@@ -2094,6 +2275,8 @@ export default function App() {
       onDeleteMessage={handleDeleteMessage}
       onEditUserMessage={handleEditUserMessage}
       onRegenerateFromMessage={handleRegenerateFromMessage}
+      onReparseMessage={handleReparseMessage}
+      onReparseSession={handleReparseSession}
       onSwipeTurnVariant={handleSwipeTurnVariant}
       onBranchFromMessage={handleBranchFromMessage}
       onPinMessageToBible={handlePinMessageToBible}
@@ -2284,8 +2467,24 @@ export default function App() {
       <UsageStatsModal
         isOpen={isUsageModalOpen}
         records={usageRecords}
+        activeSessionId={activeSession.id}
+        activeSessionTitle={activeSession.title}
         onClear={() => setUsageRecords([])}
         onClose={() => setIsUsageModalOpen(false)}
+      />
+
+      <StudioSettingsModal
+        isOpen={studioSettingsModal.open}
+        initialTab={studioSettingsModal.tab}
+        teamName={activeTeam.name}
+        uiPrefs={uiPrefs}
+        onUpdateUiPrefs={(patch) => setUiPrefs((prev) => ({ ...prev, ...patch }))}
+        onOpenUsageStats={() => setIsUsageModalOpen(true)}
+        onOpenApiSettings={() => setIsApiModalOpen(true)}
+        onOpenBackupModal={() => setIsBackupModalOpen(true)}
+        onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
+        onOpenHandbook={(topic) => setHandbookState({ open: true, topic })}
+        onClose={() => setStudioSettingsModal((prev) => ({ ...prev, open: false }))}
       />
 
       <MeetingMinutesModal
@@ -2333,6 +2532,30 @@ export default function App() {
           else if (action === 'usage') setIsUsageModalOpen(true);
         }}
       />
+
+      {/* Zero-Token Re-parse Feedback Toast with Undo */}
+      {reparseToast && (
+        <div className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 rounded-xl border border-emerald-500/40 bg-[#0F172A]/95 px-3.5 py-2 text-xs text-slate-100 shadow-2xl backdrop-blur-md max-w-[92vw]">
+          <span className="text-emerald-200 truncate">{reparseToast.message}</span>
+          {reparseToast.undo && (
+            <button
+              type="button"
+              onClick={reparseToast.undo}
+              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-sky-300 hover:bg-slate-700 shrink-0"
+            >
+              เลิกทำ (Undo)
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setReparseToast(null)}
+            aria-label="ปิดการแจ้งเตือน"
+            className="text-slate-400 hover:text-slate-200 shrink-0"
+          >
+            ✕
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,11 +1,47 @@
 /**
- * Background completion notifications, Web Audio chime, tab unread badge,
- * and Screen Wake Lock utilities for desktop browsers and installed Android/iOS PWAs.
+ * Background completion notifications, multi-tone Web Audio synthesizer (with volume control),
+ * tab unread badge, and Screen Wake Lock utilities for desktop browsers and installed PWAs.
  */
+
+import { NotificationToneId } from '../types';
 
 const BASE_DOCUMENT_TITLE = 'Multi-Agent AI Studio & Artifact Workbench';
 
 export type NotificationPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
+
+export interface NotificationTonePreset {
+  id: NotificationToneId;
+  name: string;
+  description: string;
+}
+
+export const NOTIFICATION_TONES: NotificationTonePreset[] = [
+  {
+    id: 'soft-chime',
+    name: 'Soft Chime',
+    description: 'เสียงติ๊ง 2 จังหวะนุ่มนวล สบายหู',
+  },
+  {
+    id: 'studio-bell',
+    name: 'Studio Bell',
+    description: 'กริ่งสตูดิโอใสกังวาน ชัดเจน',
+  },
+  {
+    id: 'crystal-chord',
+    name: 'Crystal Chord',
+    description: 'คอร์ดอาร์เพจจิโออบอุ่น ฟีลงานเสร็จ',
+  },
+  {
+    id: 'arcade-ping',
+    name: 'Arcade Ping',
+    description: 'ปิ๊งดิจิทัลสั้นกระชับ ปลุกความสนใจไว',
+  },
+  {
+    id: 'zen-gong',
+    name: 'Zen Woodblock',
+    description: 'เสียงเคาะไม้สงบ ไม่รบกวนสมาธิ',
+  },
+];
 
 export function isNotificationSupported(): boolean {
   return typeof window !== 'undefined' && 'Notification' in window;
@@ -31,10 +67,16 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 let sharedAudioCtx: AudioContext | null = null;
 
 /**
- * Plays a gentle two-tone synthesized chime using Web Audio API (no external audio files needed).
+ * Plays a synthesized notification tone using Web Audio API with customizable tone & volume (0-100).
  */
-export function playNotificationChime(): void {
+export function playNotificationChime(
+  tone: NotificationToneId = 'soft-chime',
+  volumePercent = 70
+): void {
   if (typeof window === 'undefined') return;
+  const clampedVol = Math.min(Math.max(volumePercent, 0), 100) / 100;
+  if (clampedVol <= 0.005) return;
+
   try {
     const AudioCtx =
       window.AudioContext ||
@@ -49,26 +91,59 @@ export function playNotificationChime(): void {
     }
 
     const now = sharedAudioCtx.currentTime;
-    const playTone = (freq: number, startOffset: number, duration: number, peakGain: number) => {
+    const playNote = (
+      freq: number,
+      startOffset: number,
+      duration: number,
+      baseGain: number,
+      type: OscillatorType = 'sine',
+      endFreq?: number
+    ) => {
       if (!sharedAudioCtx) return;
       const osc = sharedAudioCtx.createOscillator();
       const gain = sharedAudioCtx.createGain();
-      osc.type = 'sine';
+      osc.type = type;
       osc.frequency.setValueAtTime(freq, now + startOffset);
+      if (endFreq) {
+        osc.frequency.exponentialRampToValueAtTime(endFreq, now + startOffset + duration);
+      }
 
+      const peak = Math.max(baseGain * clampedVol, 0.0005);
       gain.gain.setValueAtTime(0.0001, now + startOffset);
-      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(peak, now + startOffset + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
 
       osc.connect(gain);
       gain.connect(sharedAudioCtx.destination);
       osc.start(now + startOffset);
-      osc.stop(now + startOffset + duration + 0.02);
+      osc.stop(now + startOffset + duration + 0.03);
     };
 
-    // Soft C5 -> E5 studio completion chime
-    playTone(523.25, 0, 0.22, 0.09);
-    playTone(659.25, 0.11, 0.28, 0.11);
+    switch (tone) {
+      case 'studio-bell':
+        playNote(880, 0, 0.34, 0.12, 'triangle');
+        playNote(1318.51, 0.13, 0.42, 0.14, 'sine');
+        break;
+      case 'crystal-chord':
+        playNote(523.25, 0, 0.35, 0.09, 'sine');
+        playNote(659.25, 0.07, 0.35, 0.09, 'sine');
+        playNote(783.99, 0.14, 0.38, 0.1, 'sine');
+        playNote(987.77, 0.21, 0.44, 0.1, 'triangle');
+        break;
+      case 'arcade-ping':
+        playNote(740, 0, 0.09, 0.11, 'square');
+        playNote(1174.66, 0.09, 0.18, 0.1, 'triangle');
+        break;
+      case 'zen-gong':
+        playNote(392, 0, 0.18, 0.14, 'triangle', 340);
+        playNote(587.33, 0.16, 0.32, 0.1, 'sine', 560);
+        break;
+      case 'soft-chime':
+      default:
+        playNote(523.25, 0, 0.22, 0.11, 'sine');
+        playNote(659.25, 0.11, 0.28, 0.13, 'sine');
+        break;
+    }
   } catch {
     // Ignore autoplay / audio context restrictions
   }
@@ -151,10 +226,6 @@ interface WakeLockSentinelLike {
 
 let activeWakeLock: WakeLockSentinelLike | null = null;
 
-/**
- * Requests Screen Wake Lock while AI generation is active so mobile browsers
- * are less likely to throttle or suspend active SSE streams.
- */
 export async function acquireGenerationWakeLock(): Promise<void> {
   if (typeof navigator === 'undefined') return;
   const nav = navigator as unknown as {
