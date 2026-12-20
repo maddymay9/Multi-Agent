@@ -3,7 +3,9 @@ import {
   ApiSettings,
   ApiUsageRecord,
   ChatMessage,
+  ReasoningEffort,
   SkillItem,
+  SkillPreset,
   StudioThemeId,
   TeamPreset,
   TeamWorkspace,
@@ -21,9 +23,43 @@ const STORAGE_KEYS = {
   WORKSPACES: 'ma_studio_workspaces_v1',
   ACTIVE_TEAM_ID: 'ma_studio_active_team_v1',
   SKILLS: 'ma_studio_skills_v1',
+  SKILL_PRESETS: 'ma_studio_skill_presets_v1',
   UI_PREFS: 'ma_studio_ui_prefs_v1',
   USAGE_RECORDS: 'ma_studio_usage_records_v1',
 };
+
+export const BUILTIN_SKILL_PRESETS: SkillPreset[] = [
+  {
+    id: 'preset-ui-sprint',
+    name: 'UI Sprint Pack',
+    description: 'ออกแบบหน้าตา + พรีวิวสด + จดข้อสรุปลง Bible',
+    skillIds: ['skill-ui-architect', 'skill-qa-guardrail', 'skill-bible-curator'],
+    isBuiltIn: true,
+  },
+  {
+    id: 'preset-deep-spec',
+    name: 'Deep Spec & Bible',
+    description: 'จับผิดระบบ + แผนภาพ Mermaid + อัปเดต Bible อัตโนมัติ',
+    skillIds: ['skill-red-team', 'skill-mermaid-diagram', 'skill-bible-curator'],
+    isBuiltIn: true,
+  },
+  {
+    id: 'preset-json-craft',
+    name: 'JSON / Card Architect',
+    description: 'คุม JSON ไม่ให้พัง + แผนส่งต่องานละเอียด',
+    skillIds: ['skill-json-precision', 'skill-handoff-plan', 'skill-bible-curator'],
+    isBuiltIn: true,
+  },
+  {
+    id: 'preset-fast-chat',
+    name: 'Fast Clean Chat (0 สกิล)',
+    description: 'ปิดสกิลทั้งหมดเพื่อลด Token และเร่งความเร็วตอบสุดขีด',
+    skillIds: [],
+    isBuiltIn: true,
+  },
+];
+
+const VALID_REASONING: ReasoningEffort[] = ['default', 'off', 'low', 'medium', 'high'];
 
 const VALID_PHASES: WorkshopPhase[] = [
   'free',
@@ -57,11 +93,12 @@ export const DEFAULT_UI_PREFS: UiPreferences = {
   zenMode: false,
   foldLongMessages: false,
   showMessageLedger: true,
-  notifyOnComplete: false,
+  notifyOnComplete: true,
   notifySound: true,
   notifyTone: 'soft-chime',
-  notifyVolume: 70,
-  notifySoundWhenFocused: false,
+  notifyVolume: 75,
+  notifySoundWhenFocused: true,
+  notifyBannerWhenFocused: true,
   notifyEvents: {
     teamReply: true,
     fileUpdate: true,
@@ -100,6 +137,10 @@ function ensureDefaultPresets(settings: ApiSettings): ApiSettings {
     apiKey: settings.apiKey,
     selectedModel: settings.selectedModel,
     syncedModels: settings.syncedModels,
+    directBrowserStream:
+      settings.directBrowserStream ??
+      (settings.provider === 'openai-compatible' || Boolean(settings.baseUrl)),
+    reasoningEffort: settings.reasoningEffort ?? 'default',
     lastTestedAt: settings.lastTestedAt,
     lastTestStatus: settings.lastTestStatus,
     lastTestLatencyMs: settings.lastTestLatencyMs,
@@ -124,16 +165,27 @@ export function loadApiSettings(): ApiSettings {
         parsed.selectedModel !== 'gemini-2.5-flash'
           ? parsed.selectedModel
           : DEFAULT_FALLBACK_MODELS[0].id;
+      const provider =
+        parsed.provider === 'openai-compatible' ? 'openai-compatible' : 'gemini';
+      const baseUrl = typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '';
+      const reasoningEffort = VALID_REASONING.includes(parsed.reasoningEffort as ReasoningEffort)
+        ? (parsed.reasoningEffort as ReasoningEffort)
+        : 'default';
+      const directBrowserStream =
+        typeof parsed.directBrowserStream === 'boolean'
+          ? parsed.directBrowserStream
+          : provider === 'openai-compatible' || Boolean(baseUrl);
       const base: ApiSettings = {
-        provider:
-          parsed.provider === 'openai-compatible' ? 'openai-compatible' : 'gemini',
-        baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '',
+        provider,
+        baseUrl,
         apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
         selectedModel: loadedModel,
         syncedModels:
           Array.isArray(parsed.syncedModels) && parsed.syncedModels.length > 0
             ? parsed.syncedModels
             : DEFAULT_FALLBACK_MODELS,
+        directBrowserStream,
+        reasoningEffort,
         lastTestedAt: parsed.lastTestedAt,
         lastTestStatus: parsed.lastTestStatus,
         lastTestLatencyMs: parsed.lastTestLatencyMs,
@@ -155,6 +207,8 @@ export function loadApiSettings(): ApiSettings {
     apiKey: '',
     selectedModel: DEFAULT_FALLBACK_MODELS[0].id,
     syncedModels: DEFAULT_FALLBACK_MODELS,
+    directBrowserStream: false,
+    reasoningEffort: 'default',
   });
 }
 
@@ -457,6 +511,36 @@ export function loadUsageRecords(): ApiUsageRecord[] {
 export function saveUsageRecords(records: ApiUsageRecord[]): void {
   try {
     localStorage.setItem(STORAGE_KEYS.USAGE_RECORDS, JSON.stringify(records.slice(0, 300)));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSkillPresets(): SkillPreset[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SKILL_PRESETS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const byId = new Map<string, SkillPreset>();
+        for (const item of BUILTIN_SKILL_PRESETS) byId.set(item.id, item);
+        for (const item of parsed as SkillPreset[]) {
+          if (item && item.id && item.name && Array.isArray(item.skillIds)) {
+            byId.set(item.id, item);
+          }
+        }
+        return Array.from(byId.values());
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return BUILTIN_SKILL_PRESETS;
+}
+
+export function saveSkillPresets(presets: SkillPreset[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SKILL_PRESETS, JSON.stringify(presets));
   } catch {
     // ignore
   }

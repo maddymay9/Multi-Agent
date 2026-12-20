@@ -14,6 +14,7 @@ import {
   MessageMetrics,
   ProjectBibleItem,
   ProjectFile,
+  ReasoningEffort,
   ReplyQuoteRef,
   SelectionSnippet,
   SkillItem,
@@ -398,6 +399,8 @@ function buildSharedContextPrompt(params: {
   history: ChatMessage[];
   files: ProjectFile[];
   bible: ProjectBibleItem[];
+  compactedMemory?: string;
+  compactedUpToCount?: number;
   userPrompt: string;
   snippet?: SelectionSnippet;
   replyTo?: ReplyQuoteRef;
@@ -412,6 +415,8 @@ function buildSharedContextPrompt(params: {
     history,
     files,
     bible,
+    compactedMemory,
+    compactedUpToCount,
     userPrompt,
     snippet,
     replyTo,
@@ -434,23 +439,38 @@ ${activeBible
 
   const smartFiles = formatSmartFilesContext(files);
 
-  const recentHistory = history
-    .filter((m) => m.senderType !== 'system' && !m.isError)
-    .slice(-28)
-    .map((m) => {
-      const prefix =
-        m.senderType === 'user'
-          ? '[USER / DIRECTOR]'
-          : `[${m.speaker}${m.role ? ` - ${m.role}` : ''}]`;
-      const replyNote = m.replyTo
-        ? `\n  (อ้างอิงข้อความของ ${m.replyTo.speaker}: "${m.replyTo.excerpt.slice(0, 220)}")`
-        : '';
-      const snippetNote = m.snippetRef
-        ? `\n  (แนบท่อนจาก ${m.snippetRef.filename} บรรทัด ${m.snippetRef.startLine}-${m.snippetRef.endLine}):\n  \`\`\`\n  ${m.snippetRef.text}\n  \`\`\``
-        : '';
-      return `${prefix}:${replyNote}\n${m.content}${snippetNote}`;
-    })
-    .join('\n\n---\n\n');
+  const nonSystemHistory = history.filter((m) => m.senderType !== 'system' && !m.isError);
+  const slicedHistory =
+    compactedMemory && compactedMemory.trim()
+      ? nonSystemHistory.slice(
+          typeof compactedUpToCount === 'number' && compactedUpToCount > 0
+            ? Math.min(compactedUpToCount, Math.max(0, nonSystemHistory.length - 6))
+            : Math.max(0, nonSystemHistory.length - 10)
+        )
+      : nonSystemHistory.slice(-28);
+
+  const memoryPrefix =
+    compactedMemory && compactedMemory.trim()
+      ? `[สรุปความจำบทสนทนาช่วงก่อนหน้า (Compacted Memory — ยึดถือบริบทนี้โดยไม่ต้องถามซ้ำ)]:\n${compactedMemory.trim()}\n\n=== บทสนทนาล่าสุดต่อจากช่วงสรุป ===\n`
+      : '';
+
+  const recentHistory =
+    memoryPrefix +
+    slicedHistory
+      .map((m) => {
+        const prefix =
+          m.senderType === 'user'
+            ? '[USER / DIRECTOR]'
+            : `[${m.speaker}${m.role ? ` - ${m.role}` : ''}]`;
+        const replyNote = m.replyTo
+          ? `\n  (อ้างอิงข้อความของ ${m.replyTo.speaker}: "${m.replyTo.excerpt.slice(0, 220)}")`
+          : '';
+        const snippetNote = m.snippetRef
+          ? `\n  (แนบท่อนจาก ${m.snippetRef.filename} บรรทัด ${m.snippetRef.startLine}-${m.snippetRef.endLine}):\n  \`\`\`\n  ${m.snippetRef.text}\n  \`\`\``
+          : '';
+        return `${prefix}:${replyNote}\n${m.content}${snippetNote}`;
+      })
+      .join('\n\n---\n\n');
 
   const sameTurnSection =
     sameTurnMessages && sameTurnMessages.length > 0
@@ -509,10 +529,320 @@ ${directive}${xmlFormatReminder}`,
 
 interface SseStreamResult {
   text: string;
+  thoughts?: string;
   sources: WebSourceCitation[];
   modelUsed: string;
   usedFallback: boolean;
   metrics: MessageMetrics;
+}
+
+async function tryDirectBrowserStream(params: {
+  provider: BackendProvider;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  temperature?: number;
+  reasoningEffort?: ReasoningEffort;
+  enableGoogleSearch?: boolean;
+  systemInstruction: string;
+  promptText: string;
+  signal: AbortSignal;
+  onDelta: (delta: string) => void;
+  onThought: (thought: string) => void;
+  onUsage: (usage: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    isExact: boolean;
+  }) => void;
+  onFinishReason: (reason: string) => void;
+  onSources: (sources: WebSourceCitation[]) => void;
+}): Promise<{ usedDirect: boolean }> {
+  const cleanBase = params.baseUrl.trim().replace(/\/+$/, '');
+  const cleanKey = params.apiKey.trim();
+
+  // Only attempt direct browser fetch when we actually have a client-accessible endpoint
+  // (OpenAI-compatible proxy with baseUrl, custom Gemini proxy with baseUrl, or official Gemini with user apiKey)
+  if (params.provider === 'openai-compatible' && !cleanBase) {
+    return { usedDirect: false };
+  }
+  if (params.provider === 'gemini' && !cleanBase && !cleanKey) {
+    return { usedDirect: false };
+  }
+
+  let receivedAnyChunk = false;
+
+  try {
+    if (params.provider === 'openai-compatible') {
+      const url = `${cleanBase}/chat/completions`;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (cleanKey) headers['Authorization'] = `Bearer ${cleanKey}`;
+      const messages: Array<{ role: string; content: string }> = [];
+      if (params.systemInstruction) {
+        messages.push({ role: 'system', content: params.systemInstruction });
+      }
+      messages.push({ role: 'user', content: params.promptText });
+
+      const effortVal =
+        params.reasoningEffort === 'low' ||
+        params.reasoningEffort === 'medium' ||
+        params.reasoningEffort === 'high'
+          ? params.reasoningEffort
+          : params.reasoningEffort === 'off'
+          ? 'minimal'
+          : undefined;
+
+      const makeBody = (withExtras: boolean) => {
+        const b: Record<string, unknown> = {
+          model: params.model,
+          messages,
+          stream: true,
+        };
+        if (withExtras) {
+          b.max_tokens = 16384;
+          if (effortVal) b.reasoning_effort = effortVal;
+        }
+        if (typeof params.temperature === 'number') b.temperature = params.temperature;
+        return JSON.stringify(b);
+      };
+
+      let res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: makeBody(true),
+        signal: params.signal,
+      });
+
+      if (!res.ok && res.status === 400) {
+        const errData = await res.json().catch(() => ({}));
+        const errMsg = String(errData?.error?.message || errData?.message || '').toLowerCase();
+        if (
+          errMsg.includes('max_tokens') ||
+          errMsg.includes('reasoning') ||
+          errMsg.includes('effort') ||
+          errMsg.includes('token')
+        ) {
+          res = await fetch(url, {
+            method: 'POST',
+            headers,
+            body: makeBody(false),
+            signal: params.signal,
+          });
+        } else {
+          throw new Error(errData?.error?.message || errData?.message || `HTTP ${res.status}`);
+        }
+      }
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error?.message || errData?.message || `HTTP ${res.status}`);
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await res.json().catch(() => ({}));
+        const content = data?.choices?.[0]?.message?.content;
+        const text =
+          typeof content === 'string'
+            ? content
+            : Array.isArray(content)
+            ? content.map((p: { text?: string }) => p?.text || '').join('')
+            : '';
+        if (text) {
+          receivedAnyChunk = true;
+          params.onDelta(text);
+        }
+        const u = data?.usage;
+        if (u && (typeof u.prompt_tokens === 'number' || typeof u.completion_tokens === 'number')) {
+          params.onUsage({
+            inputTokens: Number(u.prompt_tokens || 0),
+            outputTokens: Number(u.completion_tokens || 0),
+            totalTokens:
+              Number(u.total_tokens || 0) ||
+              Number(u.prompt_tokens || 0) + Number(u.completion_tokens || 0),
+            isExact: true,
+          });
+        }
+        return { usedDirect: true };
+      }
+
+      if (!res.body) throw new Error('ไม่ได้รับ Stream จาก Proxy โดยตรง');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload);
+            const u = parsed?.usage;
+            if (u && (typeof u.prompt_tokens === 'number' || typeof u.completion_tokens === 'number')) {
+              params.onUsage({
+                inputTokens: Number(u.prompt_tokens || 0),
+                outputTokens: Number(u.completion_tokens || 0),
+                totalTokens:
+                  Number(u.total_tokens || 0) ||
+                  Number(u.prompt_tokens || 0) + Number(u.completion_tokens || 0),
+                isExact: true,
+              });
+            }
+            const fr = parsed?.choices?.[0]?.finish_reason;
+            if (typeof fr === 'string' && fr) params.onFinishReason(fr);
+            const deltaObj = parsed?.choices?.[0]?.delta;
+            const reasoning =
+              deltaObj?.reasoning_content ?? deltaObj?.reasoning ?? deltaObj?.thinking;
+            if (typeof reasoning === 'string' && reasoning.length > 0) {
+              receivedAnyChunk = true;
+              params.onThought(reasoning);
+            }
+            const contentDelta = deltaObj?.content;
+            if (typeof contentDelta === 'string' && contentDelta.length > 0) {
+              receivedAnyChunk = true;
+              params.onDelta(contentDelta);
+            }
+          } catch {
+            // ignore partial chunk
+          }
+        }
+      }
+      return { usedDirect: true };
+    }
+
+    // Direct Gemini REST Stream (bypasses Vercel 60s limit)
+    const restBase = cleanBase || 'https://generativelanguage.googleapis.com/v1beta';
+    const keyParam = cleanKey ? `&key=${encodeURIComponent(cleanKey)}` : '';
+    const url = `${restBase}/models/${encodeURIComponent(params.model)}:streamGenerateContent?alt=sse${keyParam}`;
+    const thinkingBudget =
+      params.reasoningEffort === 'off'
+        ? 0
+        : params.reasoningEffort === 'low'
+        ? 1024
+        : params.reasoningEffort === 'medium'
+        ? 4096
+        : params.reasoningEffort === 'high'
+        ? 12288
+        : undefined;
+
+    const makeBody = (withThinking: boolean, withSearch: boolean) => {
+      const b: Record<string, unknown> = {
+        contents: [{ role: 'user', parts: [{ text: params.promptText }] }],
+        generationConfig: {
+          maxOutputTokens: 16384,
+          ...(typeof params.temperature === 'number' ? { temperature: params.temperature } : {}),
+          ...(withThinking && typeof thinkingBudget === 'number'
+            ? { thinkingConfig: { thinkingBudget } }
+            : {}),
+        },
+      };
+      if (params.systemInstruction) {
+        b.system_instruction = { parts: [{ text: params.systemInstruction }] };
+      }
+      if (withSearch) {
+        b.tools = [{ google_search: {} }];
+      }
+      return JSON.stringify(b);
+    };
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (cleanKey) headers['x-goog-api-key'] = cleanKey;
+
+    let res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: makeBody(typeof thinkingBudget === 'number', Boolean(params.enableGoogleSearch)),
+      signal: params.signal,
+    });
+
+    if (!res.ok && (res.status === 400 || res.status === 429) && (typeof thinkingBudget === 'number' || params.enableGoogleSearch)) {
+      res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: makeBody(false, false),
+        signal: params.signal,
+      });
+    }
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.error?.message || `HTTP ${res.status}`);
+    }
+    if (!res.body) throw new Error('ไม่ได้รับ Stream จาก Gemini โดยตรง');
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(payload);
+          const um = parsed?.usageMetadata;
+          if (um && (typeof um.promptTokenCount === 'number' || typeof um.candidatesTokenCount === 'number')) {
+            const inp = Number(um.promptTokenCount || 0);
+            const out = Number(um.candidatesTokenCount || 0);
+            params.onUsage({
+              inputTokens: inp,
+              outputTokens: out,
+              totalTokens: Number(um.totalTokenCount || 0) || inp + out,
+              isExact: true,
+            });
+          }
+          const gChunks = parsed?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+          if (Array.isArray(gChunks)) {
+            const srcList: WebSourceCitation[] = [];
+            for (const c of gChunks) {
+              if (c?.web?.uri) srcList.push({ url: c.web.uri, title: c.web.title });
+            }
+            if (srcList.length > 0) params.onSources(srcList);
+          }
+          const fr = parsed?.candidates?.[0]?.finishReason;
+          if (typeof fr === 'string' && fr) params.onFinishReason(fr);
+          const parts = parsed?.candidates?.[0]?.content?.parts as
+            | Array<{ text?: string; thought?: boolean }>
+            | undefined;
+          if (Array.isArray(parts)) {
+            for (const p of parts) {
+              if (!p?.text) continue;
+              receivedAnyChunk = true;
+              if (p.thought) {
+                params.onThought(p.text);
+              } else {
+                params.onDelta(p.text);
+              }
+            }
+          }
+        } catch {
+          // ignore partial line
+        }
+      }
+    }
+    return { usedDirect: true };
+  } catch (err) {
+    // If CORS / network blocked direct browser fetch BEFORE receiving any chunk, fall back cleanly to /api
+    if (!receivedAnyChunk && !params.signal.aborted && err instanceof TypeError) {
+      return { usedDirect: false };
+    }
+    throw err;
+  }
 }
 
 async function executeSingleSseCall(params: {
@@ -524,12 +854,14 @@ async function executeSingleSseCall(params: {
   sessionId?: string;
   teamId?: string;
   temperature?: number;
+  directBrowserStream?: boolean;
+  reasoningEffort?: ReasoningEffort;
   enableGoogleSearch?: boolean;
   systemInstruction: string;
   promptText: string;
   signal?: AbortSignal;
   usedFallback?: boolean;
-  onRawText: (fullTextSoFar: string, sourcesSoFar: WebSourceCitation[]) => void;
+  onRawText: (fullTextSoFar: string, sourcesSoFar: WebSourceCitation[], thoughtsSoFar?: string) => void;
   onUsageRecord?: (record: ApiUsageRecord) => void;
 }): Promise<SseStreamResult> {
   const startMs = performance.now();
@@ -539,30 +871,48 @@ async function executeSingleSseCall(params: {
     | undefined;
   let streamNotice: string | undefined;
   let finishReason: string | undefined;
+  let usedDirectStream = false;
 
   const timeoutController = new AbortController();
-  const timeoutId = window.setTimeout(() => timeoutController.abort('timeout'), 215000);
+  const timeoutId = window.setTimeout(() => timeoutController.abort('timeout'), 300000);
   const onExternalAbort = () => timeoutController.abort('user_cancelled');
   params.signal?.addEventListener('abort', onExternalAbort);
 
   const cleanModel = params.model.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
   const estIn = estimateTokens(params.systemInstruction + params.promptText);
 
-  const detectLikelyTruncated = (outText: string): boolean => {
+  const detectTruncation = (
+    outText: string,
+    latencyMs: number
+  ): { truncated: boolean; reason?: 'timeout' | 'max_tokens' | 'unknown' } => {
     const fr = (finishReason || '').toLowerCase();
-    if (fr === 'length' || fr === 'max_tokens' || fr === 'max_output_tokens') return true;
+    if (fr === 'length' || fr === 'max_tokens' || fr === 'max_output_tokens') {
+      return { truncated: true, reason: 'max_tokens' };
+    }
     const trimmed = outText.trim();
-    if (trimmed.length < 180) return false;
-    // Ends abruptly with empty Markdown heading like "####" or "### "
-    if (/(?:^|\n)#{1,6}\s*$/.test(trimmed)) return true;
-    // Unclosed fenced code block
-    const fenceCount = (trimmed.match(/```/g) || []).length;
-    if (fenceCount % 2 === 1) return true;
-    // Unclosed <message> tag on a long output
+    if (trimmed.length < 120) return { truncated: false };
+
+    const endsDanglingHeading = /(?:^|\n)#{1,6}\s*$/.test(trimmed);
+    const unclosedFence = ((trimmed.match(/```/g) || []).length % 2) === 1;
     const openMsgs = (trimmed.match(/<message\b/gi) || []).length;
     const closeMsgs = (trimmed.match(/<\/message>/gi) || []).length;
-    if (openMsgs > closeMsgs && trimmed.length > 1500) return true;
-    return false;
+    const unclosedMessage = openMsgs > closeMsgs && trimmed.length > 500;
+    const missingCleanStop = !fr && !usedDirectStream && latencyMs >= 56000;
+    const endsMidToken =
+      !fr &&
+      latencyMs >= 55000 &&
+      !/[.!?…"'»)\]}*`>\n]$/.test(trimmed);
+
+    if (missingCleanStop || endsMidToken) {
+      return { truncated: true, reason: 'timeout' };
+    }
+    if (endsDanglingHeading || unclosedFence || unclosedMessage) {
+      return {
+        truncated: true,
+        reason: !usedDirectStream && latencyMs >= 54000 ? 'timeout' : 'unknown',
+      };
+    }
+    return { truncated: false };
   };
 
   const emitUsage = (status: 'ok' | 'error', outText: string): MessageMetrics => {
@@ -571,7 +921,7 @@ async function executeSingleSseCall(params: {
     const outputTokens = exactUsage?.outputTokens ?? estimateTokens(outText);
     const totalTokens = exactUsage?.totalTokens ?? inputTokens + outputTokens;
     const isExact = Boolean(exactUsage?.isExact);
-    const truncated = status === 'ok' && detectLikelyTruncated(outText);
+    const trunc = status === 'ok' ? detectTruncation(outText, latencyMs) : { truncated: false };
 
     params.onUsageRecord?.({
       id: `usage-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -599,11 +949,112 @@ async function executeSingleSseCall(params: {
       isExact,
       presetName: params.presetName || 'Default',
       usedFallback: params.usedFallback,
+      usedDirectStream,
       notice: streamNotice,
-      truncated,
+      truncated: trunc.truncated,
+      truncationReason: trunc.reason,
       finishReason,
     };
   };
+
+  let accumulated = '';
+  let accumulatedThoughts = '';
+  const collectedSources: WebSourceCitation[] = [];
+  const seenUrls = new Set<string>();
+
+  const shouldTryDirect =
+    params.directBrowserStream ??
+    (params.provider === 'openai-compatible' || Boolean(params.baseUrl.trim()));
+
+  if (shouldTryDirect) {
+    try {
+      const directResult = await tryDirectBrowserStream({
+        provider: params.provider,
+        baseUrl: params.baseUrl,
+        apiKey: params.apiKey,
+        model: cleanModel,
+        temperature: params.temperature,
+        reasoningEffort: params.reasoningEffort,
+        enableGoogleSearch: params.enableGoogleSearch,
+        systemInstruction: params.systemInstruction,
+        promptText: params.promptText,
+        signal: timeoutController.signal,
+        onDelta: (delta) => {
+          if (firstTokenMs === undefined) {
+            firstTokenMs = Math.round(performance.now() - startMs);
+          }
+          accumulated += delta;
+          params.onRawText(accumulated, [...collectedSources], accumulatedThoughts || undefined);
+        },
+        onThought: (thought) => {
+          if (firstTokenMs === undefined) {
+            firstTokenMs = Math.round(performance.now() - startMs);
+          }
+          accumulatedThoughts += thought;
+          params.onRawText(accumulated, [...collectedSources], accumulatedThoughts);
+        },
+        onUsage: (u) => {
+          exactUsage = u;
+        },
+        onFinishReason: (fr) => {
+          finishReason = fr;
+        },
+        onSources: (srcs) => {
+          for (const src of srcs) {
+            if (src?.url && !seenUrls.has(src.url)) {
+              seenUrls.add(src.url);
+              collectedSources.push({ url: src.url, title: src.title });
+            }
+          }
+        },
+      });
+
+      if (directResult.usedDirect) {
+        usedDirectStream = true;
+        window.clearTimeout(timeoutId);
+        params.signal?.removeEventListener('abort', onExternalAbort);
+        const metrics = emitUsage('ok', accumulated);
+        return {
+          text: accumulated,
+          thoughts: accumulatedThoughts.trim() || undefined,
+          sources: collectedSources,
+          modelUsed: cleanModel,
+          usedFallback: Boolean(params.usedFallback),
+          metrics,
+        };
+      }
+    } catch (directErr) {
+      // If direct stream failed after partial content or explicit HTTP error (non-CORS), surface cleanly
+      if (timeoutController.signal.aborted) {
+        window.clearTimeout(timeoutId);
+        params.signal?.removeEventListener('abort', onExternalAbort);
+        emitUsage('error', accumulated);
+        if (timeoutController.signal.reason === 'user_cancelled') {
+          throw new Error('ยกเลิกการสร้างคำตอบแล้ว');
+        }
+        throw new Error(`โมเดล "${cleanModel}" ใช้เวลาตอบเกินกำหนด (Timeout)`);
+      }
+      if (accumulated.length > 0) {
+        window.clearTimeout(timeoutId);
+        params.signal?.removeEventListener('abort', onExternalAbort);
+        const metrics = emitUsage('ok', accumulated);
+        return {
+          text: accumulated,
+          thoughts: accumulatedThoughts.trim() || undefined,
+          sources: collectedSources,
+          modelUsed: cleanModel,
+          usedFallback: Boolean(params.usedFallback),
+          metrics: {
+            ...metrics,
+            truncated: true,
+            truncationReason: 'timeout',
+          },
+        };
+      }
+      // Otherwise fall through to server proxy route /api/gemini/chat/stream
+      streamNotice = 'Proxy ไม่อนุญาต Direct CORS — สลับวิ่งผ่านเซิร์ฟเวอร์กลางให้อัตโนมัติ';
+    }
+  }
 
   let response: Response;
   try {
@@ -617,6 +1068,7 @@ async function executeSingleSseCall(params: {
         apiKey: params.apiKey.trim(),
         model: cleanModel,
         temperature: params.temperature,
+        reasoningEffort: params.reasoningEffort,
         enableGoogleSearch: Boolean(params.enableGoogleSearch),
         systemInstruction: params.systemInstruction,
         promptText: params.promptText,
@@ -631,15 +1083,11 @@ async function executeSingleSseCall(params: {
         throw new Error('ยกเลิกการสร้างคำตอบแล้ว');
       }
       throw new Error(
-        `โมเดล "${cleanModel}" ใช้เวลาตอบเกิน 3.5 นาที — ลองเปลี่ยนโมเดลหรือตรวจสอบ Proxy`
+        `โมเดล "${cleanModel}" ใช้เวลาตอบเกินกำหนด — ลองเปิด Direct Browser Stream หรือลดระดับ Thinking`
       );
     }
     throw err;
   }
-
-  let accumulated = '';
-  const collectedSources: WebSourceCitation[] = [];
-  const seenUrls = new Set<string>();
 
   try {
     const contentType = response.headers.get('content-type') || '';
@@ -672,6 +1120,7 @@ async function executeSingleSseCall(params: {
           if (!payloadStr) continue;
           let parsed: {
             delta?: string;
+            thought?: string;
             done?: boolean;
             error?: string;
             sources?: WebSourceCitation[];
@@ -715,14 +1164,21 @@ async function executeSingleSseCall(params: {
                 collectedSources.push({ url: src.url, title: src.title });
               }
             }
-            params.onRawText(accumulated, [...collectedSources]);
+            params.onRawText(accumulated, [...collectedSources], accumulatedThoughts || undefined);
+          }
+          if (parsed.thought) {
+            if (firstTokenMs === undefined) {
+              firstTokenMs = Math.round(performance.now() - startMs);
+            }
+            accumulatedThoughts += parsed.thought;
+            params.onRawText(accumulated, [...collectedSources], accumulatedThoughts);
           }
           if (parsed.delta) {
             if (firstTokenMs === undefined) {
               firstTokenMs = Math.round(performance.now() - startMs);
             }
             accumulated += parsed.delta;
-            params.onRawText(accumulated, [...collectedSources]);
+            params.onRawText(accumulated, [...collectedSources], accumulatedThoughts || undefined);
           }
         }
       }
@@ -731,6 +1187,7 @@ async function executeSingleSseCall(params: {
     const metrics = emitUsage('ok', accumulated);
     return {
       text: accumulated,
+      thoughts: accumulatedThoughts.trim() || undefined,
       sources: collectedSources,
       modelUsed: cleanModel,
       usedFallback: Boolean(params.usedFallback),
@@ -743,7 +1200,7 @@ async function executeSingleSseCall(params: {
         throw new Error('ยกเลิกการสร้างคำตอบแล้ว');
       }
       throw new Error(
-        `โมเดล "${cleanModel}" ใช้เวลาตอบเกิน 3.5 นาที — ลองเปลี่ยนโมเดลหรือตรวจสอบ Proxy`
+        `โมเดล "${cleanModel}" ใช้เวลาตอบเกินกำหนด — ลองเปิด Direct Browser Stream หรือลดระดับ Thinking`
       );
     }
     throw err;
@@ -763,11 +1220,13 @@ async function fetchSseWithFallback(params: {
   teamId?: string;
   fallbackPreset?: ApiPreset;
   temperature?: number;
+  directBrowserStream?: boolean;
+  reasoningEffort?: ReasoningEffort;
   enableGoogleSearch?: boolean;
   systemInstruction: string;
   promptText: string;
   signal?: AbortSignal;
-  onRawText: (fullTextSoFar: string, sourcesSoFar: WebSourceCitation[]) => void;
+  onRawText: (fullTextSoFar: string, sourcesSoFar: WebSourceCitation[], thoughtsSoFar?: string) => void;
   onUsageRecord?: (record: ApiUsageRecord) => void;
 }): Promise<SseStreamResult> {
   try {
@@ -787,6 +1246,8 @@ async function fetchSseWithFallback(params: {
         sessionId: params.sessionId,
         teamId: params.teamId,
         temperature: params.temperature,
+        directBrowserStream: fb.directBrowserStream,
+        reasoningEffort: fb.reasoningEffort,
         enableGoogleSearch: params.enableGoogleSearch && fb.provider === 'gemini',
         systemInstruction: params.systemInstruction,
         promptText: params.promptText,
@@ -805,6 +1266,7 @@ export interface StreamProgressPayload {
     speaker: string;
     role: string;
     content: string;
+    thoughts?: string;
     isStreaming: boolean;
     modelUsed?: string;
     sources?: WebSourceCitation[];
@@ -820,11 +1282,15 @@ export interface RunTeamStreamParams {
   presetName?: string;
   sessionId?: string;
   fallbackPreset?: ApiPreset;
+  directBrowserStream?: boolean;
+  reasoningEffort?: ReasoningEffort;
   engineMode: EngineMode;
   fileIntentMode: FileIntentMode;
   workshopPhase: WorkshopPhase;
   team: TeamPreset;
   history: ChatMessage[];
+  compactedMemory?: string;
+  compactedUpToCount?: number;
   files: ProjectFile[];
   bible: ProjectBibleItem[];
   userPrompt: string;
@@ -846,6 +1312,7 @@ export interface RunTeamStreamResult {
     speaker: string;
     role: string;
     content: string;
+    thoughts?: string;
     modelUsed?: string;
     metrics?: MessageMetrics;
     sources?: WebSourceCitation[];
@@ -875,11 +1342,15 @@ export async function runTeamStreamTurn(
     presetName = 'Primary',
     sessionId,
     fallbackPreset,
+    directBrowserStream,
+    reasoningEffort,
     engineMode,
     fileIntentMode,
     workshopPhase,
     team,
     history,
+    compactedMemory,
+    compactedUpToCount,
     files,
     bible,
     userPrompt,
@@ -921,6 +1392,8 @@ export async function runTeamStreamTurn(
       `ผู้ใช้ (Director) กดเรียกคุณ (${member.name} — ${member.role}) ออกมาพูดแทรกโดยตรง! ให้คุณขยายความ โต้แย้ง ชี้จุดอ่อน หรือต่อยอดประเด็นล่าสุดจากมุมมองความเชี่ยวชาญของคุณอย่างเจาะลึกและเป็นโครงสร้าง Markdown เต็มรูปแบบ`;
     const built = buildSharedContextPrompt({
       history,
+      compactedMemory,
+      compactedUpToCount,
       files,
       bible,
       userPrompt,
@@ -952,12 +1425,14 @@ export async function runTeamStreamTurn(
       teamId: team.id,
       fallbackPreset,
       temperature: member.temperature,
+      directBrowserStream,
+      reasoningEffort,
       enableGoogleSearch,
       systemInstruction,
       promptText: built.promptText,
       signal,
       onUsageRecord,
-      onRawText: (rawSoFar, sourcesSoFar) => {
+      onRawText: (rawSoFar, sourcesSoFar, thoughtsSoFar) => {
         const parsed = parseStreamingOutput(
           rawSoFar,
           { speaker: member.name, role: member.role },
@@ -973,6 +1448,7 @@ export async function runTeamStreamTurn(
             messages: parsed.messages.map((m, idx) => ({
               ...m,
               content: stripInspectTags(m.content),
+              thoughts: idx === 0 ? thoughtsSoFar : undefined,
               modelUsed: memberModel,
               sources:
                 idx === parsed.messages.length - 1 && sourcesSoFar.length > 0
@@ -993,6 +1469,7 @@ export async function runTeamStreamTurn(
                 speaker: member.name,
                 role: member.role,
                 content: displayContent,
+                thoughts: thoughtsSoFar,
                 isStreaming: true,
                 modelUsed: memberModel,
                 sources: sourcesSoFar,
@@ -1020,6 +1497,7 @@ export async function runTeamStreamTurn(
             speaker: m.speaker,
             role: m.role,
             content: stripInspectTags(m.content),
+            thoughts: idx === 0 ? streamRes.thoughts : undefined,
             modelUsed: streamRes.modelUsed,
             metrics: idx === parsedFinal.messages.length - 1 ? streamRes.metrics : undefined,
             sources:
@@ -1043,6 +1521,7 @@ export async function runTeamStreamTurn(
               speaker: member.name,
               role: member.role,
               content: finalText,
+              thoughts: streamRes.thoughts,
               modelUsed: streamRes.modelUsed,
               metrics: streamRes.metrics,
               sources: streamRes.sources.length > 0 ? streamRes.sources : undefined,
@@ -1084,6 +1563,8 @@ export async function runTeamStreamTurn(
         : activeMembers.map((m) => m.name);
     const built = buildSharedContextPrompt({
       history,
+      compactedMemory,
+      compactedUpToCount,
       files,
       bible,
       userPrompt,
@@ -1119,25 +1600,44 @@ export async function runTeamStreamTurn(
         sessionId,
         teamId: team.id,
         fallbackPreset,
+        directBrowserStream,
+        reasoningEffort,
         enableGoogleSearch,
         systemInstruction,
         promptText,
         signal,
         onUsageRecord,
-        onRawText: (rawSoFar, sourcesSoFar) => {
+        onRawText: (rawSoFar, sourcesSoFar, thoughtsSoFar) => {
           const parsed = parseStreamingOutput(rawSoFar, fallbackSpeaker, false, team.members);
           lastParsed = parsed;
           const lastMsg = parsed.messages[parsed.messages.length - 1];
+          const progressMessages =
+            parsed.messages.length > 0
+              ? parsed.messages.map((m, idx) => ({
+                  ...m,
+                  content: stripInspectTags(m.content),
+                  thoughts: idx === 0 ? thoughtsSoFar : undefined,
+                  modelUsed: cleanDefaultModel,
+                  sources:
+                    idx === parsed.messages.length - 1 && sourcesSoFar.length > 0
+                      ? sourcesSoFar
+                      : undefined,
+                }))
+              : thoughtsSoFar
+              ? [
+                  {
+                    speaker: fallbackSpeaker.speaker,
+                    role: fallbackSpeaker.role,
+                    content: '',
+                    thoughts: thoughtsSoFar,
+                    isStreaming: true,
+                    modelUsed: cleanDefaultModel,
+                    sources: sourcesSoFar.length > 0 ? sourcesSoFar : undefined,
+                  },
+                ]
+              : [];
           onProgress({
-            messages: parsed.messages.map((m, idx) => ({
-              ...m,
-              content: stripInspectTags(m.content),
-              modelUsed: cleanDefaultModel,
-              sources:
-                idx === parsed.messages.length - 1 && sourcesSoFar.length > 0
-                  ? sourcesSoFar
-                  : undefined,
-            })),
+            messages: progressMessages,
             activeSpeaker: lastMsg
               ? { speaker: lastMsg.speaker, role: lastMsg.role, modelUsed: cleanDefaultModel }
               : { ...fallbackSpeaker, modelUsed: cleanDefaultModel },
@@ -1155,6 +1655,8 @@ export async function runTeamStreamTurn(
         if (fulfilled) {
           const pass2Built = buildSharedContextPrompt({
             history,
+            compactedMemory,
+            compactedUpToCount,
             files,
             bible,
             userPrompt,
@@ -1186,6 +1688,7 @@ export async function runTeamStreamTurn(
           speaker: m.speaker,
           role: m.role,
           content: stripInspectTags(m.content),
+          thoughts: idx === 0 ? streamRes.thoughts : undefined,
           modelUsed: streamRes.modelUsed,
           metrics: idx === messages.length - 1 ? streamRes.metrics : undefined,
           sources:
@@ -1207,6 +1710,7 @@ export async function runTeamStreamTurn(
     speaker: string;
     role: string;
     content: string;
+    thoughts?: string;
     modelUsed: string;
     metrics?: MessageMetrics;
     sources?: WebSourceCitation[];
@@ -1233,6 +1737,8 @@ export async function runTeamStreamTurn(
     );
     const built = buildSharedContextPrompt({
       history,
+      compactedMemory,
+      compactedUpToCount,
       files,
       bible,
       userPrompt,
@@ -1270,12 +1776,14 @@ export async function runTeamStreamTurn(
         teamId: team.id,
         fallbackPreset,
         temperature: member.temperature,
+        directBrowserStream,
+        reasoningEffort,
         enableGoogleSearch,
         systemInstruction,
         promptText: built.promptText,
         signal,
         onUsageRecord,
-        onRawText: (rawSoFar, sourcesSoFar) => {
+        onRawText: (rawSoFar, sourcesSoFar, thoughtsSoFar) => {
           const parsed = parseStreamingOutput(
             rawSoFar,
             { speaker: member.name, role: member.role },
@@ -1290,6 +1798,7 @@ export async function runTeamStreamTurn(
                 speaker: member.name,
                 role: member.role,
                 content: displayContent,
+                thoughts: thoughtsSoFar,
                 isStreaming: true,
                 modelUsed: memberModel,
                 sources: sourcesSoFar,
@@ -1337,6 +1846,7 @@ export async function runTeamStreamTurn(
             speaker: m.speaker,
             role: m.role,
             content: cleaned,
+            thoughts: idx === 0 ? streamRes.thoughts : undefined,
             modelUsed: streamRes.modelUsed,
             metrics: idx === parsedFinal.messages.length - 1 ? streamRes.metrics : undefined,
             sources:
@@ -1353,6 +1863,7 @@ export async function runTeamStreamTurn(
           speaker: member.name,
           role: member.role,
           content: finalText,
+          thoughts: streamRes.thoughts,
           modelUsed: streamRes.modelUsed,
           metrics: streamRes.metrics,
           sources: streamRes.sources.length > 0 ? streamRes.sources : undefined,
@@ -1519,3 +2030,217 @@ export async function generateMeetingMinutes(params: {
     actionItems: normalizeItems(parsed?.actionItems),
   };
 }
+
+/**
+ * Seamlessly stitches a continuation chunk onto the end of a truncated message,
+ * stripping leading overlap (up to 120 chars) and noisy continuation headers.
+ */
+export function stitchContinuationText(original: string, addition: string): string {
+  const base = original.trimEnd();
+  if (!addition.trim()) return base;
+
+  // Strip common meta-intros like "(ต่อจากเดิม)" or "ต่อจากข้อความเดิม:"
+  let add = addition
+    .replace(/^\s*(?:\(ต่อจาก(?:เดิม|ข้อความก่อนหน้า)\)|ต่อจาก(?:เดิม|จุดที่ค้าง)[:\s-]*|\[?continued\]?[:\s-]*)/i, '')
+    .replace(/^\s*\.\.\.\s*/, '');
+
+  // Detect suffix/prefix overlap (longest exact match from 120 down to 12 chars)
+  const tail = base.slice(-140);
+  const maxOverlap = Math.min(tail.length, add.length, 120);
+  let overlapLen = 0;
+  for (let len = maxOverlap; len >= 12; len--) {
+    const suffix = tail.slice(-len);
+    if (add.startsWith(suffix)) {
+      overlapLen = len;
+      break;
+    }
+  }
+  if (overlapLen > 0) {
+    add = add.slice(overlapLen);
+  }
+
+  if (!add.trim()) return base;
+
+  // Decide separator: if original ended mid-word/mid-sentence without punctuation or newline,
+  // join seamlessly without forcing a blank line break; otherwise respect Markdown block starts.
+  const endsWithNewline = /\n$/.test(original);
+  const startsWithBlock = /^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|```|\||>)/.test(add);
+  const endsWithSentencePunct = /[.!?…:)"'\]\u0E2F\u0E46]$/.test(base);
+
+  if (endsWithNewline) {
+    return `${original}${add.replace(/^\n+/, '')}`;
+  }
+  if (startsWithBlock) {
+    return `${base}\n\n${add.trimStart()}`;
+  }
+  if (endsWithSentencePunct) {
+    return `${base}\n${add.trimStart()}`;
+  }
+  // Mid-sentence cut (e.g., cut right inside Thai/English sentence or code)
+  const needsSpace =
+    /[a-zA-Z0-9]$/.test(base) && /^[a-zA-Z0-9]/.test(add.trimStart());
+  return `${base}${needsSpace ? ' ' : ''}${add.replace(/^\s+/, '')}`;
+}
+
+/**
+ * Builds a complete, structured Prompt Pack for 1-Click External AI Bridge
+ * (Gemini Pro App or Claude Pro/Max App/Web) so the reply can be pasted back
+ * and auto-split into character bubbles, Workbench proposals, and Bible entries.
+ */
+export function buildExternalBridgePrompt(params: {
+  target: 'gemini-pro' | 'claude';
+  team: TeamPreset;
+  history: ChatMessage[];
+  files: ProjectFile[];
+  bible: ProjectBibleItem[];
+  activeSkills?: SkillItem[];
+  workshopPhase: WorkshopPhase;
+  fileIntentMode: FileIntentMode;
+  compactedMemory?: string;
+  compactedUpToCount?: number;
+  userPrompt: string;
+}): string {
+  const activeMembers = params.team.members.filter((m) => !m.muted);
+  const systemInstruction = buildXmlStreamSystemInstruction(
+    params.team,
+    params.fileIntentMode,
+    params.workshopPhase,
+    undefined,
+    params.activeSkills
+  );
+
+  const built = buildSharedContextPrompt({
+    history: params.history,
+    compactedMemory: params.compactedMemory,
+    compactedUpToCount: params.compactedUpToCount,
+    files: params.files,
+    bible: params.bible,
+    userPrompt: params.userPrompt.trim() || 'ช่วยวิเคราะห์ต่อยอดและสรุปแนวทางที่ดีที่สุดให้ทีม',
+    xmlSpeakerReminder: activeMembers.map((m) => m.name),
+  });
+
+  const targetHint =
+    params.target === 'claude'
+      ? 'ตอบด้วยสไตล์วิเคราะห์ลึกและโค้ด/โครงสร้างที่คมชัดตามมาตรฐาน Claude Pro/Max โดยห้ามละเลยแท็ก <message speaker="..."> ของแต่ละสมาชิก'
+      : 'ตอบอย่างละเอียด ครบถ้วน และแยกคำพูดของสมาชิกแต่ละคนด้วยแท็ก <message speaker="...">...</message> เพื่อให้ระบบนำเข้ากลับเข้าห้องแชทได้ทันที';
+
+  return [
+    `[STUDIO MULTI-AGENT BRIDGE PACK — ${params.target === 'claude' ? 'CLAUDE PRO/MAX' : 'GEMINI PRO'}]`,
+    targetHint,
+    '',
+    '=== SYSTEM ROLE & OUTPUT PROTOCOL ===',
+    systemInstruction,
+    '',
+    '=== WORKSPACE CONTEXT & CONVERSATION ===',
+    built.promptText,
+    '',
+    '=== STRICT RETURN FORMAT ===',
+    'กรุณาตอบกลับโดยครอบคำพูดของแต่ละตัวละครด้วย <message speaker="ชื่อตัวละคร" role="ตำแหน่ง">...</message> แยกทีละคนอย่างชัดเจน',
+  ].join('\n');
+}
+
+/**
+ * Generates a rolling Smart Memory Compaction summary for long chats so subsequent
+ * turns send [COMPACTED MEMORY] + recent turns instead of bloated full history.
+ */
+export async function compactSessionHistory(params: {
+  provider: BackendProvider;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  presetName?: string;
+  teamName: string;
+  messages: ChatMessage[];
+  existingMemory?: string;
+  onUsageRecord?: (record: ApiUsageRecord) => void;
+}): Promise<string> {
+  const relevant = params.messages.filter((m) => m.senderType !== 'system' && !m.isError);
+  if (relevant.length === 0) return params.existingMemory || '';
+
+  const buildLocalFallback = (): string => {
+    const lines: string[] = [];
+    if (params.existingMemory?.trim()) {
+      lines.push(params.existingMemory.trim().slice(0, 1200));
+    }
+    const sample = relevant.slice(-24);
+    for (const m of sample) {
+      const firstLine = m.content
+        .replace(/```[\s\S]*?```/g, '[โค้ด]')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180);
+      if (firstLine) {
+        lines.push(`- ${m.speaker}: ${firstLine}`);
+      }
+    }
+    return lines.join('\n').slice(0, 3200);
+  };
+
+  const cleanModel = params.model.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
+  const startMs = performance.now();
+  const transcript = relevant
+    .slice(-40)
+    .map((m) => `[${m.speaker}${m.role ? ` (${m.role})` : ''}]: ${m.content.slice(0, 1100)}`)
+    .join('\n\n');
+
+  const systemInstruction = `คุณคือ Memory Compactor สำหรับห้องประชุม Multi-Agent AI
+หน้าที่ของคุณคือบีบอัดประวัติแชทเก่าให้เหลือเฉพาะแก่นสำคัญที่จำเป็นต่อการคุยต่ออย่างต่อเนื่อง (ความยาวไม่เกิน 450 คำ ภาษาไทย กระชับเป็นหัวข้อ):
+1) เป้าหมายและบริบทหลักของโปรเจกต์
+2) ข้อสรุป/มติที่ตกลงกันแล้ว
+3) ประเด็นที่ยังค้างหรือข้อควรระวังสำคัญ
+4) ชื่อไฟล์/ระบบ/ตัวแปรสำคัญที่พูดถึง
+ห้ามใส่ข้อความเกริ่นนำ ตอบเป็น Markdown Bullet กระชับพร้อมใช้งานทันที`;
+
+  const promptText = [
+    `ทีม: ${params.teamName}`,
+    params.existingMemory?.trim()
+      ? `=== ความจำบีบอัดก่อนหน้า ===\n${params.existingMemory.trim()}`
+      : '',
+    `=== ประวัติบทสนทนาที่จะบีบอัด (${relevant.length} ข้อความ) ===\n${transcript}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  try {
+    const response = await fetch('/api/gemini/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: params.provider,
+        baseUrl: params.baseUrl.trim(),
+        apiKey: params.apiKey.trim(),
+        model: cleanModel,
+        systemInstruction,
+        promptText,
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    const latencyMs = Math.round(performance.now() - startMs);
+    const text =
+      typeof data?.text === 'string' && data.text.trim()
+        ? data.text.trim()
+        : typeof data?.rawText === 'string' && data.rawText.trim()
+        ? data.rawText.trim()
+        : '';
+
+    if (response.ok && text) {
+      params.onUsageRecord?.({
+        id: `usage-${Date.now()}-compact`,
+        timestamp: Date.now(),
+        presetName: params.presetName || 'Primary',
+        provider: params.provider,
+        model: cleanModel,
+        latencyMs,
+        estInputTokens: estimateTokens(systemInstruction + promptText),
+        estOutputTokens: estimateTokens(text),
+        status: 'ok',
+      });
+      return text;
+    }
+  } catch {
+    // Fall back to deterministic local compaction so the user always gets instant compression
+  }
+
+  return buildLocalFallback();
+}
+

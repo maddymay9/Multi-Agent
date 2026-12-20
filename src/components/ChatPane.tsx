@@ -53,6 +53,11 @@ import {
   Split,
   Clock,
   Activity,
+  Brain,
+  Wand2,
+  BookmarkPlus,
+  Loader2,
+  Minimize2 as CompactIcon,
 } from 'lucide-react';
 import {
   AgentMember,
@@ -67,6 +72,7 @@ import {
   FileIntentMode,
   PatchFailure,
   ProjectFile,
+  ReasoningEffort,
   ReplyQuoteRef,
   SelectionSnippet,
   SkillItem,
@@ -104,7 +110,14 @@ interface ChatPaneProps {
   uiPrefs: UiPreferences;
   apiPresets: ApiPreset[];
   activeApiPresetId?: string;
+  reasoningEffort: ReasoningEffort;
+  continuingMessageId?: string | null;
+  isCompactingMemory?: boolean;
   onSelectApiPreset: (presetId: string) => void;
+  onChangeReasoningEffort: (effort: ReasoningEffort) => void;
+  onOpenExternalBridge: (draftPrompt?: string) => void;
+  onCompactMemory: () => void;
+  onClearCompactedMemory: () => void;
   onUpdateUiPrefs: (patch: Partial<UiPreferences>) => void;
   onToggleSkill: (skillId: string) => void;
   onOpenSkillsModal: () => void;
@@ -435,7 +448,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   uiPrefs,
   apiPresets,
   activeApiPresetId,
+  reasoningEffort,
+  continuingMessageId,
+  isCompactingMemory,
   onSelectApiPreset,
+  onChangeReasoningEffort,
+  onOpenExternalBridge,
+  onCompactMemory,
+  onClearCompactedMemory,
   onUpdateUiPrefs,
   onToggleSkill,
   onOpenSkillsModal,
@@ -493,6 +513,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [editingText, setEditingText] = useState('');
   const [pinnedFeedbackId, setPinnedFeedbackId] = useState<string | null>(null);
   const [expandedMsgIds, setExpandedMsgIds] = useState<Record<string, boolean>>({});
+  const [expandedThoughtIds, setExpandedThoughtIds] = useState<Record<string, boolean>>({});
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
 
   // Highlight/select text inside any message to quote & reply
@@ -1043,18 +1064,61 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
           <div
             className={`rounded-xl border px-4 py-3 ${fontSizeClass} ${
-              isLiveStream
+              isLiveStream || continuingMessageId === msg.id
                 ? 'border-sky-500/35 bg-[#162033]/90'
                 : 'border-slate-800/90 bg-[#162033]/75'
             }`}
           >
+            {/* Collapsible Model Thinking / Reasoning Accordion */}
+            {msg.thoughts && msg.thoughts.trim().length > 0 && (
+              <div className="mb-2.5 rounded-lg border border-violet-500/25 bg-violet-950/20 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedThoughtIds((prev) => ({
+                      ...prev,
+                      [msg.id]: !prev[msg.id],
+                    }))
+                  }
+                  className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-violet-300 hover:bg-violet-500/10 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <Brain
+                      className={`h-3.5 w-3.5 text-violet-400 shrink-0 ${
+                        isLiveStream && !msg.content ? 'animate-pulse' : ''
+                      }`}
+                    />
+                    <span className="truncate">
+                      {isLiveStream && !msg.content
+                        ? 'กำลังคิดวิเคราะห์เบื้องหลัง...'
+                        : `ความคิดเบื้องหลัง (${msg.thoughts.length.toLocaleString()} ตัวอักษร)`}
+                    </span>
+                  </span>
+                  {expandedThoughtIds[msg.id] ? (
+                    <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                </button>
+                {expandedThoughtIds[msg.id] && (
+                  <div className="border-t border-violet-500/20 px-3 py-2 text-[11.5px] leading-relaxed text-violet-200/80 whitespace-pre-wrap max-h-64 overflow-y-auto font-mono">
+                    {msg.thoughts}
+                  </div>
+                )}
+              </div>
+            )}
+
             {msg.content ? (
               <>
                 <MarkdownRenderer
                   content={shownContent}
                   compact={uiPrefs.fontSize === 'sm'}
-                  isStreaming={isLiveStream}
-                  onSaveCodeToFile={isLiveStream ? undefined : onSaveCodeBlockToFile}
+                  isStreaming={isLiveStream || continuingMessageId === msg.id}
+                  onSaveCodeToFile={
+                    isLiveStream || continuingMessageId === msg.id
+                      ? undefined
+                      : onSaveCodeBlockToFile
+                  }
                 />
                 {isLongFoldable && (
                   <button
@@ -1083,13 +1147,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-bounce [animation-delay:-0.2s]" />
                 <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-bounce [animation-delay:-0.1s]" />
                 <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-bounce" />
-                <span>กำลังเรียบเรียงความคิด...</span>
+                <span>
+                  {msg.thoughts ? 'กำลังคิดวิเคราะห์และเตรียมตอบ...' : 'กำลังเรียบเรียงความคิด...'}
+                </span>
               </div>
             )}
 
-            {isLiveStream && msg.isStreaming && msg.content && (
-              <span className="inline-block ml-1 h-3.5 w-1.5 align-middle bg-sky-400 animate-pulse" />
-            )}
+            {((isLiveStream && msg.isStreaming) || continuingMessageId === msg.id) &&
+              msg.content && (
+                <span className="inline-block ml-1 h-3.5 w-1.5 align-middle bg-sky-400 animate-pulse" />
+              )}
 
             {/* Live Google Search Grounding Sources */}
             {msg.sources && msg.sources.length > 0 && (
@@ -1185,13 +1252,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </div>
             )}
 
-            {/* Truncated Output Detection & 1-Click Continue */}
+            {/* Truncated Output Detection & 1-Click In-Place Seamless Continue */}
             {!isLiveStream && msg.metrics?.truncated && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2">
-                <div className="flex items-start gap-2 min-w-0">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
                   <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
                   <div className="text-[11.5px] text-amber-200 leading-snug">
-                    ข้อความนี้ถูกตัดจบก่อนครบ (ถึงเพดาน Token ของโมเดลปลายทาง)
+                    {msg.metrics.truncationReason === 'timeout'
+                      ? 'ข้อความถูกตัดเพราะเกินเพดาน 60 วินาทีของเซิร์ฟเวอร์ (เปิด Direct Browser Stream ในตั้งค่า API หรือลดระดับ Thinking เพื่อแก้ถาวร)'
+                      : 'ข้อความนี้ถูกตัดจบก่อนครบ (ถึงเพดาน Token ของโมเดลปลายทาง)'}
                   </div>
                 </div>
                 <button
@@ -1200,8 +1269,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   disabled={isGenerating || autoDebate.active}
                   className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-[11.5px] font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-45 transition-colors whitespace-nowrap"
                 >
-                  <CornerDownRight className="h-3.5 w-3.5" />
-                  <span>เขียนต่อจากจุดเดิม</span>
+                  {continuingMessageId === msg.id ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>กำลังต่อข้อความ...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CornerDownRight className="h-3.5 w-3.5" />
+                      <span>ต่อเนียนเข้าบับเบิลเดิม</span>
+                    </>
+                  )}
                 </button>
               </div>
             )}
@@ -1258,6 +1336,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       >
                         {msg.metrics.isExact ? 'exact' : '~est'}
                       </span>
+                      {msg.metrics.usedDirectStream && (
+                        <span className="rounded px-1 py-0 text-[9.5px] bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                          Direct
+                        </span>
+                      )}
                     </span>
                   </button>
 
@@ -1481,6 +1564,83 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
         <span>{fileIntentLabel}</span>
       </button>
+
+      {/* Quick Reasoning / Thinking Effort Control */}
+      <div
+        title="ปรับระดับการคิด (Thinking Effort) เพื่อลดเวลารอคำแรก (TTFT) หรือเพิ่มความลึก"
+        className="inline-flex items-center gap-1 rounded-md border border-violet-500/30 bg-violet-500/10 px-2 py-1 text-[11px] text-violet-200"
+      >
+        <Brain className="h-3 w-3 text-violet-400 shrink-0" />
+        <select
+          value={reasoningEffort}
+          onChange={(e) => onChangeReasoningEffort(e.target.value as ReasoningEffort)}
+          aria-label="ระดับการคิด Thinking Effort"
+          className="bg-transparent text-[11px] font-medium text-violet-200 focus:outline-none cursor-pointer"
+        >
+          <option value="default" className="bg-[#0F172A] text-slate-100">
+            Think: ปกติ
+          </option>
+          <option value="off" className="bg-[#0F172A] text-slate-100">
+            Think: ปิด (ไวสุด)
+          </option>
+          <option value="low" className="bg-[#0F172A] text-slate-100">
+            Think: ต่ำ
+          </option>
+          <option value="medium" className="bg-[#0F172A] text-slate-100">
+            Think: กลาง
+          </option>
+          <option value="high" className="bg-[#0F172A] text-slate-100">
+            Think: สูง
+          </option>
+        </select>
+      </div>
+
+      {/* 1-Click Gemini Pro & Claude Bridge */}
+      <button
+        type="button"
+        onClick={() => {
+          onOpenExternalBridge(input);
+          setShowZenToolsMenu(false);
+        }}
+        title="1-Click Bridge: คัดลอกแพ็กคำสั่งไปใช้บนแอป Gemini Pro หรือ Claude Pro/Max แล้ววางคำตอบกลับเข้าห้องแชทอัตโนมัติ"
+        className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/35 bg-sky-500/12 px-2.5 py-1.5 text-[11.5px] font-medium text-sky-200 hover:bg-sky-500/20 transition-colors whitespace-nowrap"
+      >
+        <Wand2 className="h-3.5 w-3.5 shrink-0" />
+        <span>Bridge (Gemini/Claude)</span>
+      </button>
+
+      {/* Smart Memory Compaction Button */}
+      {(Boolean(activeSession.compactedMemory) || messages.length >= 12) && (
+        <button
+          type="button"
+          onClick={() => {
+            onCompactMemory();
+            setShowZenToolsMenu(false);
+          }}
+          disabled={isCompactingMemory || isGenerating}
+          title={
+            activeSession.compactedMemory
+              ? `บีบอัดความจำแล้ว (${activeSession.compactedUpToCount || 0} ข้อความแรก) — คลิกเพื่ออัปเดตสรุปล่าสุด`
+              : 'บีบอัดประวัติแชทยาวเป็นความจำสรุป เพื่อลด Token และทำให้ตอบไวขึ้น'
+          }
+          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors whitespace-nowrap disabled:opacity-45 ${
+            activeSession.compactedMemory
+              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+              : 'border-slate-700/90 bg-slate-800/70 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-200'
+          }`}
+        >
+          {isCompactingMemory ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+          ) : (
+            <CompactIcon className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span>
+            {activeSession.compactedMemory
+              ? `ย่อความจำแล้ว (${activeSession.compactedUpToCount || 0})`
+              : 'ย่อความจำแชท'}
+          </span>
+        </button>
+      )}
     </div>
   );
 
@@ -2289,7 +2449,23 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         )}
 
-        {/* Active Skills Chips */}
+        {/* Active Compacted Memory Indicator */}
+        {activeSession.compactedMemory && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-200">
+            <span className="truncate">
+              กำลังใช้ความจำบีบอัด (ย่อประวัติ {activeSession.compactedUpToCount || 0} ข้อความแรก + เก็บ 8 เทิร์นล่าสุด)
+            </span>
+            <button
+              type="button"
+              onClick={onClearCompactedMemory}
+              className="text-[10.5px] text-emerald-300/80 hover:text-white underline whitespace-nowrap shrink-0"
+            >
+              ล้างการย่อ
+            </button>
+          </div>
+        )}
+
+        {/* Active Skills Chips (Per-Chat) + Quick Save Skill Set */}
         {activeSkills.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
             {activeSkills.map((sk) => (
@@ -2312,6 +2488,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 </button>
               </span>
             ))}
+            <button
+              type="button"
+              onClick={onOpenSkillsModal}
+              title="จัดการหรือบันทึกเซ็ตสกิลของแชทนี้เก็บไว้ใช้ซ้ำ"
+              className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/12 px-2 py-0.5 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25 transition-colors"
+            >
+              <BookmarkPlus className="h-3 w-3" />
+              <span>เซฟเซ็ตสกิล</span>
+            </button>
           </div>
         )}
 

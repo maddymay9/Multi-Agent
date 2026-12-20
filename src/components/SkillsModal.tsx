@@ -10,15 +10,22 @@ import {
   Trash2,
   Download,
   Upload,
+  BookmarkPlus,
+  Layers,
 } from 'lucide-react';
-import { SkillCategory, SkillItem } from '../types';
+import { SkillCategory, SkillItem, SkillPreset } from '../types';
 import { triggerTextDownload } from '../utils/exporters';
 
 interface SkillsModalProps {
   isOpen: boolean;
   skills: SkillItem[];
   activeSkillIds: string[];
+  activeSessionTitle?: string;
+  skillPresets: SkillPreset[];
   onToggleSkill: (skillId: string) => void;
+  onApplySkillPreset: (skillIds: string[]) => void;
+  onSaveSkillPreset: (preset: SkillPreset) => void;
+  onDeleteSkillPreset: (presetId: string) => void;
   onSaveSkill: (skill: SkillItem) => void;
   onDeleteSkill: (skillId: string) => void;
   onImportSkills: (imported: SkillItem[]) => void;
@@ -37,7 +44,12 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
   isOpen,
   skills,
   activeSkillIds,
+  activeSessionTitle,
+  skillPresets,
   onToggleSkill,
+  onApplySkillPreset,
+  onSaveSkillPreset,
+  onDeleteSkillPreset,
   onSaveSkill,
   onDeleteSkill,
   onImportSkills,
@@ -47,6 +59,9 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<'all' | SkillCategory>('all');
   const [editingSkill, setEditingSkill] = useState<SkillItem | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [showSavePresetForm, setShowSavePresetForm] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+  const [newPresetDesc, setNewPresetDesc] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const filtered = useMemo(() => {
@@ -134,10 +149,10 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
             <Sparkles className="h-5 w-5 text-sky-400 shrink-0" />
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-slate-100">
-                Studio Skills Library (`/skills`)
+                Studio Skills &amp; เซ็ตสกิลประจำแชท (`/skills`)
               </h2>
               <p className="text-xs text-slate-400 truncate">
-                เปิดใช้สกิลให้ทีม AI หรือพิมพ์ <span className="font-mono text-sky-300">/ชื่อสกิล</span> ในช่องแชท (เปิดอยู่ {activeSkillIds.length} สกิล)
+                แชทนี้จำสกิลแยกอัตโนมัติ{activeSessionTitle ? ` (${activeSessionTitle})` : ''} · เปิดอยู่ {activeSkillIds.length} สกิล
               </p>
             </div>
           </div>
@@ -319,6 +334,120 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
             </form>
           ) : (
             <>
+              {/* Per-Chat Skill Sets & Saved Skill Bundles */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B1120]/90 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                    <Layers className="h-3.5 w-3.5 text-violet-400" />
+                    <span>เซ็ตสกิลสำเร็จรูป &amp; ที่บันทึกไว้ (จำแยกเฉพาะแชทอัตโนมัติ)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {activeSkillIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onApplySkillPreset([])}
+                        className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-300 hover:text-rose-300 transition-colors"
+                      >
+                        ล้างสกิลแชทนี้
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowSavePresetForm((prev) => !prev)}
+                      disabled={activeSkillIds.length === 0}
+                      title={
+                        activeSkillIds.length === 0
+                          ? 'เลือกเปิดอย่างน้อย 1 สกิลก่อนบันทึกเป็นเซ็ต'
+                          : 'บันทึกสกิลที่เปิดอยู่ในแชทนี้เก็บไว้ใช้ซ้ำ'
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-40 transition-colors"
+                    >
+                      <BookmarkPlus className="h-3.5 w-3.5" />
+                      <span>บันทึกเซ็ตสกิลแชทนี้ ({activeSkillIds.length})</span>
+                    </button>
+                  </div>
+                </div>
+
+                {showSavePresetForm && (
+                  <div className="rounded-lg border border-violet-500/35 bg-[#0F172A] p-2.5 flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={newPresetName}
+                      onChange={(e) => setNewPresetName(e.target.value)}
+                      placeholder="ตั้งชื่อเซ็ต เช่น โหมดวางโครงเกม + คุมไบเบิล"
+                      className="flex-1 rounded-md border border-slate-700 bg-[#0B1120] px-2.5 py-1.5 text-xs text-slate-100 focus:border-violet-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newPresetDesc}
+                      onChange={(e) => setNewPresetDesc(e.target.value)}
+                      placeholder="คำอธิบายสั้นๆ (ไม่บังคับ)"
+                      className="flex-1 rounded-md border border-slate-700 bg-[#0B1120] px-2.5 py-1.5 text-xs text-slate-100 focus:border-violet-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newPresetName.trim() || activeSkillIds.length === 0) return;
+                        onSaveSkillPreset({
+                          id: `skill-preset-${Date.now()}`,
+                          name: newPresetName.trim(),
+                          description: newPresetDesc.trim() || `${activeSkillIds.length} สกิลที่เลือกไว้`,
+                          skillIds: [...activeSkillIds],
+                          isBuiltIn: false,
+                        });
+                        setNewPresetName('');
+                        setNewPresetDesc('');
+                        setShowSavePresetForm(false);
+                        setImportMsg('บันทึกเซ็ตสกิลเรียบร้อยแล้ว!');
+                      }}
+                      className="rounded-md bg-violet-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-violet-400 whitespace-nowrap"
+                    >
+                      บันทึกเซ็ต
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {skillPresets.map((preset) => {
+                    const isSameSet =
+                      preset.skillIds.length === activeSkillIds.length &&
+                      preset.skillIds.every((id) => activeSkillIds.includes(id));
+                    return (
+                      <div
+                        key={preset.id}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                          isSameSet
+                            ? 'border-violet-400/70 bg-violet-500/20 text-violet-100'
+                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onApplySkillPreset(preset.skillIds)}
+                          title={preset.description || preset.name}
+                          className="inline-flex items-center gap-1.5 text-left"
+                        >
+                          <span className="font-medium">{preset.name}</span>
+                          <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] font-mono text-slate-400">
+                            {preset.skillIds.length}
+                          </span>
+                        </button>
+                        {!preset.isBuiltIn && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteSkillPreset(preset.id)}
+                            title="ลบเซ็ตนี้"
+                            className="ml-0.5 text-slate-500 hover:text-rose-400"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Filter Bar */}
               <div className="flex flex-col sm:flex-row gap-2">
                 <div className="relative flex-1">

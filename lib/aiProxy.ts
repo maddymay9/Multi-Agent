@@ -225,6 +225,15 @@ export async function callGeminiRestGenerateContent(params: {
   };
 }
 
+function buildGeminiThinkingConfig(reasoningEffort?: string): Record<string, unknown> | undefined {
+  if (!reasoningEffort || reasoningEffort === 'default') return undefined;
+  if (reasoningEffort === 'off') return { thinkingBudget: 0 };
+  if (reasoningEffort === 'low') return { thinkingBudget: 1024 };
+  if (reasoningEffort === 'medium') return { thinkingBudget: 4096 };
+  if (reasoningEffort === 'high') return { thinkingBudget: 12288 };
+  return undefined;
+}
+
 export async function streamGeminiRestGenerateContent(params: {
   baseUrl: string;
   apiKey: string;
@@ -232,10 +241,12 @@ export async function streamGeminiRestGenerateContent(params: {
   systemInstruction?: string;
   promptText: string;
   temperature?: number;
+  reasoningEffort?: string;
   enableGoogleSearch?: boolean;
   timeoutMs: number;
   signal: AbortSignal;
   onDelta: (text: string) => void;
+  onThought?: (thought: string) => void;
   onSources?: (sources: WebSourceCitation[]) => void;
   onUsage?: (usage: TokenUsageInfo) => void;
   onFinishReason?: (reason: string) => void;
@@ -247,10 +258,12 @@ export async function streamGeminiRestGenerateContent(params: {
     systemInstruction,
     promptText,
     temperature,
+    reasoningEffort,
     enableGoogleSearch,
     timeoutMs,
     signal,
     onDelta,
+    onThought,
     onSources,
     onUsage,
     onFinishReason,
@@ -259,21 +272,26 @@ export async function streamGeminiRestGenerateContent(params: {
   const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
   const url = `${baseUrl}/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse${keyParam}`;
 
-  const body: Record<string, unknown> = {
-    contents: [{ role: 'user', parts: [{ text: promptText }] }],
-    generationConfig: {
-      maxOutputTokens: 16384,
-      ...(typeof temperature === 'number' && supportsGeminiTemperature(cleanModel)
-        ? { temperature }
-        : {}),
-    },
+  const thinkingConfig = buildGeminiThinkingConfig(reasoningEffort);
+  const buildBody = (includeThinking: boolean): Record<string, unknown> => {
+    const body: Record<string, unknown> = {
+      contents: [{ role: 'user', parts: [{ text: promptText }] }],
+      generationConfig: {
+        maxOutputTokens: 16384,
+        ...(typeof temperature === 'number' && supportsGeminiTemperature(cleanModel)
+          ? { temperature }
+          : {}),
+        ...(includeThinking && thinkingConfig ? { thinkingConfig } : {}),
+      },
+    };
+    if (systemInstruction) {
+      body.system_instruction = { parts: [{ text: systemInstruction }] };
+    }
+    if (enableGoogleSearch) {
+      body.tools = [{ google_search: {} }];
+    }
+    return body;
   };
-  if (systemInstruction) {
-    body.system_instruction = { parts: [{ text: systemInstruction }] };
-  }
-  if (enableGoogleSearch) {
-    body.tools = [{ google_search: {} }];
-  }
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -282,12 +300,31 @@ export async function streamGeminiRestGenerateContent(params: {
   if (apiKey) headers['x-goog-api-key'] = apiKey;
 
   const combinedSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-  const res = await fetch(url, {
+  let res = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
+    body: JSON.stringify(buildBody(Boolean(thinkingConfig))),
     signal: combinedSignal,
   });
+
+  if (!res.ok && res.status === 400 && thinkingConfig) {
+    const firstErr = await res.json().catch(() => ({}));
+    const firstMsg = String(firstErr?.error?.message || '').toLowerCase();
+    if (firstMsg.includes('thinking') || firstMsg.includes('budget')) {
+      res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(buildBody(false)),
+        signal: combinedSignal,
+      });
+    } else {
+      const err = new Error(firstErr?.error?.message || `HTTP ${res.status}`) as Error & {
+        status?: number;
+      };
+      err.status = res.status;
+      throw err;
+    }
+  }
 
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
@@ -362,13 +399,19 @@ export async function streamGeminiRestGenerateContent(params: {
         if (typeof fr === 'string' && fr) {
           onFinishReason?.(fr);
         }
-        const text: string =
-          parsed?.candidates?.[0]?.content?.parts
-            ?.map((p: { text?: string }) => p.text || '')
-            .join('') || '';
-        if (text) {
-          onDelta(text);
-          totalChars += text.length;
+        const parts = parsed?.candidates?.[0]?.content?.parts as
+          | Array<{ text?: string; thought?: boolean }>
+          | undefined;
+        if (Array.isArray(parts)) {
+          for (const p of parts) {
+            if (!p?.text) continue;
+            if (p.thought) {
+              onThought?.(p.text);
+            } else {
+              onDelta(p.text);
+              totalChars += p.text.length;
+            }
+          }
         }
       } catch {
         // ignore partial line
@@ -447,9 +490,11 @@ export async function streamOpenAICompatibleChat(params: {
   systemInstruction?: string;
   promptText: string;
   temperature?: number;
+  reasoningEffort?: string;
   timeoutMs: number;
   signal: AbortSignal;
   onDelta: (text: string) => void;
+  onThought?: (thought: string) => void;
   onUsage?: (usage: TokenUsageInfo) => void;
   onFinishReason?: (reason: string) => void;
 }): Promise<number> {
@@ -460,9 +505,11 @@ export async function streamOpenAICompatibleChat(params: {
     systemInstruction,
     promptText,
     temperature,
+    reasoningEffort,
     timeoutMs,
     signal,
     onDelta,
+    onThought,
     onUsage,
     onFinishReason,
   } = params;
@@ -477,9 +524,17 @@ export async function streamOpenAICompatibleChat(params: {
   if (systemInstruction) messages.push({ role: 'system', content: systemInstruction });
   messages.push({ role: 'user', content: promptText });
 
-  const buildBody = (includeMaxTokens: boolean): Record<string, unknown> => {
+  const normalizedEffort =
+    reasoningEffort === 'low' || reasoningEffort === 'medium' || reasoningEffort === 'high'
+      ? reasoningEffort
+      : reasoningEffort === 'off'
+      ? 'minimal'
+      : undefined;
+
+  const buildBody = (includeMaxTokens: boolean, includeReasoning: boolean): Record<string, unknown> => {
     const body: Record<string, unknown> = { model, messages, stream: true };
     if (includeMaxTokens) body.max_tokens = 16384;
+    if (includeReasoning && normalizedEffort) body.reasoning_effort = normalizedEffort;
     if (typeof temperature === 'number') body.temperature = temperature;
     return body;
   };
@@ -488,19 +543,25 @@ export async function streamOpenAICompatibleChat(params: {
   let res = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(buildBody(true)),
+    body: JSON.stringify(buildBody(true, Boolean(normalizedEffort))),
     signal: combinedSignal,
   });
 
-  // Some proxies/models reject explicit high max_tokens with 400 — retry cleanly without max_tokens
+  // Some proxies/models reject explicit high max_tokens or reasoning_effort with 400 — retry cleanly
   if (!res.ok && res.status === 400) {
     const firstErrData = await res.json().catch(() => ({}));
     const firstMsg = String(firstErrData?.error?.message || firstErrData?.message || '').toLowerCase();
-    if (firstMsg.includes('max_tokens') || firstMsg.includes('token') || firstMsg.includes('limit')) {
+    if (
+      firstMsg.includes('max_tokens') ||
+      firstMsg.includes('token') ||
+      firstMsg.includes('limit') ||
+      firstMsg.includes('reasoning') ||
+      firstMsg.includes('effort')
+    ) {
       res = await fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify(buildBody(false)),
+        body: JSON.stringify(buildBody(false, false)),
         signal: combinedSignal,
       });
     } else {
@@ -583,7 +644,13 @@ export async function streamOpenAICompatibleChat(params: {
         if (typeof fr === 'string' && fr) {
           onFinishReason?.(fr);
         }
-        const delta = parsed?.choices?.[0]?.delta?.content;
+        const deltaObj = parsed?.choices?.[0]?.delta;
+        const reasoningChunk =
+          deltaObj?.reasoning_content ?? deltaObj?.reasoning ?? deltaObj?.thinking;
+        if (typeof reasoningChunk === 'string' && reasoningChunk.length > 0) {
+          onThought?.(reasoningChunk);
+        }
+        const delta = deltaObj?.content;
         if (typeof delta === 'string' && delta.length > 0) {
           onDelta(delta);
           totalChars += delta.length;
@@ -855,6 +922,9 @@ export async function executeChatStream(params: {
     return;
   }
 
+  const reasoningEffort =
+    typeof body?.reasoningEffort === 'string' ? body.reasoningEffort : undefined;
+
   try {
     let totalChars = 0;
     const collectedSources: WebSourceCitation[] = [];
@@ -866,6 +936,10 @@ export async function executeChatStream(params: {
       if (!text) return;
       totalChars += text.length;
       writeEvent({ delta: text });
+    };
+    const onThought = (thought: string) => {
+      if (!thought) return;
+      writeEvent({ thought });
     };
     const onSources = (sources: WebSourceCitation[]) => {
       collectedSources.push(...sources);
@@ -886,10 +960,12 @@ export async function executeChatStream(params: {
           systemInstruction,
           promptText,
           temperature,
+          reasoningEffort,
           enableGoogleSearch,
           timeoutMs: CHAT_TIMEOUT_MS,
           signal,
           onDelta,
+          onThought,
           onSources,
           onUsage,
           onFinishReason,
@@ -918,10 +994,12 @@ export async function executeChatStream(params: {
             systemInstruction,
             promptText,
             temperature,
+            reasoningEffort,
             enableGoogleSearch: false,
             timeoutMs: CHAT_TIMEOUT_MS,
             signal,
             onDelta,
+            onThought,
             onSources,
             onUsage,
             onFinishReason,
@@ -939,9 +1017,11 @@ export async function executeChatStream(params: {
         systemInstruction,
         promptText,
         temperature,
+        reasoningEffort,
         timeoutMs: CHAT_TIMEOUT_MS,
         signal,
         onDelta,
+        onThought,
         onUsage,
         onFinishReason,
       });

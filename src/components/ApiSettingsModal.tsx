@@ -15,8 +15,17 @@ import {
   Trash2,
   ShieldCheck,
   Layers,
+  Globe,
+  Brain,
+  Terminal,
 } from 'lucide-react';
-import { ApiPreset, ApiSettings, BackendProvider, GeminiModelInfo } from '../types';
+import {
+  ApiPreset,
+  ApiSettings,
+  BackendProvider,
+  GeminiModelInfo,
+  ReasoningEffort,
+} from '../types';
 import {
   DEFAULT_FALLBACK_MODELS,
   syncBackendModels,
@@ -56,6 +65,12 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   const [selectedModel, setSelectedModel] = useState(settings.selectedModel);
   const [syncedModels, setSyncedModels] = useState<GeminiModelInfo[]>(
     settings.syncedModels.length > 0 ? settings.syncedModels : DEFAULT_FALLBACK_MODELS
+  );
+  const [directBrowserStream, setDirectBrowserStream] = useState<boolean>(
+    Boolean(settings.directBrowserStream)
+  );
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
+    settings.reasoningEffort || 'default'
   );
 
   const [isSyncing, setIsSyncing] = useState(false);
@@ -115,6 +130,10 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       setSyncedModels(
         settings.syncedModels.length > 0 ? settings.syncedModels : DEFAULT_FALLBACK_MODELS
       );
+      setDirectBrowserStream(
+        Boolean(settings.directBrowserStream ?? activeObj.directBrowserStream)
+      );
+      setReasoningEffort(settings.reasoningEffort || activeObj.reasoningEffort || 'default');
       setSyncMessage(null);
       setTestResult(
         settings.lastTestStatus
@@ -148,6 +167,8 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       apiKey: (overrides?.apiKey ?? apiKey).trim(),
       selectedModel: cleanModel,
       syncedModels: overrides?.syncedModels ?? syncedModels,
+      directBrowserStream: overrides?.directBrowserStream ?? directBrowserStream,
+      reasoningEffort: overrides?.reasoningEffort ?? reasoningEffort,
       lastTestedAt: overrides?.lastTestedAt,
       lastTestStatus: overrides?.lastTestStatus,
       lastTestLatencyMs: overrides?.lastTestLatencyMs,
@@ -174,6 +195,8 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
     setSyncedModels(
       preset.syncedModels.length > 0 ? preset.syncedModels : DEFAULT_FALLBACK_MODELS
     );
+    setDirectBrowserStream(Boolean(preset.directBrowserStream));
+    setReasoningEffort(preset.reasoningEffort || 'default');
     setSyncMessage(null);
     setTestResult(
       preset.lastTestStatus
@@ -196,6 +219,8 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       apiKey: '',
       selectedModel: 'gemini-3.5-flash-lite',
       syncedModels: DEFAULT_FALLBACK_MODELS,
+      directBrowserStream: false,
+      reasoningEffort: 'default',
     };
     const nextList = [...saved, newPreset];
     setPresets(nextList);
@@ -206,7 +231,47 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
     setApiKey(newPreset.apiKey);
     setSelectedModel(newPreset.selectedModel);
     setSyncedModels(newPreset.syncedModels);
+    setDirectBrowserStream(false);
+    setReasoningEffort('default');
     setSyncMessage(null);
+    setTestResult(null);
+  };
+
+  const handleAddLocalCliBridgePreset = () => {
+    const saved = buildUpdatedPresets();
+    const cliModels: GeminiModelInfo[] = [
+      { id: 'gemini-2.5-pro', displayName: 'Gemini Pro (Antigravity / CLI)' },
+      { id: 'gemini-2.5-flash', displayName: 'Gemini Flash (Antigravity / CLI)' },
+      { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet (Claude CLI / Sub)' },
+      { id: 'claude-opus-4-6', displayName: 'Claude Opus (Claude CLI / Sub)' },
+      { id: 'gpt-5', displayName: 'Codex / GPT (Codex CLI / Sub)' },
+    ];
+    const newPreset: ApiPreset = {
+      id: `preset-cli-${Date.now()}`,
+      name: 'Local CLI Bridge (:8901)',
+      provider: 'openai-compatible',
+      baseUrl: 'http://127.0.0.1:8901/v1',
+      apiKey: 'local-bridge',
+      selectedModel: 'gemini-2.5-pro',
+      syncedModels: cliModels,
+      directBrowserStream: true,
+      reasoningEffort: 'low',
+    };
+    const nextList = [...saved, newPreset];
+    setPresets(nextList);
+    setActivePresetId(newPreset.id);
+    setPresetName(newPreset.name);
+    setProvider(newPreset.provider);
+    setBaseUrl(newPreset.baseUrl);
+    setApiKey(newPreset.apiKey);
+    setSelectedModel(newPreset.selectedModel);
+    setSyncedModels(cliModels);
+    setDirectBrowserStream(true);
+    setReasoningEffort('low');
+    setSyncMessage({
+      type: 'ok',
+      text: 'สร้างตลับ Local CLI Bridge พร้อมเปิด Direct Browser Stream แล้ว (ดูวิธีรัน Termux ในคู่มือหัวข้อ CLI Bridge)',
+    });
     setTestResult(null);
   };
 
@@ -228,6 +293,8 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       setSyncedModels(
         next.syncedModels.length > 0 ? next.syncedModels : DEFAULT_FALLBACK_MODELS
       );
+      setDirectBrowserStream(Boolean(next.directBrowserStream));
+      setReasoningEffort(next.reasoningEffort || 'default');
       setTestResult(null);
     }
   };
@@ -245,6 +312,8 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       apiKey: activeObj.apiKey,
       selectedModel: activeObj.selectedModel,
       syncedModels: activeObj.syncedModels,
+      directBrowserStream: Boolean(activeObj.directBrowserStream),
+      reasoningEffort: activeObj.reasoningEffort || 'default',
       lastTestedAt: activeObj.lastTestedAt,
       lastTestStatus: activeObj.lastTestStatus,
       lastTestLatencyMs: activeObj.lastTestLatencyMs,
@@ -363,19 +432,30 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
         <form onSubmit={handleSaveAndClose} className="overflow-y-auto p-4 sm:p-5 space-y-4">
           {/* API Preset Cartridges Strip */}
           <div className="rounded-xl border border-slate-800 bg-[#0B1120]/80 p-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                 <Layers className="h-3.5 w-3.5 text-sky-400" />
                 <span>ตลับ API ที่บันทึกไว้ (API Cartridges)</span>
               </div>
-              <button
-                type="button"
-                onClick={handleAddNewPreset}
-                className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 transition-colors"
-              >
-                <Plus className="h-3 w-3" />
-                <span>เพิ่มตลับใหม่</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleAddLocalCliBridgePreset}
+                  title="สร้างตลับสำเร็จรูปสำหรับเชื่อมต่อ Termux / PC Local CLI Bridge (พอร์ต 8901)"
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 transition-colors"
+                >
+                  <Terminal className="h-3 w-3" />
+                  <span>+ CLI Bridge (:8901)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddNewPreset}
+                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>เพิ่มตลับใหม่</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -647,6 +727,63 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                 <span>{syncMessage.text}</span>
               </div>
             )}
+          </div>
+
+          {/* Direct Browser Stream & Reasoning Effort Controls */}
+          <div className="rounded-xl border border-slate-800 bg-[#0B1120]/80 p-3.5 space-y-3">
+            <label className="flex items-start justify-between gap-3 cursor-pointer">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                  <Globe className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                  <span>Direct Browser Stream (ทะลุเพดาน Timeout 60 วิ + ต่อ Termux/Localhost)</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                  ให้เบราว์เซอร์ยิงตรงไปที่ Proxy / Gemini / <span className="font-mono text-slate-300">127.0.0.1:8901</span> โดยไม่ผ่าน Serverless 60 วิ (ถ้า Proxy ติด CORS จะสลับกลับผ่าน Server ให้อัตโนมัติ)
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={directBrowserStream}
+                onChange={(e) => setDirectBrowserStream(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 text-emerald-500 shrink-0"
+              />
+            </label>
+
+            <div className="pt-2.5 border-t border-slate-800/80 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                  <Brain className="h-3.5 w-3.5 text-violet-400" />
+                  <span>ระดับการคิด (Reasoning / Thinking Effort)</span>
+                </span>
+                <span className="text-[10.5px] text-slate-400">
+                  ลดระดับลงเพื่อลดเวลารอคำแรก (TTFT)
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1 rounded-lg border border-slate-800 bg-[#0F172A] p-1">
+                {(
+                  [
+                    { id: 'default', label: 'ค่าเริ่มต้น' },
+                    { id: 'off', label: 'ปิด (ไวสุด)' },
+                    { id: 'low', label: 'ต่ำ' },
+                    { id: 'medium', label: 'กลาง' },
+                    { id: 'high', label: 'สูง' },
+                  ] as Array<{ id: ReasoningEffort; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setReasoningEffort(opt.id)}
+                    className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                      reasoningEffort === opt.id
+                        ? 'bg-violet-500/25 text-violet-200 border border-violet-500/45'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
           {/* Test Connection */}

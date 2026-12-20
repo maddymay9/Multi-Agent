@@ -30,6 +30,11 @@ import {
   AlertTriangle,
   Scale,
   ListTodo,
+  Terminal,
+  Wand2,
+  ShieldAlert,
+  BellRing,
+  Brain,
 } from 'lucide-react';
 
 interface HandbookModalProps {
@@ -37,11 +42,18 @@ interface HandbookModalProps {
   initialTopic?: string;
   onClose: () => void;
   onQuickAction?: (
-    action: 'skills' | 'api' | 'backup' | 'bible' | 'export' | 'usage'
+    action: 'skills' | 'api' | 'backup' | 'bible' | 'export' | 'usage' | 'bridge'
   ) => void;
 }
 
-type TopicId = 'overview' | 'modes' | 'large-files' | 'skills' | 'cookbook' | 'deploy';
+type TopicId =
+  | 'overview'
+  | 'modes'
+  | 'cli-bridge'
+  | 'large-files'
+  | 'skills'
+  | 'cookbook'
+  | 'deploy';
 
 interface TopicMeta {
   id: TopicId;
@@ -64,7 +76,16 @@ const TOPICS: TopicMeta[] = [
     label: 'โหมด & ปุ่ม',
     shortLabel: 'โหมด',
     icon: <Sliders className="h-3.5 w-3.5" />,
-    keywords: 'workshop phase brainstorm critique blueprint production xml stream roundtable auto-intent auto-debate mention',
+    keywords:
+      'workshop phase brainstorm critique blueprint production xml stream roundtable auto-intent auto-debate mention direct stream thinking effort ย่อความจำ ต่อเนียน',
+  },
+  {
+    id: 'cli-bridge',
+    label: 'เชื่อม CLI & Bridge',
+    shortLabel: 'CLI Bridge',
+    icon: <Terminal className="h-3.5 w-3.5" />,
+    keywords:
+      'cli termux มือถือ gemini pro claude max codex antigravity agy bridge local-bridge.mjs 8901 tailscale serve cloudflare tunnel sillytavern subscriptions direct stream timeout 60s',
   },
   {
     id: 'large-files',
@@ -75,10 +96,11 @@ const TOPICS: TopicMeta[] = [
   },
   {
     id: 'skills',
-    label: 'Skills & แผนภาพ',
+    label: 'Skills & พรีวิว UI',
     shortLabel: 'Skills',
     icon: <Sparkles className="h-3.5 w-3.5" />,
-    keywords: 'skills slash web-search google search grounding mermaid svg diagram meeting minutes reply quote',
+    keywords:
+      'skills slash web-search google search grounding mermaid svg diagram meeting minutes reply quote ui preview html react bible-curator เซ็ตสกิล ประจำแชท',
   },
   {
     id: 'cookbook',
@@ -89,10 +111,11 @@ const TOPICS: TopicMeta[] = [
   },
   {
     id: 'deploy',
-    label: 'PWA & Vercel',
+    label: 'PWA, แจ้งเตือน & Vercel',
     shortLabel: 'PWA',
     icon: <Smartphone className="h-3.5 w-3.5" />,
-    keywords: 'pwa install แอป มือถือ android ios safari vercel github deploy gemini_api_key backup',
+    keywords:
+      'pwa install แอป มือถือ android ios safari vercel github deploy gemini_api_key backup notification แจ้งเตือน เสียง',
   },
 ];
 
@@ -177,7 +200,7 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
   const [selectedZone, setSelectedZone] = useState<MapZoneId>('chat');
   const [selectedPhaseIdx, setSelectedPhaseIdx] = useState(1);
   const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
-  const [copiedEnv, setCopiedEnv] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen && initialTopic && TOPICS.some((t) => t.id === initialTopic)) {
@@ -204,7 +227,7 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
   if (!isOpen) return null;
 
   const triggerAction = (
-    id: 'skills' | 'api' | 'backup' | 'bible' | 'export' | 'usage'
+    id: 'skills' | 'api' | 'backup' | 'bible' | 'export' | 'usage' | 'bridge'
   ) => {
     if (!onQuickAction) return;
     onClose();
@@ -215,15 +238,44 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
     setCheckedSteps((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const copyEnvSnippet = async () => {
+  const copyCommand = async (key: string, text: string) => {
     try {
-      await navigator.clipboard.writeText('GEMINI_API_KEY=your_gemini_api_key_here');
-      setCopiedEnv(true);
-      window.setTimeout(() => setCopiedEnv(false), 1800);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       // ignore
     }
   };
+
+  const renderCopyCmd = (key: string, label: string, cmd: string, note?: string) => (
+    <div className="rounded-lg border border-slate-800 bg-[#080D1A] p-2.5 space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold text-slate-200">{label}</span>
+        <button
+          type="button"
+          onClick={() => copyCommand(key, cmd)}
+          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10.5px] font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-300 shrink-0 transition-colors"
+        >
+          {copiedKey === key ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-400" />
+              <span className="text-emerald-300">คัดลอกแล้ว</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>คัดลอก</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="overflow-x-auto rounded bg-[#050914] px-2.5 py-2 text-[11px] font-mono text-sky-300 whitespace-pre-wrap break-all">
+        {cmd}
+      </pre>
+      {note && <p className="text-[10.5px] text-slate-400 leading-snug">{note}</p>}
+    </div>
+  );
 
   const zoneInfo = ZONE_DETAILS[selectedZone];
 
@@ -688,6 +740,192 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Phase 1 Speed & Recovery Upgrades */}
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  4. ตัวช่วยทะลุ Timeout 60 วิ, Thinking Box, ต่อข้อความเนียน &amp; ย่อความจำ
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="rounded-xl border border-emerald-500/30 bg-[#0B1120] p-3 space-y-1">
+                    <div className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5" />
+                      <span>Direct Browser Stream (แก้ตัดจบที่ 60 วิ)</span>
+                    </div>
+                    <p className="text-[11.5px] text-slate-400 leading-snug">
+                      เปิดสวิตช์นี้ในหน้า <strong className="text-slate-200">ตั้งค่า API</strong> เพื่อให้เบราว์เซอร์ยิงตรงไปที่ Proxy / Gemini / Termux localhost โดยไม่ติดเพดาน 60 วินาทีของ Vercel (ถ้าติด CORS จะสลับกลับผ่านเซิร์ฟเวอร์อัตโนมัติ)
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-violet-500/30 bg-[#0B1120] p-3 space-y-1">
+                    <div className="text-xs font-semibold text-violet-300 flex items-center gap-1.5">
+                      <Brain className="h-3.5 w-3.5" />
+                      <span>Thinking Effort &amp; กล่องความคิดเบื้องหลัง</span>
+                    </div>
+                    <p className="text-[11.5px] text-slate-400 leading-snug">
+                      ปรับ <strong className="text-slate-200">Think: ปิด / ต่ำ / กลาง / สูง</strong> ได้ทันทีหน้าช่องแชท ช่วยลดเวลารอคำแรก (TTFT) จาก 50 วิเหลือไม่กี่วินาที และเปิดอ่านความคิดเบื้องหลังได้ทุกบับเบิล
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-amber-500/30 bg-[#0B1120] p-3 space-y-1">
+                    <div className="text-xs font-semibold text-amber-300">
+                      ต่อเนียนเข้าบับเบิลเดิม (In-Place Continue)
+                    </div>
+                    <p className="text-[11.5px] text-slate-400 leading-snug">
+                      หากข้อความโดนตัดกลางคัน กด <strong className="text-slate-200">ต่อเนียนเข้าบับเบิลเดิม</strong> ระบบจะต่อท้ายเข้าไปในบับเบิลเดิมทันทีพร้อมตัดคำซ้ำหัวท้ายให้เนียนเป็นชิ้นเดียว
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-sky-500/30 bg-[#0B1120] p-3 space-y-1">
+                    <div className="text-xs font-semibold text-sky-300">
+                      ย่อความจำแชท (Smart Memory Compaction)
+                    </div>
+                    <p className="text-[11.5px] text-slate-400 leading-snug">
+                      เมื่อแชทยาวเกิน 12 ข้อความ กด <strong className="text-slate-200">ย่อความจำแชท</strong> เพื่อบีบอัดประวัติเก่าเป็นสรุปสั้นๆ + เก็บ 8 เทิร์นล่าสุด ประหยัด Token และลด TTFT มหาศาล
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ================= TAB 2.5: CLI BRIDGE & EXTERNAL SUBSCRIPTION BRIDGE ================= */}
+          {activeTab === 'cli-bridge' && (
+            <div className="space-y-4">
+              {/* Hero Summary */}
+              <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-sky-200">
+                    <Terminal className="h-4 w-4 text-sky-400" />
+                    <span>ใช้แพ็กเกจ Gemini Pro / Claude Pro/Max / Codex รวมในสตูดิโอนี้ (เลือกได้ 3 วิธี)</span>
+                  </div>
+                  {onQuickAction && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => triggerAction('bridge')}
+                        className="inline-flex items-center gap-1 rounded-md bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
+                      >
+                        <Wand2 className="h-3 w-3" />
+                        <span>เปิด 1-Click Bridge</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerAction('api')}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                      >
+                        <Terminal className="h-3 w-3" />
+                        <span>สร้างตลับ :8901</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  คุณสามารถสลับใช้ได้ทุกวิธีในแอปเดียวโดย <strong className="text-white">ไม่ต้องแยกพอร์ต</strong>: (1) <strong>1-Click Bridge</strong> ปลอดภัย 100% ไม่ต้องลงโปรแกรม, (2) <strong>Standalone CLI Bridge บน Termux มือถือเพียวๆ</strong> (ไม่ต้องลง SillyTavern!) หรือ (3) <strong>SillyTavern-Subscriptions</strong> พอร์ต <code className="text-sky-300">8901</code> เดียวกัน + API ตลับเดิมใช้ควบคู่กันได้หมด
+                </p>
+              </div>
+
+              {/* Method 1: Safe 1-Click Bridge */}
+              <div className="rounded-xl border border-emerald-500/35 bg-[#0B1120] p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs sm:text-sm font-semibold text-emerald-300 flex items-center gap-1.5">
+                    <Wand2 className="h-4 w-4" />
+                    <span>วิธีที่ 1 (แนะนำ · ปลอดภัย 100%): 1-Click Gemini Pro &amp; Claude Bridge</span>
+                  </h3>
+                  <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                    ไม่ต้องลง Termux
+                  </span>
+                </div>
+                <ol className="space-y-1 text-xs text-slate-300 list-decimal list-inside leading-relaxed">
+                  <li>กดปุ่ม <strong className="text-sky-300">Bridge (Gemini/Claude)</strong> ตรงแถบเครื่องมือเหนือช่องพิมพ์แชท</li>
+                  <li>เลือกแท็บ <strong>Gemini Pro Bridge</strong> หรือ <strong>Claude Pro/Max Bridge</strong> แล้วกด <strong>คัดลอกแพ็กคำสั่งทั้งหมด</strong></li>
+                  <li>กดเปิดแอป/เว็บ Gemini หรือ Claude แล้ววางส่ง (เร็วมาก ไม่ติด 60 วิ ไม่เสียค่า API เพิ่ม)</li>
+                  <li>คัดลอกคำตอบทั้งหมดกลับมาวางในช่อง Step 2 แล้วกด <strong>นำเข้าคำตอบเข้าห้องแชท</strong> — ระบบจะแยกบับเบิลตัวละคร, สร้างไฟล์ Workbench และอัปเดต Bible ให้อัตโนมัติ!</li>
+                </ol>
+              </div>
+
+              {/* Method 2: Standalone CLI Bridge on Android Termux (NO SillyTavern needed!) */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs sm:text-sm font-semibold text-sky-300 flex items-center gap-1.5">
+                    <Terminal className="h-4 w-4" />
+                    <span>วิธีที่ 2 (ออโต้ในมือถือเพียวๆ): รัน Standalone CLI Bridge บน Termux (พอร์ต 8901 เดียว)</span>
+                  </h3>
+                  <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
+                    ไม่ต้องลง SillyTavern
+                  </span>
+                </div>
+                <p className="text-[11.5px] text-slate-400 leading-relaxed">
+                  แอปนี้แถมสคริปต์ <code className="text-sky-300">scripts/local-bridge.mjs</code> มาให้ใน Repo แล้ว ทำหน้าที่เป็นสะพานพอร์ตเดียว (<code className="text-sky-300">8901</code>) แยกเส้นทางตามชื่อโมเดลอัตโนมัติ: <code className="text-amber-300">claude-*</code> → Claude CLI · <code className="text-emerald-300">gpt-*/codex-*</code> → Codex CLI · <code className="text-sky-300">gemini-*</code> → Gemini CLI / Antigravity
+                </p>
+
+                <div className="space-y-2">
+                  {renderCopyCmd(
+                    'termux-1',
+                    'ขั้นที่ 1 · เตรียม Termux (ดาวน์โหลด Termux จาก F-Droid ไม่ใช่ Play Store)',
+                    'pkg update -y && pkg upgrade -y && pkg install -y nodejs-lts git curl',
+                    'รันครั้งเดียวตอนเริ่มต้นเพื่อลง Node.js 18+ และ Git บนมือถือ'
+                  )}
+
+                  {renderCopyCmd(
+                    'termux-2',
+                    'ขั้นที่ 2 · ติดตั้ง CLI ของค่ายที่คุณมีแพ็กเกจ (เลือกเฉพาะค่ายที่ใช้ได้)',
+                    'npm install -g @google/gemini-cli @anthropic-ai/claude-code @openai/codex',
+                    'ติดตั้งเสร็จแล้วพิมพ์คำสั่งชื่อค่ายนั้น (เช่น gemini หรือ claude หรือ codex) เพื่อล็อกอินบัญชีของคุณให้เรียบร้อยก่อน 1 ครั้ง'
+                  )}
+
+                  {renderCopyCmd(
+                    'termux-3',
+                    'ขั้นที่ 3 · ดึงสคริปต์ local-bridge.mjs จาก GitHub Repo ของคุณแล้วรันพอร์ต 8901',
+                    'git clone https://github.com/<USERNAME>/<YOUR-REPO>.git studio-bridge && cd studio-bridge && node scripts/local-bridge.mjs',
+                    'เปลี่ยน <USERNAME>/<YOUR-REPO> เป็น Repo ของคุณ (หากเคย clone แล้วให้พิมพ์แค่ cd studio-bridge && git pull && node scripts/local-bridge.mjs)'
+                  )}
+
+                  {renderCopyCmd(
+                    'termux-4a',
+                    'ขั้นที่ 4A · ถ้าเปิดเว็บแอปบนมือถือเครื่องเดียวกัน (ใช้ Tailscale Serve สร้าง HTTPS)',
+                    'tailscale serve --bg http://127.0.0.1:8901',
+                    'เพราะเว็บ Vercel เป็น HTTPS เบราว์เซอร์จะให้เรียกข้ามโดเมนได้สะดวกที่สุดเมื่อเปิด HTTPS ผ่าน Tailscale Serve (จะได้ลิงก์ https://ชื่อเครื่อง.tailxxxx.ts.net/v1) หรือถ้าเข้าเว็บจาก localhost ใช้ http://127.0.0.1:8901/v1 ได้เลย'
+                  )}
+
+                  {renderCopyCmd(
+                    'termux-4b',
+                    'ขั้นที่ 4B · ทางเลือกแทน Tailscale: ใช้ Cloudflare Quick Tunnel (ฟรี ไม่ต้องสมัคร)',
+                    'pkg install -y cloudflared && cloudflared tunnel --url http://127.0.0.1:8901',
+                    'จะได้ลิงก์ https://xxxx.trycloudflare.com ชั่วคราว นำไปเติม /v1 ต่อท้ายแล้วใส่ในช่อง Proxy Base URL'
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2.5 text-[11.5px] text-sky-100 space-y-1">
+                  <div className="font-semibold">ขั้นที่ 5 · ตั้งค่าในสตูดิโอนี้ (แค่ 10 วินาที):</div>
+                  <div>
+                    1) เปิด <strong>API Presets &amp; Backend</strong> → กดปุ่มสีเขียว <strong className="text-emerald-300">+ CLI Bridge (:8901)</strong><br />
+                    2) วาง Base URL (เช่น <code className="text-sky-300">http://127.0.0.1:8901/v1</code> หรือลิงก์ Tailscale/Cloudflare + <code className="text-sky-300">/v1</code>)<br />
+                    3) ตรวจให้แน่ใจว่าติ๊กถูก <strong>Direct Browser Stream</strong> ไว้ แล้วกด <strong>Sync Models → บันทึก &amp; ใช้งาน</strong>!
+                  </div>
+                </div>
+              </div>
+
+              {/* Method 3: SillyTavern-Subscriptions */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-2">
+                <h3 className="text-xs sm:text-sm font-semibold text-violet-300">
+                  วิธีที่ 3 · หากคุณใช้ SillyTavern-Subscriptions อยู่แล้ว
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  สามารถชี้ตลับ API มาที่พอร์ตเดียวกัน (<code className="text-violet-300">http://127.0.0.1:8901/v1</code> หรือผ่าน Tailscale Serve) ด้วยโหมด <strong>OpenAI-Compatible Proxy + Direct Browser Stream</strong> ได้ทันทีเช่นกัน (ควรปิด local-bridge.mjs ก่อนถ้าจะรัน SillyTavern บนพอร์ต 8901 เพื่อไม่ให้ชนกัน หรือเปลี่ยนพอร์ตด้วย <code className="text-sky-300">PORT=8902 node scripts/local-bridge.mjs</code>)
+                </p>
+              </div>
+
+              {/* Honest Risk / ToS Warning */}
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 flex items-start gap-2.5">
+                <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-[11.5px] text-amber-100/90 leading-relaxed">
+                  <div className="font-semibold text-amber-200">
+                    ข้อควรรู้เรื่องข้อตกลงการใช้งาน (ToS) &amp; ความปลอดภัยบัญชี
+                  </div>
+                  <p>
+                    • <strong>วิธีที่ 1 (1-Click Bridge)</strong> และ <strong>Official API Key ปกติ</strong> ปลอดภัย 100% ตามนโยบายผู้ให้บริการทุกค่าย<br />
+                    • <strong>วิธีที่ 2 &amp; 3 (CLI Bridge / Antigravity / OAuth Reverse Proxy)</strong> เป็นการดึงสิทธิ์บัญชีรายเดือนมาใช้งานผ่าน Local Bridge — ควรใช้เฉพาะส่วนตัวบนเครื่องตัวเอง (อย่าเปิด Tunnel สาธารณะทิ้งไว้) และควรตระหนักว่าผู้ให้บริการบางรายอาจจำกัดการใช้งานอัตโนมัติหนักๆ หรือปรับเงื่อนไขบัญชีได้
+                  </p>
+                </div>
+              </div>
             </div>
           )}
 
@@ -908,6 +1146,32 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
                   กดปุ่ม <strong className="text-slate-200">...</strong> มุมขวาบนของห้องแชท เพื่อสรุปรายงานพร้อมปุ่ม Pin Bible ทีละข้อ
                 </p>
               </div>
+
+              {/* Preview 5: Per-Chat Saved Skill Sets & Auto-Bible Curator */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-100">
+                    เซ็ตสกิลจำแยกตามแชท &amp; /bible-curator
+                  </span>
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                </div>
+                <p className="text-[11.5px] text-slate-400 leading-snug">
+                  แต่ละห้องแชทจะ <strong className="text-slate-200">จำสกิลที่เปิดไว้แยกจากกันอัตโนมัติ</strong> และกดปุ่ม <strong className="text-violet-300">เซฟเซ็ตสกิล</strong> เพื่อบันทึกชุดสกิลโปรดไว้กดสลับใน 1 คลิก ส่วน <code className="text-sky-300">/bible-curator</code> ช่วยสรุปและอัปเดต Project Bible ให้อัตโนมัติ!
+                </p>
+              </div>
+
+              {/* Preview 6: Live UI Preview Studio */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-100">
+                    พรีวิวโค้ด UI สด (HTML / SVG / React JSX)
+                  </span>
+                  <FileCode2 className="h-3.5 w-3.5 text-cyan-400" />
+                </div>
+                <p className="text-[11.5px] text-slate-400 leading-snug">
+                  เมื่อทีม AI ส่งโค้ด HTML, Tailwind, SVG หรือ React JSX จะมีปุ่ม <strong className="text-sky-300">พรีวิว UI</strong> และ <strong className="text-sky-300">เต็มจอ</strong> สลับขนาดจอมือถือ/แท็บเล็ต/เดสก์ท็อปและแก้โค้ดสดได้ทันที
+                </p>
+              </div>
             </div>
           )}
 
@@ -1046,28 +1310,23 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
                   ))}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0F172A] px-3 py-2">
-                  <code className="text-[11px] font-mono text-sky-300 truncate">
-                    GEMINI_API_KEY=your_gemini_api_key_here
-                  </code>
-                  <button
-                    type="button"
-                    onClick={copyEnvSnippet}
-                    className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:text-sky-300 shrink-0"
-                  >
-                    {copiedEnv ? (
-                      <>
-                        <Check className="h-3 w-3 text-emerald-400" />
-                        <span>คัดลอกแล้ว</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" />
-                        <span>คัดลอก</span>
-                      </>
-                    )}
-                  </button>
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                    <BellRing className="h-3.5 w-3.5" />
+                    <span>ตั้งค่าการแจ้งเตือนให้เด้งชัวร์บน Android Chrome / PWA</span>
+                  </div>
+                  <ol className="space-y-1 text-[11.5px] text-slate-300 list-decimal list-inside leading-relaxed">
+                    <li>เปิด <strong>ตั้งค่าสตูดิโอ (ไอคอนสไลเดอร์) → แจ้งเตือน &amp; เสียง</strong> แล้วกด <strong>ทดสอบแจ้งเตือน + เสียง</strong></li>
+                    <li>หาก Chrome ถามสิทธิ์ ให้กด <strong>อนุญาต (Allow)</strong> (ถ้าเคยเผลอกดบล็อก ให้กดไอคอนกุญแจ/ตั้งค่าข้าง URL → สิทธิ์ → การแจ้งเตือน → อนุญาต)</li>
+                    <li>แนะนำติดตั้งเป็น PWA และตั้งค่าแบตเตอรี่ของ Chrome/แอปเป็น &ldquo;ไม่จำกัด&rdquo; เพื่อไม่ให้ระบบพักการทำงานตอนสลับไปแอปอื่น</li>
+                  </ol>
                 </div>
+
+                {renderCopyCmd(
+                  'vercel-env',
+                  'Environment Variable บน Vercel (ใส่หรือไม่ใส่ก็ได้)',
+                  'GEMINI_API_KEY=your_gemini_api_key_here'
+                )}
 
                 {onQuickAction && (
                   <div className="flex flex-wrap gap-2 pt-1">

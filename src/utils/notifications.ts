@@ -67,6 +67,34 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 let sharedAudioCtx: AudioContext | null = null;
 
 /**
+ * Call synchronously inside a user tap/click handler (e.g., Send button) so mobile Chrome/Safari
+ * unlocks Web Audio before an async AI stream completes 30-120s later.
+ */
+export function unlockNotificationAudio(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      void sharedAudioCtx.resume();
+    }
+    // Play a 1-sample silent tick to satisfy iOS/Android gesture lock
+    const buf = sharedAudioCtx.createBuffer(1, 1, 22050);
+    const src = sharedAudioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(sharedAudioCtx.destination);
+    src.start(0);
+  } catch {
+    // ignore
+  }
+}
+
+/**
  * Plays a synthesized notification tone using Web Audio API with customizable tone & volume (0-100).
  */
 export function playNotificationChime(
@@ -121,28 +149,37 @@ export function playNotificationChime(
 
     switch (tone) {
       case 'studio-bell':
-        playNote(880, 0, 0.34, 0.12, 'triangle');
-        playNote(1318.51, 0.13, 0.42, 0.14, 'sine');
+        playNote(880, 0, 0.34, 0.14, 'triangle');
+        playNote(1318.51, 0.13, 0.42, 0.16, 'sine');
         break;
       case 'crystal-chord':
-        playNote(523.25, 0, 0.35, 0.09, 'sine');
-        playNote(659.25, 0.07, 0.35, 0.09, 'sine');
-        playNote(783.99, 0.14, 0.38, 0.1, 'sine');
-        playNote(987.77, 0.21, 0.44, 0.1, 'triangle');
+        playNote(523.25, 0, 0.35, 0.11, 'sine');
+        playNote(659.25, 0.07, 0.35, 0.11, 'sine');
+        playNote(783.99, 0.14, 0.38, 0.12, 'sine');
+        playNote(987.77, 0.21, 0.44, 0.12, 'triangle');
         break;
       case 'arcade-ping':
-        playNote(740, 0, 0.09, 0.11, 'square');
-        playNote(1174.66, 0.09, 0.18, 0.1, 'triangle');
+        playNote(740, 0, 0.09, 0.12, 'square');
+        playNote(1174.66, 0.09, 0.18, 0.12, 'triangle');
         break;
       case 'zen-gong':
-        playNote(392, 0, 0.18, 0.14, 'triangle', 340);
-        playNote(587.33, 0.16, 0.32, 0.1, 'sine', 560);
+        playNote(392, 0, 0.18, 0.16, 'triangle', 340);
+        playNote(587.33, 0.16, 0.32, 0.12, 'sine', 560);
         break;
       case 'soft-chime':
       default:
-        playNote(523.25, 0, 0.22, 0.11, 'sine');
-        playNote(659.25, 0.11, 0.28, 0.13, 'sine');
+        playNote(523.25, 0, 0.22, 0.13, 'sine');
+        playNote(659.25, 0.11, 0.28, 0.15, 'sine');
         break;
+    }
+
+    // Gentle haptic nudge on Android when supported
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate([90, 50, 90]);
+      } catch {
+        // ignore
+      }
     }
   } catch {
     // Ignore autoplay / audio context restrictions
@@ -158,8 +195,8 @@ export interface StudioNotificationOptions {
 
 /**
  * Sends a native browser or PWA Service Worker notification.
- * Uses ServiceWorkerRegistration.showNotification first because Android Chrome PWAs
- * require SW notifications instead of `new Notification()`.
+ * Uses `navigator.serviceWorker.ready` first with unique tag + `renotify: true` + `vibrate`
+ * because Android Chrome PWAs require SW notifications and suppress duplicate tags without renotify.
  */
 export async function sendStudioNotification(
   options: StudioNotificationOptions
@@ -168,16 +205,30 @@ export async function sendStudioNotification(
     return false;
   }
 
-  const notifOptions: NotificationOptions = {
+  const uniqueTag = options.tag
+    ? `${options.tag}-${Date.now().toString(36)}`
+    : `agent-studio-${Date.now().toString(36)}`;
+
+  const notifOptions: NotificationOptions & {
+    renotify?: boolean;
+    vibrate?: number[];
+  } = {
     body: options.body,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
-    tag: options.tag || `agent-studio-${Date.now()}`,
+    tag: uniqueTag,
+    renotify: true,
+    vibrate: [180, 70, 180],
+    silent: false,
   };
 
   try {
     if ('serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
+      const reg = await Promise.race<ServiceWorkerRegistration | undefined>([
+        navigator.serviceWorker.ready,
+        navigator.serviceWorker.getRegistration(),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1600)),
+      ]);
       if (reg && typeof reg.showNotification === 'function') {
         await reg.showNotification(options.title, notifOptions);
         return true;

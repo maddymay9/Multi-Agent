@@ -27,6 +27,7 @@ import {
   playNotificationChime,
   requestNotificationPermission,
   sendStudioNotification,
+  unlockNotificationAudio,
 } from '../utils/notifications';
 
 type SettingsTab = 'display' | 'notifications' | 'system';
@@ -83,6 +84,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
 
   const handleToggleMasterNotify = async () => {
     setNotifStatusMsg(null);
+    unlockNotificationAudio();
     if (uiPrefs.notifyOnComplete) {
       onUpdateUiPrefs({ notifyOnComplete: false });
       return;
@@ -96,14 +98,18 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
       }
       setNotifStatusMsg('เปิดระบบแจ้งเตือนเบื้องหลังเรียบร้อยแล้ว');
     } else if (perm === 'denied') {
-      setNotifStatusMsg('เบราว์เซอร์บล็อกสิทธิ์แจ้งเตือน — กรุณาเปิดสิทธิ์ในการตั้งค่าไซต์ของเบราว์เซอร์');
+      onUpdateUiPrefs({ notifyOnComplete: true });
+      setNotifStatusMsg(
+        'เบราว์เซอร์บล็อกสิทธิ์ OS Push (เปิดแบนเนอร์ในแอป + เสียงให้แล้ว — หากอยากให้เด้งนอกแอป ให้กดไอคอนกุญแจข้าง URL > การแจ้งเตือน > อนุญาต)'
+      );
     } else if (perm === 'unsupported') {
       onUpdateUiPrefs({ notifyOnComplete: true });
-      setNotifStatusMsg('เบราว์เซอร์นี้ไม่รองรับ OS Push (เปิดใช้เสียงติ๊ง + ป้ายชื่อแท็บให้แทน)');
+      setNotifStatusMsg('เบราว์เซอร์นี้ไม่รองรับ OS Push (เปิดใช้แบนเนอร์ในแอป + เสียงติ๊ง + สั่นให้แทน)');
     }
   };
 
   const handleSelectTone = (toneId: NotificationToneId) => {
+    unlockNotificationAudio();
     onUpdateUiPrefs({ notifyTone: toneId });
     playNotificationChime(toneId, Math.max(activeVolume, 35));
   };
@@ -119,6 +125,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
 
   const handleTestNotification = async () => {
     setNotifStatusMsg(null);
+    unlockNotificationAudio();
     const perm = await requestNotificationPermission();
     setNotifPermission(perm);
     if (uiPrefs.notifySound !== false && activeVolume > 0) {
@@ -128,13 +135,19 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
       const ok = await sendStudioNotification({
         title: `${teamName} · ทดสอบการแจ้งเตือน`,
         body: 'เสียงและป้ายแจ้งเตือนพร้อมทำงาน! สลับไปใช้แอปอื่นระหว่างรอ AI ตอบได้เลย',
-        tag: 'studio-settings-test',
+        tag: `studio-settings-test-${Date.now()}`,
       });
-      setNotifStatusMsg(ok ? 'ส่งแจ้งเตือนทดสอบสำเร็จ!' : 'เล่นเสียงทดสอบแล้ว (โหมดนี้ซ่อน OS Banner)');
+      setNotifStatusMsg(
+        ok
+          ? 'ส่งแจ้งเตือน OS/PWA + เล่นเสียงทดสอบสำเร็จ!'
+          : 'เล่นเสียงทดสอบแล้ว แต่เบราว์เซอร์ไม่อนุญาตแสดง OS Banner ในโหมดนี้ (เปิดแบนเนอร์ในแอปไว้ช่วยแทนแล้ว)'
+      );
     } else if (perm === 'denied') {
-      setNotifStatusMsg('เล่นเสียงทดสอบแล้ว แต่สิทธิ์แจ้งเตือนของเบราว์เซอร์ยังถูกปิดอยู่');
+      setNotifStatusMsg(
+        'เล่นเสียงทดสอบแล้ว แต่สิทธิ์แจ้งเตือนของ Chrome ถูกบล็อกอยู่ — ไปที่ Site Settings > Notifications > Allow'
+      );
     } else {
-      setNotifStatusMsg('เล่นเสียงทดสอบแล้ว — กดอนุญาต (Allow) เพื่อรับป้ายแจ้งเตือนด้วย');
+      setNotifStatusMsg('เล่นเสียงทดสอบแล้ว — กดอนุญาต (Allow) เพื่อรับป้ายแจ้งเตือนนอกแอปด้วย');
     }
   };
 
@@ -540,11 +553,23 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   <span>เล่นเสียงติ๊งแม้เปิดหน้าแอปค้างไว้อยู่ (ถ้าปิดจะดังเฉพาะตอนพับจอ/สลับแอป)</span>
                   <input
                     type="checkbox"
-                    checked={Boolean(uiPrefs.notifySoundWhenFocused)}
+                    checked={uiPrefs.notifySoundWhenFocused !== false}
                     onChange={(e) =>
                       onUpdateUiPrefs({ notifySoundWhenFocused: e.target.checked })
                     }
                     className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-sky-500 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800/80 text-xs text-slate-300 cursor-pointer">
+                  <span>แสดงแบนเนอร์ป๊อปอัปในหน้าแอปทันทีที่ AI เจนเสร็จ (กันพลาดบนมือถือ)</span>
+                  <input
+                    type="checkbox"
+                    checked={uiPrefs.notifyBannerWhenFocused !== false}
+                    onChange={(e) =>
+                      onUpdateUiPrefs({ notifyBannerWhenFocused: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-emerald-500 shrink-0"
                   />
                 </label>
               </div>

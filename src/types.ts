@@ -77,6 +77,7 @@ export interface UiPreferences {
   notifyTone?: NotificationToneId;
   notifyVolume?: number;
   notifySoundWhenFocused?: boolean;
+  notifyBannerWhenFocused?: boolean;
   notifyEvents?: NotificationEventPrefs;
 }
 
@@ -108,6 +109,14 @@ export interface SkillItem {
   enableGoogleSearch?: boolean;
   /** When true, instructs AI to auto-save/update key facts into Project Bible via <bible_upsert> */
   enableAutoBible?: boolean;
+}
+
+export interface SkillPreset {
+  id: string;
+  name: string;
+  description?: string;
+  skillIds: string[];
+  isBuiltIn?: boolean;
 }
 
 export interface FileVersion {
@@ -232,12 +241,14 @@ export interface MessageMetrics {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
-  isExact?: boolean;
+  isExact: boolean;
   presetName?: string;
   usedFallback?: boolean;
+  usedDirectStream?: boolean;
   notice?: string;
   truncated?: boolean;
   finishReason?: string;
+  truncationReason?: 'timeout' | 'max_tokens' | 'unknown';
 }
 
 export interface ChatMessage {
@@ -247,6 +258,8 @@ export interface ChatMessage {
   role?: string;
   color?: AgentColor;
   content: string;
+  /** Optional collapsible reasoning / thoughts streamed from thinking models */
+  thoughts?: string;
   timestamp: number;
   turnGroupId?: string;
   modelUsed?: string;
@@ -278,6 +291,11 @@ export interface ChatSession {
   branchedFromMessageId?: string;
   branchedFromPreview?: string;
   turnVariants?: Record<string, TurnVariantGroup>;
+  /** Saved per-chat active skill IDs so switching chats restores each room's exact skills */
+  activeSkillIds?: string[];
+  /** Rolling compacted summary of older turns to cut input tokens & latency */
+  compactedMemory?: string;
+  compactedUpToCount?: number;
 }
 
 export type BibleCategory = 'core' | 'decision' | 'rule' | 'character' | 'note';
@@ -330,6 +348,7 @@ export interface GeminiModelInfo {
 }
 
 export type BackendProvider = 'gemini' | 'openai-compatible';
+export type ReasoningEffort = 'default' | 'off' | 'low' | 'medium' | 'high';
 
 export interface ApiPreset {
   id: string;
@@ -339,6 +358,10 @@ export interface ApiPreset {
   apiKey: string;
   selectedModel: string;
   syncedModels: GeminiModelInfo[];
+  /** Bypass Vercel 60s serverless timeout by streaming directly from browser (falls back to /api on CORS) */
+  directBrowserStream?: boolean;
+  /** Reasoning / Thinking budget control to reduce TTFT on reasoning models */
+  reasoningEffort?: ReasoningEffort;
   lastTestedAt?: number;
   lastTestStatus?: 'ok' | 'error';
   lastTestLatencyMs?: number;
@@ -351,6 +374,8 @@ export interface ApiSettings {
   apiKey: string;
   selectedModel: string;
   syncedModels: GeminiModelInfo[];
+  directBrowserStream?: boolean;
+  reasoningEffort?: ReasoningEffort;
   lastTestedAt?: number;
   lastTestStatus?: 'ok' | 'error';
   lastTestLatencyMs?: number;

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Users, MessageSquare, FileCode2, Settings } from 'lucide-react';
+import { Users, MessageSquare, FileCode2, Settings, BellRing } from 'lucide-react';
 import {
   AgentMember,
   AIFileOperation,
@@ -19,9 +19,11 @@ import {
   PendingFileProposal,
   ProjectBibleItem,
   ProjectFile,
+  ReasoningEffort,
   ReplyQuoteRef,
   SelectionSnippet,
   SkillItem,
+  SkillPreset,
   TeamPreset,
   TeamWorkspace,
   UiPreferences,
@@ -38,6 +40,7 @@ import { applyStudioThemeToDom } from './data/themes';
 import {
   loadActiveTeamId,
   loadApiSettings,
+  loadSkillPresets,
   loadSkills,
   loadTeams,
   loadUiPrefs,
@@ -46,6 +49,7 @@ import {
   mergeBackupIntoCurrent,
   saveActiveTeamId,
   saveApiSettings,
+  saveSkillPresets,
   saveSkills,
   saveTeams,
   saveUiPrefs,
@@ -55,11 +59,13 @@ import {
 import { loadAllTeamFilesFromIdb, saveAllTeamFilesToIdb } from './utils/idbStorage';
 import {
   checkServerGeminiStatus,
+  compactSessionHistory,
   generateMeetingMinutes,
   runTeamStreamTurn,
+  stitchContinuationText,
 } from './services/geminiService';
 import { applyAIFileOperations } from './utils/fileEngine';
-import { reparseMergedAgentMessage } from './utils/streamParser';
+import { parseStreamingOutput, reparseMergedAgentMessage } from './utils/streamParser';
 import { estimateWorkspaceContextTokens } from './utils/tokens';
 import { Sidebar } from './components/Sidebar';
 import { ChatPane } from './components/ChatPane';
@@ -74,6 +80,7 @@ import { ChatExportModal } from './components/ChatExportModal';
 import { BackupModal } from './components/BackupModal';
 import { HandbookModal } from './components/HandbookModal';
 import { StudioSettingsModal } from './components/StudioSettingsModal';
+import { ExternalBridgeModal, ExternalBridgeTarget } from './components/ExternalBridgeModal';
 import { OfflineIndicator, PWAUpdateToast } from './components/PWAInstallButton';
 import {
   acquireGenerationWakeLock,
@@ -82,6 +89,7 @@ import {
   releaseGenerationWakeLock,
   sendStudioNotification,
   setUnreadTitleBadge,
+  unlockNotificationAudio,
 } from './utils/notifications';
 
 function normalizeFileKey(name: string): string {
@@ -141,9 +149,9 @@ export default function App() {
   const [apiSettings, setApiSettings] = useState<ApiSettings>(() => loadApiSettings());
   const [serverKeyConfigured, setServerKeyConfigured] = useState(false);
 
-  // V3 Studio States: Skills, Themes/UI Prefs, Usage Telemetry, Reply Quote
+  // V3 Studio States: Skills, Saved Skill Presets, Themes/UI Prefs, Usage Telemetry, Reply Quote
   const [skills, setSkills] = useState<SkillItem[]>(() => loadSkills());
-  const [activeSkillIds, setActiveSkillIds] = useState<string[]>([]);
+  const [skillPresets, setSkillPresets] = useState<SkillPreset[]>(() => loadSkillPresets());
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => loadUiPrefs());
   const [usageRecords, setUsageRecords] = useState<ApiUsageRecord[]>(() => loadUsageRecords());
   const [replyTo, setReplyTo] = useState<ReplyQuoteRef | null>(null);
@@ -218,6 +226,10 @@ export default function App() {
   const [isUsageModalOpen, setIsUsageModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [bridgeModalState, setBridgeModalState] = useState<{ open: boolean; draftPrompt: string }>({
+    open: false,
+    draftPrompt: '',
+  });
   const [studioSettingsModal, setStudioSettingsModal] = useState<{
     open: boolean;
     tab: 'display' | 'notifications' | 'system';
@@ -227,6 +239,13 @@ export default function App() {
     undo?: () => void;
   } | null>(null);
   const reparseToastTimerRef = useRef<number | null>(null);
+  const [completionToast, setCompletionToast] = useState<{
+    title: string;
+    body: string;
+    teamId: string;
+    sessionId: string;
+  } | null>(null);
+  const completionToastTimerRef = useRef<number | null>(null);
   const [handbookState, setHandbookState] = useState<{ open: boolean; topic?: string }>({
     open: false,
   });
@@ -245,8 +264,10 @@ export default function App() {
   const [attachedSnippet, setAttachedSnippet] = useState<SelectionSnippet | null>(null);
   const [chatFocusCounter, setChatFocusCounter] = useState(0);
 
-  // Live Streaming States
+  // Live Streaming & Compaction States
   const [isGenerating, setIsGenerating] = useState(false);
+  const [continuingMessageId, setContinuingMessageId] = useState<string | null>(null);
+  const [isCompactingMemory, setIsCompactingMemory] = useState(false);
   const [streamingMessages, setStreamingMessages] = useState<ChatMessage[]>([]);
   const [activeSpeaker, setActiveSpeaker] = useState<{
     speaker: string;
@@ -317,6 +338,10 @@ export default function App() {
   }, [skills]);
 
   useEffect(() => {
+    saveSkillPresets(skillPresets);
+  }, [skillPresets]);
+
+  useEffect(() => {
     saveUsageRecords(usageRecords);
   }, [usageRecords]);
 
@@ -343,6 +368,7 @@ export default function App() {
     activeRequestRef.current = null;
     setStreamingMessages([]);
     setActiveSpeaker(null);
+    setContinuingMessageId(null);
     setIsGenerating(false);
   }, [resetAutoDebateState]);
 
@@ -423,6 +449,12 @@ export default function App() {
     );
     return found || activeWorkspace.sessions[0] || createNewChatSession(activeTeam.name);
   }, [activeWorkspace, activeTeam.name]);
+
+  // Per-chat saved active skill IDs (automatically remembered per session)
+  const activeSkillIds = useMemo(
+    () => activeSession.activeSkillIds ?? [],
+    [activeSession.activeSkillIds]
+  );
 
   const selectedContextFiles = useMemo(() => {
     if (activeWorkspace.contextFileIds === null || activeWorkspace.contextFileIds === undefined) {
@@ -510,6 +542,8 @@ export default function App() {
       apiKey: preset.apiKey,
       selectedModel: preset.selectedModel,
       syncedModels: preset.syncedModels.length > 0 ? preset.syncedModels : prev.syncedModels,
+      directBrowserStream: Boolean(preset.directBrowserStream),
+      reasoningEffort: preset.reasoningEffort || 'default',
       lastTestedAt: preset.lastTestedAt,
       lastTestStatus: preset.lastTestStatus,
       lastTestLatencyMs: preset.lastTestLatencyMs,
@@ -519,11 +553,41 @@ export default function App() {
     }));
   };
 
-  // Skills CRUD & Toggle
+  const handleChangeReasoningEffort = (effort: ReasoningEffort) => {
+    setApiSettings((prev) => ({
+      ...prev,
+      reasoningEffort: effort,
+      presets: prev.presets?.map((p) =>
+        p.id === prev.activePresetId ? { ...p, reasoningEffort: effort } : p
+      ),
+    }));
+  };
+
+  // Per-Chat Skills & Saved Skill Presets CRUD
   const handleToggleSkill = (skillId: string) => {
-    setActiveSkillIds((prev) =>
-      prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId]
-    );
+    updateSession(activeTeam.id, activeSession.id, (sess) => {
+      const current = sess.activeSkillIds ?? [];
+      const next = current.includes(skillId)
+        ? current.filter((id) => id !== skillId)
+        : [...current, skillId];
+      return { ...sess, activeSkillIds: next };
+    });
+  };
+
+  const handleApplySkillPreset = (skillIds: string[]) => {
+    const validIds = skillIds.filter((id) => skills.some((s) => s.id === id));
+    updateSession(activeTeam.id, activeSession.id, (sess) => ({
+      ...sess,
+      activeSkillIds: validIds,
+    }));
+  };
+
+  const handleSaveSkillPreset = (preset: SkillPreset) => {
+    setSkillPresets((prev) => [preset, ...prev]);
+  };
+
+  const handleDeleteSkillPreset = (presetId: string) => {
+    setSkillPresets((prev) => prev.filter((p) => p.id !== presetId));
   };
 
   const handleSaveSkill = (skill: SkillItem) => {
@@ -536,7 +600,10 @@ export default function App() {
 
   const handleDeleteSkill = (skillId: string) => {
     setSkills((prev) => prev.filter((s) => s.id !== skillId));
-    setActiveSkillIds((prev) => prev.filter((id) => id !== skillId));
+    updateSession(activeTeam.id, activeSession.id, (sess) => ({
+      ...sess,
+      activeSkillIds: (sess.activeSkillIds ?? []).filter((id) => id !== skillId),
+    }));
   };
 
   const handleImportSkills = (imported: SkillItem[]) => {
@@ -962,6 +1029,9 @@ export default function App() {
       branchedFromPreview: preview,
       messages: clonedMessages,
       turnVariants: {},
+      activeSkillIds: sourceSession.activeSkillIds ? [...sourceSession.activeSkillIds] : [],
+      compactedMemory: sourceSession.compactedMemory,
+      compactedUpToCount: sourceSession.compactedUpToCount,
     };
   };
 
@@ -1413,6 +1483,7 @@ export default function App() {
 
   // 1-Click Meeting Minutes Generator
   const handleRunMeetingMinutes = async () => {
+    unlockNotificationAudio();
     setMinutesModalOpen(true);
     if (!isBackendConfigured) {
       setMinutesError('กรุณาตั้งค่า API Key หรือ Proxy Backend ก่อนสรุปรายงานการประชุม');
@@ -1480,10 +1551,29 @@ export default function App() {
     const isInBackground =
       typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
 
+    // Play chime + gentle Android haptic vibrate
     if (prefs.notifySound !== false && (isInBackground || prefs.notifySoundWhenFocused !== false)) {
       playNotificationChime(prefs.notifyTone || 'soft-chime', prefs.notifyVolume ?? 70);
     }
 
+    // Show reliable in-app completion banner whenever focused (or when user returns)
+    if (prefs.notifyBannerWhenFocused !== false) {
+      if (completionToastTimerRef.current) {
+        window.clearTimeout(completionToastTimerRef.current);
+      }
+      setCompletionToast({
+        title: params.title,
+        body: params.body,
+        teamId: params.teamId,
+        sessionId: params.sessionId,
+      });
+      completionToastTimerRef.current = window.setTimeout(() => {
+        setCompletionToast(null);
+        completionToastTimerRef.current = null;
+      }, 5500);
+    }
+
+    // Fire OS/PWA Notification via Service Worker when backgrounded (or if permission granted)
     if (isInBackground) {
       unreadBackgroundCountRef.current += 1;
       lastNotifiedTargetRef.current = {
@@ -1494,7 +1584,7 @@ export default function App() {
       void sendStudioNotification({
         title: params.title,
         body: params.body,
-        tag: params.tag,
+        tag: `${params.tag}-${Date.now()}`,
         onFocus: () => {
           setActiveTeamId(params.teamId);
           updateWorkspace(params.teamId, (ws) => ({
@@ -1525,6 +1615,9 @@ export default function App() {
     suppressAbortError?: boolean;
     ensureTrailingMessage?: ChatMessage;
   }): Promise<'completed' | 'interjected' | 'aborted' | 'error'> => {
+    // Unlock Web Audio synchronously within user click gesture so completion sound works reliably
+    unlockNotificationAudio();
+
     const targetTeam = activeTeam;
     const targetTeamId = targetTeam.id;
     const targetSessionId = options.overrideSessionId || activeSession.id;
@@ -1562,7 +1655,8 @@ export default function App() {
       historyForPrompt = [...historyForPrompt, options.ensureTrailingMessage];
     }
 
-    const activeSkillsList = skills.filter((s) => activeSkillIds.includes(s.id));
+    const sessionSkillIds = latestSessBefore.activeSkillIds ?? [];
+    const activeSkillsList = skills.filter((s) => sessionSkillIds.includes(s.id));
 
     if (!options.isContinueDebate && !options.skipAppendUserMessage && options.userText) {
       const userMsg: ChatMessage = {
@@ -1623,11 +1717,15 @@ export default function App() {
         presetName: activeApiPreset?.name || 'Primary',
         sessionId: targetSessionId,
         fallbackPreset: fallbackApiPreset,
+        directBrowserStream: Boolean(apiSettings.directBrowserStream),
+        reasoningEffort: apiSettings.reasoningEffort || 'default',
         engineMode,
         fileIntentMode,
         workshopPhase: latestWs.workshopPhase || 'free',
         team: targetTeam,
         history: historyForPrompt,
+        compactedMemory: latestSessBefore.compactedMemory,
+        compactedUpToCount: latestSessBefore.compactedUpToCount,
         files: contextFiles,
         bible: latestWs.bible || [],
         userPrompt: options.userText || '',
@@ -1655,6 +1753,7 @@ export default function App() {
                 role: matched?.role || m.role,
                 color: matched?.color || 'sky',
                 content: m.content,
+                thoughts: m.thoughts,
                 timestamp: now,
                 turnGroupId,
                 modelUsed: m.modelUsed,
@@ -1785,6 +1884,7 @@ export default function App() {
           role: matchedMember?.role || item.role,
           color: matchedMember?.color || 'sky',
           content: item.content,
+          thoughts: item.thoughts,
           timestamp: Date.now() + idx,
           turnGroupId,
           modelUsed: item.modelUsed,
@@ -2207,17 +2307,427 @@ export default function App() {
     }
   };
 
-  const handleContinueTruncated = (msg: ChatMessage) => {
+  // Seamless In-Place Continue: stitches continuation directly onto the tail of the truncated bubble
+  const handleContinueTruncated = async (msg: ChatMessage) => {
     if (isGenerating || autoDebate.active) return;
-    const matchedMember = activeTeam.members.find(
+    unlockNotificationAudio();
+
+    const targetTeam = activeTeam;
+    const targetTeamId = targetTeam.id;
+    const targetSessionId = activeSession.id;
+    if (!isBackendConfigured) {
+      setIsApiModalOpen(true);
+      return;
+    }
+
+    const matchedMember = targetTeam.members.find(
       (m) => m.name.toLowerCase() === msg.speaker.toLowerCase()
     );
-    const tailSnippet = msg.content.slice(-260).trim();
-    executeTeamTurn({
-      summonedMemberId: matchedMember?.id,
-      skipAppendUserMessage: true,
-      customDirective: `[CONTINUE TRUNCATED OUTPUT] ข้อความล่าสุดของ ${msg.speaker} ถูกตัดจบกลางคันก่อนครบตรงช่วงนี้:\n"""\n${tailSnippet}\n"""\nกรุณาเขียนต่อจากจุดที่ค้างไว้นั้นทันทีโดยไม่ต้องทวนข้อความก่อนหน้า และปิดท้ายเนื้อหาให้สมบูรณ์ครบถ้วน`,
+    const originalContent = msg.content;
+    const tailSnippet = originalContent.slice(-340).trim();
+    const latestWs = workspacesRef.current[targetTeamId] || activeWorkspace;
+    const latestSess =
+      latestWs.sessions.find((s) => s.id === targetSessionId) || activeSession;
+    const contextFiles =
+      latestWs.contextFileIds === null || latestWs.contextFileIds === undefined
+        ? latestWs.files
+        : latestWs.files.filter((f) => latestWs.contextFileIds?.includes(f.id));
+    const activeSkillsList = skills.filter((s) =>
+      (latestSess.activeSkillIds ?? []).includes(s.id)
+    );
+
+    setIsGenerating(true);
+    setContinuingMessageId(msg.id);
+    setStreamingMessages([]);
+    setActiveSpeaker({
+      speaker: matchedMember?.name || msg.speaker,
+      role: matchedMember?.role || msg.role,
+      modelUsed: apiSettings.selectedModel,
     });
+    void acquireGenerationWakeLock();
+    activeRequestRef.current?.abort();
+    const controller = new AbortController();
+    activeRequestRef.current = controller;
+
+    try {
+      const result = await runTeamStreamTurn({
+        provider: apiSettings.provider,
+        baseUrl: apiSettings.baseUrl,
+        apiKey: apiSettings.apiKey,
+        defaultModel: apiSettings.selectedModel,
+        presetName: activeApiPreset?.name || 'Primary',
+        sessionId: targetSessionId,
+        fallbackPreset: fallbackApiPreset,
+        directBrowserStream: Boolean(apiSettings.directBrowserStream),
+        reasoningEffort: apiSettings.reasoningEffort || 'default',
+        engineMode: 'xml-stream',
+        fileIntentMode,
+        workshopPhase: latestWs.workshopPhase || 'free',
+        team: targetTeam,
+        history: latestSess.messages,
+        compactedMemory: latestSess.compactedMemory,
+        compactedUpToCount: latestSess.compactedUpToCount,
+        files: contextFiles,
+        bible: latestWs.bible || [],
+        userPrompt: '',
+        activeSkills: activeSkillsList,
+        summonedMemberId: matchedMember?.id,
+        customDirective: `[SEAMLESS IN-PLACE CONTINUATION] ข้อความก่อนหน้าของคุณ (${msg.speaker}) ถูกตัดจบกลางคันตรงช่วงท้ายนี้พอดี:\n"""\n${tailSnippet}\n"""\nกฎเหล็ก:\n1) เขียนต่อจากอักขระสุดท้ายที่ค้างอยู่ทันที! ห้ามทวนประโยคเดิม ห้ามขึ้นหัวข้อ "(ต่อจากเดิม)" ห้ามทักทายใหม่\n2) หากค้างอยู่ในตาราง, โค้ดบล็อก หรือรายการข้อ ให้สานต่อโครงสร้างเดิมให้จบสมบูรณ์และปิดท้ายให้เรียบร้อย`,
+        signal: controller.signal,
+        onUsageRecord: handleRecordUsage,
+        onProgress: (progress) => {
+          setActiveSpeaker(progress.activeSpeaker);
+          const streamedAdd = progress.messages.map((m) => m.content).join('\n\n');
+          if (!streamedAdd.trim()) return;
+          const mergedLive = stitchContinuationText(originalContent, streamedAdd);
+          updateSession(targetTeamId, targetSessionId, (sess) => ({
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === msg.id ? { ...m, content: mergedLive } : m
+            ),
+          }));
+        },
+      });
+
+      const additionText = result.messages.map((m) => m.content).join('\n\n').trim();
+      const finalStitched = additionText
+        ? stitchContinuationText(originalContent, additionText)
+        : originalContent;
+      const newMetrics = result.messages[result.messages.length - 1]?.metrics;
+
+      // Apply any fileOps / proposals / bibleUpserts emitted in the continuation tail
+      const currentFiles = workspacesRef.current[targetTeamId]?.files ?? [];
+      const aiAuthor = `${msg.speaker} (${targetTeam.name})`;
+      const directApplyOps: AIFileOperation[] = [];
+      const stagedProposals: PendingFileProposal[] = [];
+
+      if (fileIntentMode !== 'chat-only' && result.fileOps.length > 0) {
+        for (let i = 0; i < result.fileOps.length; i++) {
+          const op = result.fileOps[i];
+          if (
+            fileIntentMode === 'auto-apply' ||
+            (fileIntentMode === 'auto' && op.mode === 'apply')
+          ) {
+            directApplyOps.push(op);
+          } else {
+            stagedProposals.push({
+              id: `prop-cont-${Date.now()}-${i}`,
+              filename: op.filename,
+              action: op.action,
+              summary: op.summary,
+              content: op.content,
+              patches: op.patches,
+              author: aiAuthor,
+              status: 'pending',
+            });
+          }
+        }
+      }
+
+      const engineResult =
+        directApplyOps.length > 0
+          ? applyAIFileOperations(currentFiles, directApplyOps, aiAuthor)
+          : { nextFiles: currentFiles, appliedOps: [], focusFileId: null };
+
+      if (directApplyOps.length > 0) {
+        updateWorkspace(targetTeamId, (ws) => ({
+          ...ws,
+          files: engineResult.nextFiles,
+          activeFileId: engineResult.focusFileId || ws.activeFileId,
+        }));
+      }
+
+      updateSession(targetTeamId, targetSessionId, (sess) => ({
+        ...sess,
+        updatedAt: Date.now(),
+        messages: sess.messages.map((m) => {
+          if (m.id !== msg.id) return m;
+          const prevMetrics = m.metrics;
+          const mergedMetrics = newMetrics
+            ? {
+                ...newMetrics,
+                latencyMs: (prevMetrics?.latencyMs || 0) + newMetrics.latencyMs,
+                outputTokens: (prevMetrics?.outputTokens || 0) + newMetrics.outputTokens,
+                totalTokens: (prevMetrics?.totalTokens || 0) + newMetrics.outputTokens,
+                truncated: Boolean(newMetrics.truncated),
+                truncationReason: newMetrics.truncationReason,
+              }
+            : prevMetrics
+            ? { ...prevMetrics, truncated: false, truncationReason: undefined }
+            : undefined;
+          return {
+            ...m,
+            content: finalStitched,
+            metrics: mergedMetrics,
+            decisions:
+              result.decisions.length > 0
+                ? [...(m.decisions || []), ...result.decisions]
+                : m.decisions,
+            proposals:
+              stagedProposals.length > 0
+                ? [...(m.proposals || []), ...stagedProposals]
+                : m.proposals,
+            fileOps:
+              engineResult.appliedOps.length > 0
+                ? [...(m.fileOps || []), ...engineResult.appliedOps]
+                : m.fileOps,
+          };
+        }),
+      }));
+
+      notifyBackgroundCompletion({
+        title: `${msg.speaker} ต่อข้อความเสร็จแล้ว`,
+        body: `ต่อเนียนเข้าบับเบิลเดิมเรียบร้อยใน "${latestSess.title}"`,
+        tag: `continue-${msg.id}`,
+        teamId: targetTeamId,
+        sessionId: targetSessionId,
+        eventType: 'teamReply',
+      });
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        const errMsg = err instanceof Error ? err.message : 'ไม่สามารถต่อข้อความได้';
+        updateSession(targetTeamId, targetSessionId, (sess) => ({
+          ...sess,
+          messages: [
+            ...sess.messages,
+            {
+              id: `err-cont-${Date.now()}`,
+              senderType: 'system',
+              speaker: 'Studio',
+              content: `ต่อข้อความไม่สำเร็จ: ${errMsg}`,
+              timestamp: Date.now(),
+              isError: true,
+            },
+          ],
+        }));
+      }
+    } finally {
+      setContinuingMessageId(null);
+      setActiveSpeaker(null);
+      setIsGenerating(false);
+      void releaseGenerationWakeLock();
+    }
+  };
+
+  // 1-Click External Bridge (Gemini Pro / Claude Pro/Max) Reply Importer
+  const handleImportBridgeReply = (
+    rawReply: string,
+    target: ExternalBridgeTarget,
+    userPromptUsed: string
+  ) => {
+    const targetTeam = activeTeam;
+    const targetTeamId = targetTeam.id;
+    const targetSessionId = activeSession.id;
+    const now = Date.now();
+    const activeMembers = targetTeam.members.filter((m) => !m.muted);
+    const lead = activeMembers[0] || targetTeam.members[0];
+    const fallbackSpeaker = {
+      speaker: lead?.name || 'AI',
+      role: lead?.role || '',
+    };
+
+    const parsed = parseStreamingOutput(
+      rawReply,
+      fallbackSpeaker,
+      true,
+      targetTeam.members,
+      activeMembers.length >= 2
+    );
+
+    const modelBadge = target === 'claude' ? 'Claude Bridge' : 'Gemini Pro Bridge';
+    const turnGroupId = `bridge-${now}-${Math.random().toString(36).slice(2, 6)}`;
+    const aiAuthor = `${parsed.messages[parsed.messages.length - 1]?.speaker || fallbackSpeaker.speaker} (${modelBadge})`;
+
+    const currentFiles = workspacesRef.current[targetTeamId]?.files ?? [];
+    const directApplyOps: AIFileOperation[] = [];
+    const stagedProposals: PendingFileProposal[] = [];
+
+    if (fileIntentMode !== 'chat-only' && parsed.fileOps.length > 0) {
+      for (let i = 0; i < parsed.fileOps.length; i++) {
+        const op = parsed.fileOps[i];
+        if (
+          fileIntentMode === 'auto-apply' ||
+          (fileIntentMode === 'auto' && op.mode === 'apply')
+        ) {
+          directApplyOps.push(op);
+        } else {
+          stagedProposals.push({
+            id: `prop-bridge-${now}-${i}`,
+            filename: op.filename,
+            action: op.action,
+            summary: op.summary,
+            content: op.content,
+            patches: op.patches,
+            author: aiAuthor,
+            status: 'pending',
+          });
+        }
+      }
+    }
+
+    const engineResult =
+      directApplyOps.length > 0
+        ? applyAIFileOperations(currentFiles, directApplyOps, aiAuthor)
+        : { nextFiles: currentFiles, appliedOps: [], focusFileId: null };
+
+    if (directApplyOps.length > 0) {
+      updateWorkspace(targetTeamId, (ws) => ({
+        ...ws,
+        files: engineResult.nextFiles,
+        activeFileId: engineResult.focusFileId || ws.activeFileId,
+      }));
+    }
+
+    // Auto-apply <bible_upsert>
+    const appliedBibleUpdates: AppliedBibleUpdate[] = [];
+    if (parsed.bibleUpserts.length > 0) {
+      const nextBible = [...(workspacesRef.current[targetTeamId]?.bible || [])];
+      for (let bIdx = 0; bIdx < parsed.bibleUpserts.length; bIdx++) {
+        const upsert = parsed.bibleUpserts[bIdx];
+        const normTitle = upsert.title.trim().toLowerCase();
+        if (!normTitle || !upsert.content.trim()) continue;
+        const existingIdx = nextBible.findIndex(
+          (b) => b.title.trim().toLowerCase() === normTitle
+        );
+        if (existingIdx >= 0) {
+          const item = nextBible[existingIdx];
+          nextBible[existingIdx] = {
+            ...item,
+            category: upsert.category || item.category,
+            content: upsert.content.trim(),
+            sourceSpeaker: aiAuthor,
+            enabled: true,
+          };
+          appliedBibleUpdates.push({
+            id: item.id,
+            title: item.title,
+            category: upsert.category || item.category,
+            isUpdate: true,
+          });
+        } else {
+          const newId = `bible-bridge-${now}-${bIdx}`;
+          const newItem: ProjectBibleItem = {
+            id: newId,
+            title: upsert.title.trim(),
+            content: upsert.content.trim(),
+            category: upsert.category || 'core',
+            sourceSpeaker: aiAuthor,
+            enabled: true,
+            createdAt: now + bIdx,
+          };
+          nextBible.unshift(newItem);
+          appliedBibleUpdates.push({
+            id: newId,
+            title: newItem.title,
+            category: newItem.category,
+            isUpdate: false,
+          });
+        }
+      }
+      if (appliedBibleUpdates.length > 0) {
+        updateWorkspace(targetTeamId, (ws) => ({ ...ws, bible: nextBible }));
+      }
+    }
+
+    const newMessages: ChatMessage[] = [];
+    if (userPromptUsed.trim()) {
+      newMessages.push({
+        id: `user-bridge-${now}`,
+        senderType: 'user',
+        speaker: 'User',
+        content: userPromptUsed.trim(),
+        timestamp: now,
+      });
+    }
+
+    const parsedMsgs =
+      parsed.messages.length > 0
+        ? parsed.messages
+        : [{ speaker: fallbackSpeaker.speaker, role: fallbackSpeaker.role, content: rawReply.trim() }];
+
+    parsedMsgs.forEach((item, idx) => {
+      if (!item.content.trim()) return;
+      const matched = targetTeam.members.find(
+        (m) => m.name.toLowerCase() === item.speaker.toLowerCase()
+      );
+      const isLast = idx === parsedMsgs.length - 1;
+      newMessages.push({
+        id: `agent-bridge-${now}-${idx}`,
+        senderType: 'agent',
+        speaker: matched?.name || item.speaker,
+        role: matched?.role || item.role,
+        color: matched?.color || 'sky',
+        content: item.content,
+        timestamp: now + idx + 1,
+        turnGroupId,
+        modelUsed: modelBadge,
+        decisions: isLast && parsed.decisions.length > 0 ? parsed.decisions : undefined,
+        proposals: isLast && stagedProposals.length > 0 ? stagedProposals : undefined,
+        fileOps:
+          isLast && engineResult.appliedOps.length > 0 ? engineResult.appliedOps : undefined,
+        bibleUpdates:
+          isLast && appliedBibleUpdates.length > 0 ? appliedBibleUpdates : undefined,
+      });
+    });
+
+    updateSession(targetTeamId, targetSessionId, (sess) => ({
+      ...sess,
+      updatedAt: now,
+      messages: [...sess.messages, ...newMessages],
+    }));
+
+    showReparseFeedback(
+      `นำเข้าคำตอบจาก ${modelBadge} สำเร็จ (${parsedMsgs.length} บับเบิล${
+        stagedProposals.length + engineResult.appliedOps.length > 0
+          ? ` · ${stagedProposals.length + engineResult.appliedOps.length} ไฟล์`
+          : ''
+      })`
+    );
+  };
+
+  // Smart Memory Compaction for Long Chats
+  const handleCompactMemory = async () => {
+    if (isCompactingMemory || isGenerating) return;
+    const targetTeamId = activeTeam.id;
+    const targetSessionId = activeSession.id;
+    const msgs = activeSession.messages.filter((m) => m.senderType !== 'system' && !m.isError);
+    if (msgs.length < 4) {
+      showReparseFeedback('แชทนี้ยังสั้นอยู่ ยังไม่จำเป็นต้องย่อความจำ');
+      return;
+    }
+
+    setIsCompactingMemory(true);
+    try {
+      const summary = await compactSessionHistory({
+        provider: apiSettings.provider,
+        baseUrl: apiSettings.baseUrl,
+        apiKey: apiSettings.apiKey,
+        model: apiSettings.selectedModel,
+        presetName: activeApiPreset?.name || 'Primary',
+        teamName: activeTeam.name,
+        messages: activeSession.messages,
+        existingMemory: activeSession.compactedMemory,
+        onUsageRecord: handleRecordUsage,
+      });
+      const compactedCount = Math.max(activeSession.messages.length - 8, 1);
+      updateSession(targetTeamId, targetSessionId, (sess) => ({
+        ...sess,
+        compactedMemory: summary,
+        compactedUpToCount: compactedCount,
+      }));
+      showReparseFeedback(`ย่อความจำแชทเรียบร้อย (${compactedCount} ข้อความแรก) ช่วยลด Token และตอบไวขึ้น!`);
+    } finally {
+      setIsCompactingMemory(false);
+    }
+  };
+
+  const handleClearCompactedMemory = () => {
+    updateSession(activeTeam.id, activeSession.id, (sess) => ({
+      ...sess,
+      compactedMemory: undefined,
+      compactedUpToCount: undefined,
+    }));
+    showReparseFeedback('ล้างความจำบีบอัดแล้ว (กลับไปส่งประวัติแชทปกติ)');
   };
 
   const handleSelectDecisionOption = (
@@ -2313,7 +2823,16 @@ export default function App() {
       uiPrefs={uiPrefs}
       apiPresets={apiSettings.presets || []}
       activeApiPresetId={apiSettings.activePresetId}
+      reasoningEffort={apiSettings.reasoningEffort || 'default'}
+      continuingMessageId={continuingMessageId}
+      isCompactingMemory={isCompactingMemory}
       onSelectApiPreset={handleSelectApiPreset}
+      onChangeReasoningEffort={handleChangeReasoningEffort}
+      onOpenExternalBridge={(draft = '') =>
+        setBridgeModalState({ open: true, draftPrompt: draft })
+      }
+      onCompactMemory={handleCompactMemory}
+      onClearCompactedMemory={handleClearCompactedMemory}
       onUpdateUiPrefs={(patch) => setUiPrefs((prev) => ({ ...prev, ...patch }))}
       onToggleSkill={handleToggleSkill}
       onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
@@ -2533,11 +3052,33 @@ export default function App() {
         isOpen={isSkillsModalOpen}
         skills={skills}
         activeSkillIds={activeSkillIds}
+        activeSessionTitle={activeSession.title}
+        skillPresets={skillPresets}
         onToggleSkill={handleToggleSkill}
+        onApplySkillPreset={handleApplySkillPreset}
+        onSaveSkillPreset={handleSaveSkillPreset}
+        onDeleteSkillPreset={handleDeleteSkillPreset}
         onSaveSkill={handleSaveSkill}
         onDeleteSkill={handleDeleteSkill}
         onImportSkills={handleImportSkills}
         onClose={() => setIsSkillsModalOpen(false)}
+      />
+
+      <ExternalBridgeModal
+        key={bridgeModalState.open ? `bridge-open-${activeSession.id}` : 'bridge-closed'}
+        isOpen={bridgeModalState.open}
+        team={activeTeam}
+        history={activeSession.messages}
+        files={selectedContextFiles}
+        bible={activeWorkspace.bible || []}
+        activeSkills={skills.filter((s) => activeSkillIds.includes(s.id))}
+        workshopPhase={activeWorkspace.workshopPhase || 'free'}
+        fileIntentMode={fileIntentMode}
+        compactedMemory={activeSession.compactedMemory}
+        compactedUpToCount={activeSession.compactedUpToCount}
+        initialPrompt={bridgeModalState.draftPrompt}
+        onImportReply={handleImportBridgeReply}
+        onClose={() => setBridgeModalState({ open: false, draftPrompt: '' })}
       />
 
       <UsageStatsModal
@@ -2606,10 +3147,42 @@ export default function App() {
           else if (action === 'bible') setIsBibleModalOpen(true);
           else if (action === 'export') setIsExportModalOpen(true);
           else if (action === 'usage') setIsUsageModalOpen(true);
+          else if (action === 'bridge') setBridgeModalState({ open: true, draftPrompt: '' });
         }}
       />
 
-      {/* Zero-Token Re-parse Feedback Toast with Undo */}
+      {/* In-App Completion Notification Banner (ensures users never miss finished turns on mobile/desktop) */}
+      {completionToast && (
+        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 rounded-xl border border-emerald-500/45 bg-[#0F172A]/95 px-3.5 py-2.5 text-xs text-slate-100 shadow-2xl backdrop-blur-md max-w-[92vw] sm:max-w-md animate-message-enter">
+          <BellRing className="h-4 w-4 text-emerald-400 shrink-0" />
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTeamId(completionToast.teamId);
+              updateWorkspace(completionToast.teamId, (ws) => ({
+                ...ws,
+                activeSessionId: completionToast.sessionId,
+              }));
+              setMobilePane('chat');
+              setCompletionToast(null);
+            }}
+            className="min-w-0 flex-1 text-left"
+          >
+            <div className="font-semibold text-emerald-200 truncate">{completionToast.title}</div>
+            <div className="text-[11px] text-slate-300 truncate">{completionToast.body}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompletionToast(null)}
+            aria-label="ปิดป้ายแจ้งเตือน"
+            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 shrink-0"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Zero-Token Re-parse / Action Feedback Toast with Undo */}
       {reparseToast && (
         <div className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 rounded-xl border border-emerald-500/40 bg-[#0F172A]/95 px-3.5 py-2 text-xs text-slate-100 shadow-2xl backdrop-blur-md max-w-[92vw]">
           <span className="text-emerald-200 truncate">{reparseToast.message}</span>
