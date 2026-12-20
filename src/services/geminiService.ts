@@ -1,4 +1,5 @@
 import {
+  AIBibleUpsert,
   AIFileOperation,
   AgentMember,
   ApiPreset,
@@ -271,6 +272,12 @@ const DECISION_TAG_GUIDE = `การ์ดเปรียบเทียบท�
 </option>
 </decision>`;
 
+const BIBLE_UPSERT_TAG_GUIDE = `อัปเดต Project Bible อัตโนมัติ (<bible_upsert>):
+- เมื่อเปิดใช้สกิล /bible-curator หรือผู้ใช้สั่งให้จดจำ/อัปเดตข้อตกลงสำคัญลง Project Bible ให้แนบแท็ก <bible_upsert> ท้ายเทิร์นได้ (ระบบจะบันทึกหรืออัปเดตหัวข้อซ้ำลง Project Bible ให้อัตโนมัติ):
+<bible_upsert category="core|decision|lore|tech|constraint|note" title="หัวข้อสั้นชัดไม่เกิน 45 ตัวอักษร">
+สรุปสาระสำคัญ กฎเหล็ก หรือสเปกที่ทีมตกลงร่วมกันและต้องยึดถือข้ามแชท
+</bible_upsert>`;
+
 function buildSkillsDirectiveSection(activeSkills?: SkillItem[]): string {
   if (!activeSkills || activeSkills.length === 0) return '';
   return `\n\n=== ACTIVE STUDIO SKILLS (คำสั่งพิเศษที่ผู้ใช้เปิดใช้งานในรอบนี้ — ต้องปฏิบัติตามอย่างเคร่งครัด) ===\n${activeSkills
@@ -298,12 +305,17 @@ function buildXmlStreamSystemInstruction(
 
   const phaseMeta = WORKSHOP_PHASES.find((p) => p.id === workshopPhase) || WORKSHOP_PHASES[0];
 
+  const hasLargeRoster = activeMembers.length >= 4;
+  const pacingHint = hasLargeRoster
+    ? `\n   - **การคุมความยาวกันถูกตัดจบ (สำคัญมาก!):** ทีมนี้มีสมาชิก ${activeMembers.length} คน — ให้เลือก 3–4 คนที่ตรงประเด็นที่สุด (หรือพูดครบแบบกระชับคมชัด คนละ 120–260 คำ) เพื่อให้จบเทิร์นอย่างสมบูรณ์ครบถ้วนและไม่โดนตัดกลางประโยคเพราะติดเพดาน Output Token`
+    : '';
+
   const mentionRule =
     mentionedNames && mentionedNames.length > 0
       ? `2. **กฎการ @Mention (สำคัญมาก)**: ผู้ใช้ระบุเรียกเจาะจงถึง **${mentionedNames.join(', ')}** — ให้เฉพาะตัวละครที่ถูก @Mention ออกมาตอบ วิเคราะห์เจาะลึก หรือถกเถียงกันเองอย่างเต็มที่ (สามารถส่งหลายข้อความโต้ตอบกันได้) โดยไม่จำเป็นต้องให้สมาชิกอื่นที่ไม่ได้ถูกเรียกพูดแทรก ยกเว้นจำเป็นจริงๆ`
-      : `2. **ครบทุกคน + พูดซ้ำและถกเถียงหลายจังหวะได้อย่างอิสระ**:
-   - สมาชิกที่ Active ทุกคน (${activeMembers.map((m) => m.name).join(', ')}) ต้องมีส่วนร่วม (ห้ามให้สมาชิกที่ Mute พูด)
-   - **ตัวละครเดิมสามารถส่งหลายข้อความติดกัน หรือย้อนกลับมาโต้เถียง/ตอบกลับเพื่อนร่วมทีมได้หลายรอบในเทิร์นเดียว!** (แนะนำให้มีจังหวะโต้ตอบกันจริง 5–10 ข้อความเมื่อเป็นโจทย์ออกแบบหรือถกเถียง)`;
+      : `2. **แยกบทพูดของแต่ละตัวละครชัดเจน + ถกเถียงกันจริง**:
+   - สมาชิกที่ Active ในทีมนี้คือ: ${activeMembers.map((m) => m.name).join(', ')} (ห้ามให้สมาชิกที่ Mute พูด)
+   - ตัวละครเดิมสามารถย้อนกลับมาโต้เถียง/ตอบกลับเพื่อนร่วมทีมได้ในเทิร์นเดียว แต่ **ต้องแยกเป็นแท็ก \`<message>\` ใหม่ทุกครั้งที่เปลี่ยนคนพูด**${pacingHint}`;
 
   return `คุณคือระบบห้องระดมสมองและสตูดิโอออกแบบเชิงลึกแบบ Multi-Agent สำหรับทีม "${team.name}"
 สมาชิกที่เปิดเสียง (Active) ในรอบนี้มี ${activeMembers.length} คน:
@@ -314,9 +326,9 @@ ${memberRoster}
 ${phaseMeta.directive}${buildSkillsDirectiveSection(activeSkills)}
 
 === กติกาความลึก สไตล์ Markdown และการถกเถียง (สำคัญมากที่สุด!) ===
-1. **ห้ามตอบสั้นทื่อหรือสรุปขอไปทีเด็ดขาด!**
-   - แต่ละข้อความของตัวละครสามารถเขียนได้ยาว อิสระ เต็มรูปแบบ **Rich Markdown** เหมือนแชท AI ระดับเรือธง: ใช้หัวข้อ \`## / ###\`, เว้นบรรทัดเป็นย่อหน้าชัดเจน, รายการเรียงข้อ (\`1.\`, \`-\`), ตารางเปรียบเทียบ Markdown (\`| ... | ... |\`), แผนภาพสด \`\`\`mermaid ... \`\`\`, Blockquote (\`>\`), หรือ Code Block (\`\`\`...\`\`\`) ได้เต็มที่ตามเนื้อหา
-   - วิเคราะห์เจาะลึกให้เหตุผลเป็นรูปธรรม ยกตัวอย่างจริง ตัวเลข สถานการณ์จำลอง หรือโครงร่างที่จับต้องได้ ไม่ใช่แค่คำชมกลวงๆ
+1. **วิเคราะห์ให้คม มีสาระ และเป็นโครงสร้างอ่านง่าย:**
+   - ใช้ **Rich Markdown** เต็มรูปแบบ: หัวข้อ \`## / ###\`, รายการ (\`1.\`, \`-\`), ตาราง Markdown, แผนภาพ \`\`\`mermaid ... \`\`\`, โค้ด UI \`\`\`html ... \`\`\` (พร้อม Tailwind CSS เมื่อต้องออกแบบหน้าจอ) ได้เต็มที่
+   - เจาะประเด็นเป็นรูปธรรม ยกตัวอย่างจริง ตัวเลข หรือโครงร่างที่จับต้องได้ ไม่ชมลอยๆ
 ${mentionRule}
 3. **ใช้ภาษาเดียวกับผู้ใช้** (หากผู้ใช้พิมพ์ภาษาไทย ให้คุยเป็นภาษาไทยที่ลื่นไหล มีบุคลิกและน้ำเสียงต่างกันชัดในแต่ละคน)
 
@@ -324,11 +336,13 @@ ${getFileOpsInstruction(fileIntentMode)}
 
 ${DECISION_TAG_GUIDE}
 
+${BIBLE_UPSERT_TAG_GUIDE}
+
 === รูปแบบเอาต์พุตบังคับ (XML Tag Stream — กฎเหล็กเด็ดขาด!) ===
-- **ห้ามรวมคำพูดของหลายคนไว้ในข้อความเดียวเด็ดขาด!**
-- ทุกครั้งที่เปลี่ยนตัวละคร (หรือตัวละครเดิมกลับมาพูดต่ออีกรอบ) **ต้อง** ปิด \`</message>\` ของคนก่อนหน้า และเปิด \`<message speaker="ชื่อสมาชิก" role="ตำแหน่ง">\` ใหม่เสมอ
+- **ห้ามรวมคำพูดของหลายคนไว้ใน \`<message>\` เดียวเด็ดขาด!**
+- ทุกครั้งที่เปลี่ยนตัวละคร **ต้อง** ปิด \`</message>\` ของคนก่อนหน้า และเปิด \`<message speaker="ชื่อสมาชิก" role="ตำแหน่ง">\` ใหม่เสมอ (ต้องมีอย่างน้อย 2 แท็ก \`<message>\` เมื่อมีสมาชิก Active มากกว่า 1 คน)
 - **ห้าม** เขียนข้อความสนทนาไว้นอกแท็ก \`<message>\` และ **ห้าม** ครอบทั้งคำตอบด้วย \`\`\`xml หรือ JSON
-- เขียน Markdown อิสระด้านในแท็กได้เลย ไม่ต้อง escape ใดๆ
+- เขียน Markdown อิสระด้านในแท็กได้เลย ไม่ต้อง escape ใดๆ และ **ต้องเขียนให้จบสมบูรณ์ห้ามค้างกลางหัวข้อ**
 
 ตัวอย่างโครงสร้างที่ถูกต้อง (ใช้ชื่อจริงของสมาชิกในทีมนี้):
 
@@ -340,7 +354,7 @@ ${DECISION_TAG_GUIDE}
 เนื้อหาโต้ตอบ แย้ง หรือขยายความจาก ${activeMembers[1]?.name || 'สมาชิกคนที่ 2'}...
 </message>
 
-(ทำซ้ำ \`<message speaker="..." role="...">...</message>\` ต่อไปเรื่อยๆ ตามจังหวะการถกเถียงของสมาชิกทุกคน แล้วค่อยต่อท้ายด้วย \`<decision>\` และ/หรือ \`<file_op>\` ท้ายสุดเฉพาะเมื่อเหมาะสม)`;
+(ทำซ้ำ \`<message speaker="..." role="...">...</message>\` ต่อไปเรื่อยๆ ตามจังหวะการถกเถียง แล้วค่อยต่อท้ายด้วย \`<decision>\`, \`<bible_upsert>\` และ/หรือ \`<file_op>\` ท้ายสุดเฉพาะเมื่อเหมาะสม)`;
 }
 
 function buildRoundtableAgentSystemInstruction(
@@ -375,7 +389,7 @@ ${phaseMeta.directive}${buildSkillsDirectiveSection(activeSkills)}
 4. ใช้ภาษาเดียวกับผู้ใช้
 ${
   isLastSpeaker
-    ? `\nเนื่องจากคุณเป็นผู้พูดคนสุดท้ายของรอบนี้ (หรือถูกเรียกพูดแทรกโดยตรง):\n${getFileOpsInstruction(fileIntentMode)}\n\n${DECISION_TAG_GUIDE}\n(เขียนบทวิเคราะห์ของคุณเป็น Markdown ปกติก่อน แล้วค่อยต่อท้ายด้วย <decision> หรือ <file_op> เฉพาะเมื่อเหมาะสม)`
+    ? `\nเนื่องจากคุณเป็นผู้พูดคนสุดท้ายของรอบนี้ (หรือถูกเรียกพูดแทรกโดยตรง):\n${getFileOpsInstruction(fileIntentMode)}\n\n${DECISION_TAG_GUIDE}\n\n${BIBLE_UPSERT_TAG_GUIDE}\n(เขียนบทวิเคราะห์ของคุณเป็น Markdown ปกติก่อน แล้วค่อยต่อท้ายด้วย <decision>, <bible_upsert> หรือ <file_op> เฉพาะเมื่อเหมาะสม)`
     : `\nรอบนี้โฟกัสที่บทวิเคราะห์และการถกเถียงเชิงลึกของคุณในรูปแบบ Markdown เต็มรูปแบบ (ไม่ต้องใส่แท็ก <message> หรือ <file_op>)`
 }`;
 }
@@ -524,6 +538,7 @@ async function executeSingleSseCall(params: {
     | { inputTokens: number; outputTokens: number; totalTokens: number; isExact: boolean }
     | undefined;
   let streamNotice: string | undefined;
+  let finishReason: string | undefined;
 
   const timeoutController = new AbortController();
   const timeoutId = window.setTimeout(() => timeoutController.abort('timeout'), 215000);
@@ -533,12 +548,30 @@ async function executeSingleSseCall(params: {
   const cleanModel = params.model.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
   const estIn = estimateTokens(params.systemInstruction + params.promptText);
 
+  const detectLikelyTruncated = (outText: string): boolean => {
+    const fr = (finishReason || '').toLowerCase();
+    if (fr === 'length' || fr === 'max_tokens' || fr === 'max_output_tokens') return true;
+    const trimmed = outText.trim();
+    if (trimmed.length < 180) return false;
+    // Ends abruptly with empty Markdown heading like "####" or "### "
+    if (/(?:^|\n)#{1,6}\s*$/.test(trimmed)) return true;
+    // Unclosed fenced code block
+    const fenceCount = (trimmed.match(/```/g) || []).length;
+    if (fenceCount % 2 === 1) return true;
+    // Unclosed <message> tag on a long output
+    const openMsgs = (trimmed.match(/<message\b/gi) || []).length;
+    const closeMsgs = (trimmed.match(/<\/message>/gi) || []).length;
+    if (openMsgs > closeMsgs && trimmed.length > 1500) return true;
+    return false;
+  };
+
   const emitUsage = (status: 'ok' | 'error', outText: string): MessageMetrics => {
     const latencyMs = Math.round(performance.now() - startMs);
     const inputTokens = exactUsage?.inputTokens ?? estIn;
     const outputTokens = exactUsage?.outputTokens ?? estimateTokens(outText);
     const totalTokens = exactUsage?.totalTokens ?? inputTokens + outputTokens;
     const isExact = Boolean(exactUsage?.isExact);
+    const truncated = status === 'ok' && detectLikelyTruncated(outText);
 
     params.onUsageRecord?.({
       id: `usage-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -567,6 +600,8 @@ async function executeSingleSseCall(params: {
       presetName: params.presetName || 'Default',
       usedFallback: params.usedFallback,
       notice: streamNotice,
+      truncated,
+      finishReason,
     };
   };
 
@@ -647,6 +682,7 @@ async function executeSingleSseCall(params: {
               isExact?: boolean;
             };
             notice?: string;
+            finishReason?: string;
           };
           try {
             parsed = JSON.parse(payloadStr);
@@ -665,6 +701,9 @@ async function executeSingleSseCall(params: {
               totalTokens: Number(parsed.usage.totalTokens || inp + out),
               isExact: Boolean(parsed.usage.isExact),
             };
+          }
+          if (typeof parsed.finishReason === 'string' && parsed.finishReason.trim()) {
+            finishReason = parsed.finishReason.trim();
           }
           if (typeof parsed.notice === 'string' && parsed.notice.trim()) {
             streamNotice = parsed.notice.trim();
@@ -813,6 +852,7 @@ export interface RunTeamStreamResult {
   }>;
   fileOps: AIFileOperation[];
   decisions: DecisionCardData[];
+  bibleUpserts: AIBibleUpsert[];
   sources?: WebSourceCitation[];
   cancelled?: boolean;
 }
@@ -990,6 +1030,7 @@ export async function runTeamStreamTurn(
           .filter((m) => m.content.length > 0),
         fileOps: fileIntentMode === 'chat-only' ? [] : parsedFinal.fileOps,
         decisions: parsedFinal.decisions,
+        bibleUpserts: parsedFinal.bibleUpserts,
         sources: streamRes.sources,
       };
     }
@@ -1010,6 +1051,7 @@ export async function runTeamStreamTurn(
         : [],
       fileOps: fileIntentMode === 'chat-only' ? [] : parsedFinal.fileOps,
       decisions: parsedFinal.decisions,
+      bibleUpserts: parsedFinal.bibleUpserts,
       sources: streamRes.sources,
     };
   }
@@ -1063,6 +1105,7 @@ export async function runTeamStreamTurn(
       messages: [],
       fileOps: [],
       decisions: [],
+      bibleUpserts: [],
       hasStructuredTags: false,
     };
 
@@ -1128,7 +1171,13 @@ export async function runTeamStreamTurn(
       }
     }
 
-    const finalParsed = parseStreamingOutput(streamRes.text, fallbackSpeaker, true, team.members);
+    const finalParsed = parseStreamingOutput(
+      streamRes.text,
+      fallbackSpeaker,
+      true,
+      team.members,
+      activeMembers.length >= 2 && mentionedMembers.length !== 1
+    );
     const messages = finalParsed.messages.length > 0 ? finalParsed.messages : lastParsed.messages;
 
     return {
@@ -1147,6 +1196,7 @@ export async function runTeamStreamTurn(
         .filter((m) => m.content.length > 0),
       fileOps: fileIntentMode === 'chat-only' ? [] : finalParsed.fileOps,
       decisions: finalParsed.decisions,
+      bibleUpserts: finalParsed.bibleUpserts,
       sources: streamRes.sources,
     };
   }
@@ -1163,6 +1213,7 @@ export async function runTeamStreamTurn(
   }> = [];
   let collectedFileOps: AIFileOperation[] = [];
   let collectedDecisions: DecisionCardData[] = [];
+  let collectedBibleUpserts: AIBibleUpsert[] = [];
   const allSources: WebSourceCitation[] = [];
 
   for (let i = 0; i < speakersToRun.length; i++) {
@@ -1258,6 +1309,7 @@ export async function runTeamStreamTurn(
           messages: accumulatedMessages,
           fileOps: fileIntentMode === 'chat-only' ? [] : collectedFileOps,
           decisions: collectedDecisions,
+          bibleUpserts: collectedBibleUpserts,
           sources: allSources,
           cancelled: true,
         };
@@ -1313,6 +1365,9 @@ export async function runTeamStreamTurn(
     if (parsedFinal.decisions.length > 0) {
       collectedDecisions = [...collectedDecisions, ...parsedFinal.decisions];
     }
+    if (parsedFinal.bibleUpserts.length > 0) {
+      collectedBibleUpserts = [...collectedBibleUpserts, ...parsedFinal.bibleUpserts];
+    }
 
     onProgress({
       messages: accumulatedMessages.map((m) => ({ ...m, isStreaming: false })),
@@ -1324,6 +1379,7 @@ export async function runTeamStreamTurn(
     messages: accumulatedMessages,
     fileOps: fileIntentMode === 'chat-only' ? [] : collectedFileOps,
     decisions: collectedDecisions,
+    bibleUpserts: collectedBibleUpserts,
     sources: allSources,
   };
 }

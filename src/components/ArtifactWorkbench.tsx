@@ -39,6 +39,9 @@ import { downloadProjectAsZip } from '../utils/exporters';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MermaidBlock } from './MermaidBlock';
 import { VirtualizedCodeEditor } from './VirtualizedCodeEditor';
+import { detectPreviewableUIByFilename } from '../utils/uiPreviewBuilder';
+import { UIPreviewFrame } from './UIPreviewFrame';
+import { UIPreviewModal } from './UIPreviewModal';
 
 interface ArtifactWorkbenchProps {
   files: ProjectFile[];
@@ -153,6 +156,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     message: string;
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [isUiPreviewModalOpen, setIsUiPreviewModalOpen] = useState(false);
 
   const [selectionState, setSelectionState] = useState<{
     snippet: SelectionSnippet;
@@ -1167,48 +1171,74 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
             )
           ) : viewMode === 'preview' ? (
             /* PREVIEW MODE */
-            <div className="flex-1 min-h-0 overflow-auto bg-[#0B1120]">
-              {isHtmlFile ? (
-                <div className="flex h-full flex-col">
-                  <div className="flex items-center justify-between border-b border-slate-800 bg-[#0D1424] px-4 py-1.5 text-[11px] text-slate-400">
-                    <span>Sandboxed HTML Preview · {activeFile.filename}</span>
-                    <span className="font-mono text-slate-500">iframe sandbox</span>
+            <div className="flex-1 min-h-0 overflow-auto bg-[#0B1120] flex flex-col">
+              {(() => {
+                const uiPreviewKind =
+                  detectPreviewableUIByFilename(activeFile.filename, activeFile.content) ||
+                  (isHtmlFile ? 'html' : null);
+                if (uiPreviewKind) {
+                  return (
+                    <div className="flex-1 min-h-0 flex flex-col">
+                      <UIPreviewFrame
+                        code={activeFile.content}
+                        kind={uiPreviewKind}
+                        title={activeFile.filename}
+                        heightClass="flex-1 min-h-[380px]"
+                        onExpand={() => setIsUiPreviewModalOpen(true)}
+                      />
+                      <UIPreviewModal
+                        isOpen={isUiPreviewModalOpen}
+                        initialCode={activeFile.content}
+                        kind={uiPreviewKind}
+                        lang={activeFile.filename.split('.').pop() || uiPreviewKind}
+                        title={`UI Preview Studio · ${activeFile.filename}`}
+                        onSaveToWorkbench={(editedCode) => {
+                          onUpdateFileContent(activeFile.id, editedCode);
+                          onSaveManualVersion(
+                            activeFile.id,
+                            'แก้ไขโค้ดจาก UI Preview Studio'
+                          );
+                        }}
+                        onClose={() => setIsUiPreviewModalOpen(false)}
+                      />
+                    </div>
+                  );
+                }
+                if (isMermaidFile) {
+                  return (
+                    <div className="mx-auto max-w-4xl w-full p-5">
+                      <MermaidBlock code={activeFile.content} />
+                    </div>
+                  );
+                }
+                if (isMarkdownFile) {
+                  return (
+                    <div className="mx-auto max-w-3xl w-full p-6">
+                      <MarkdownRenderer content={activeFile.content} />
+                    </div>
+                  );
+                }
+                return (
+                  <div className="p-5">
+                    <div className="mb-3 flex items-center justify-between text-xs text-slate-400">
+                      <span>
+                        {isJsonFile
+                          ? 'JSON Document Preview'
+                          : `Code Preview · ${activeFile.filename}`}
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-500">
+                        {activeFile.content.split('\n').length.toLocaleString()} lines ·{' '}
+                        {new Blob([activeFile.content]).size.toLocaleString()} bytes
+                      </span>
+                    </div>
+                    <pre className="rounded-xl border border-slate-800 bg-[#080D1A] p-4 font-mono text-[13px] leading-relaxed overflow-x-auto text-slate-200">
+                      {activeIsLarge
+                        ? `${activeFile.content.slice(0, 12000)}\n\n... (แสดงตัวอย่าง 12,000 ตัวอักษรแรก — ใช้โหมด Code / Large Mode เพื่อค้นหาทั้งไฟล์)`
+                        : activeFile.content}
+                    </pre>
                   </div>
-                  <iframe
-                    title={`Preview ${activeFile.filename}`}
-                    sandbox="allow-scripts"
-                    srcDoc={activeFile.content}
-                    className="flex-1 w-full bg-white border-0"
-                  />
-                </div>
-              ) : isMermaidFile ? (
-                <div className="mx-auto max-w-4xl p-5">
-                  <MermaidBlock code={activeFile.content} />
-                </div>
-              ) : isMarkdownFile ? (
-                <div className="mx-auto max-w-3xl p-6">
-                  <MarkdownRenderer content={activeFile.content} />
-                </div>
-              ) : (
-                <div className="p-5">
-                  <div className="mb-3 flex items-center justify-between text-xs text-slate-400">
-                    <span>
-                      {isJsonFile
-                        ? 'JSON Document Preview'
-                        : `Code Preview · ${activeFile.filename}`}
-                    </span>
-                    <span className="font-mono tabular-nums text-slate-500">
-                      {activeFile.content.split('\n').length.toLocaleString()} lines ·{' '}
-                      {new Blob([activeFile.content]).size.toLocaleString()} bytes
-                    </span>
-                  </div>
-                  <pre className="rounded-xl border border-slate-800 bg-[#080D1A] p-4 font-mono text-[13px] leading-relaxed overflow-x-auto text-slate-200">
-                    {activeIsLarge
-                      ? `${activeFile.content.slice(0, 12000)}\n\n... (แสดงตัวอย่าง 12,000 ตัวอักษรแรก — ใช้โหมด Code / Large Mode เพื่อค้นหาทั้งไฟล์)`
-                      : activeFile.content}
-                  </pre>
-                </div>
-              )}
+                );
+              })()}
             </div>
           ) : (
             /* DIFF VIEW MODE */

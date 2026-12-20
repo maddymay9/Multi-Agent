@@ -5,6 +5,7 @@ import {
   AIFileOperation,
   ApiSettings,
   ApiUsageRecord,
+  AppliedBibleUpdate,
   AutoDebateState,
   BibleCategory,
   ChatMessage,
@@ -1713,6 +1714,65 @@ export default function App() {
         }));
       }
 
+      // Auto-apply <bible_upsert> items into Project Bible (deduped by normalized title)
+      const appliedBibleUpdates: AppliedBibleUpdate[] = [];
+      if (result.bibleUpserts && result.bibleUpserts.length > 0) {
+        const existingBible = [...(workspacesRef.current[targetTeamId]?.bible || [])];
+        const nextBible = [...existingBible];
+        const tsBase = Date.now();
+
+        for (let bIdx = 0; bIdx < result.bibleUpserts.length; bIdx++) {
+          const upsert = result.bibleUpserts[bIdx];
+          const normTitle = upsert.title.trim().toLowerCase();
+          if (!normTitle || !upsert.content.trim()) continue;
+
+          const existingIdx = nextBible.findIndex(
+            (b) => b.title.trim().toLowerCase() === normTitle
+          );
+          if (existingIdx >= 0) {
+            const target = nextBible[existingIdx];
+            nextBible[existingIdx] = {
+              ...target,
+              category: upsert.category || target.category,
+              content: upsert.content.trim(),
+              sourceSpeaker: aiAuthor,
+              enabled: true,
+            };
+            appliedBibleUpdates.push({
+              id: target.id,
+              title: target.title,
+              category: upsert.category || target.category,
+              isUpdate: true,
+            });
+          } else {
+            const newId = `bible-${tsBase}-${bIdx}-${Math.random().toString(36).slice(2, 6)}`;
+            const newItem: ProjectBibleItem = {
+              id: newId,
+              title: upsert.title.trim(),
+              content: upsert.content.trim(),
+              category: upsert.category || 'core',
+              sourceSpeaker: aiAuthor,
+              enabled: true,
+              createdAt: tsBase + bIdx,
+            };
+            nextBible.unshift(newItem);
+            appliedBibleUpdates.push({
+              id: newId,
+              title: newItem.title,
+              category: newItem.category,
+              isUpdate: false,
+            });
+          }
+        }
+
+        if (appliedBibleUpdates.length > 0) {
+          updateWorkspace(targetTeamId, (ws) => ({
+            ...ws,
+            bible: nextBible,
+          }));
+        }
+      }
+
       const finalAgentMsgs: ChatMessage[] = result.messages.map((item, idx) => {
         const matchedMember = targetTeam.members.find(
           (m) => m.name.toLowerCase() === item.speaker.toLowerCase()
@@ -1734,6 +1794,8 @@ export default function App() {
           proposals: isLast && stagedProposals.length > 0 ? stagedProposals : undefined,
           fileOps:
             isLast && engineResult.appliedOps.length > 0 ? engineResult.appliedOps : undefined,
+          bibleUpdates:
+            isLast && appliedBibleUpdates.length > 0 ? appliedBibleUpdates : undefined,
         };
       });
 
@@ -2145,6 +2207,19 @@ export default function App() {
     }
   };
 
+  const handleContinueTruncated = (msg: ChatMessage) => {
+    if (isGenerating || autoDebate.active) return;
+    const matchedMember = activeTeam.members.find(
+      (m) => m.name.toLowerCase() === msg.speaker.toLowerCase()
+    );
+    const tailSnippet = msg.content.slice(-260).trim();
+    executeTeamTurn({
+      summonedMemberId: matchedMember?.id,
+      skipAppendUserMessage: true,
+      customDirective: `[CONTINUE TRUNCATED OUTPUT] ข้อความล่าสุดของ ${msg.speaker} ถูกตัดจบกลางคันก่อนครบตรงช่วงนี้:\n"""\n${tailSnippet}\n"""\nกรุณาเขียนต่อจากจุดที่ค้างไว้นั้นทันทีโดยไม่ต้องทวนข้อความก่อนหน้า และปิดท้ายเนื้อหาให้สมบูรณ์ครบถ้วน`,
+    });
+  };
+
   const handleSelectDecisionOption = (
     messageId: string,
     decisionId: string,
@@ -2275,6 +2350,7 @@ export default function App() {
       onDeleteMessage={handleDeleteMessage}
       onEditUserMessage={handleEditUserMessage}
       onRegenerateFromMessage={handleRegenerateFromMessage}
+      onContinueTruncated={handleContinueTruncated}
       onReparseMessage={handleReparseMessage}
       onReparseSession={handleReparseSession}
       onSwipeTurnVariant={handleSwipeTurnVariant}

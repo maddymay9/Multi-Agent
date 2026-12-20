@@ -238,6 +238,7 @@ export async function streamGeminiRestGenerateContent(params: {
   onDelta: (text: string) => void;
   onSources?: (sources: WebSourceCitation[]) => void;
   onUsage?: (usage: TokenUsageInfo) => void;
+  onFinishReason?: (reason: string) => void;
 }): Promise<number> {
   const {
     baseUrl,
@@ -252,6 +253,7 @@ export async function streamGeminiRestGenerateContent(params: {
     onDelta,
     onSources,
     onUsage,
+    onFinishReason,
   } = params;
   const cleanModel = model.replace(/^models\//, '').trim();
   const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
@@ -259,12 +261,15 @@ export async function streamGeminiRestGenerateContent(params: {
 
   const body: Record<string, unknown> = {
     contents: [{ role: 'user', parts: [{ text: promptText }] }],
+    generationConfig: {
+      maxOutputTokens: 16384,
+      ...(typeof temperature === 'number' && supportsGeminiTemperature(cleanModel)
+        ? { temperature }
+        : {}),
+    },
   };
   if (systemInstruction) {
     body.system_instruction = { parts: [{ text: systemInstruction }] };
-  }
-  if (typeof temperature === 'number' && supportsGeminiTemperature(cleanModel)) {
-    body.generationConfig = { temperature };
   }
   if (enableGoogleSearch) {
     body.tools = [{ google_search: {} }];
@@ -353,6 +358,10 @@ export async function streamGeminiRestGenerateContent(params: {
         const parsed = JSON.parse(payload);
         allSources.push(...extractRestGroundingSources(parsed));
         captureRestUsage(parsed);
+        const fr = parsed?.candidates?.[0]?.finishReason;
+        if (typeof fr === 'string' && fr) {
+          onFinishReason?.(fr);
+        }
         const text: string =
           parsed?.candidates?.[0]?.content?.parts
             ?.map((p: { text?: string }) => p.text || '')
@@ -442,6 +451,7 @@ export async function streamOpenAICompatibleChat(params: {
   signal: AbortSignal;
   onDelta: (text: string) => void;
   onUsage?: (usage: TokenUsageInfo) => void;
+  onFinishReason?: (reason: string) => void;
 }): Promise<number> {
   const {
     baseUrl,
@@ -454,6 +464,7 @@ export async function streamOpenAICompatibleChat(params: {
     signal,
     onDelta,
     onUsage,
+    onFinishReason,
   } = params;
   const url = `${baseUrl}/chat/completions`;
   const headers: Record<string, string> = {
@@ -466,16 +477,43 @@ export async function streamOpenAICompatibleChat(params: {
   if (systemInstruction) messages.push({ role: 'system', content: systemInstruction });
   messages.push({ role: 'user', content: promptText });
 
-  const body: Record<string, unknown> = { model, messages, stream: true };
-  if (typeof temperature === 'number') body.temperature = temperature;
+  const buildBody = (includeMaxTokens: boolean): Record<string, unknown> => {
+    const body: Record<string, unknown> = { model, messages, stream: true };
+    if (includeMaxTokens) body.max_tokens = 16384;
+    if (typeof temperature === 'number') body.temperature = temperature;
+    return body;
+  };
 
   const combinedSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-  const res = await fetch(url, {
+  let res = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
+    body: JSON.stringify(buildBody(true)),
     signal: combinedSignal,
   });
+
+  // Some proxies/models reject explicit high max_tokens with 400 — retry cleanly without max_tokens
+  if (!res.ok && res.status === 400) {
+    const firstErrData = await res.json().catch(() => ({}));
+    const firstMsg = String(firstErrData?.error?.message || firstErrData?.message || '').toLowerCase();
+    if (firstMsg.includes('max_tokens') || firstMsg.includes('token') || firstMsg.includes('limit')) {
+      res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(buildBody(false)),
+        signal: combinedSignal,
+      });
+    } else {
+      const err = new Error(
+        firstErrData?.error?.message ||
+          (typeof firstErrData?.error === 'string' ? firstErrData.error : '') ||
+          firstErrData?.message ||
+          `HTTP ${res.status}`
+      ) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+  }
 
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
@@ -541,6 +579,10 @@ export async function streamOpenAICompatibleChat(params: {
       try {
         const parsed = JSON.parse(payload);
         captureOpenAiUsage(parsed);
+        const fr = parsed?.choices?.[0]?.finish_reason;
+        if (typeof fr === 'string' && fr) {
+          onFinishReason?.(fr);
+        }
         const delta = parsed?.choices?.[0]?.delta?.content;
         if (typeof delta === 'string' && delta.length > 0) {
           onDelta(delta);
@@ -818,6 +860,7 @@ export async function executeChatStream(params: {
     const collectedSources: WebSourceCitation[] = [];
     let exactUsage: TokenUsageInfo | undefined;
     let streamNotice: string | undefined;
+    let finishReason: string | undefined;
 
     const onDelta = (text: string) => {
       if (!text) return;
@@ -829,6 +872,9 @@ export async function executeChatStream(params: {
     };
     const onUsage = (usage: TokenUsageInfo) => {
       exactUsage = usage;
+    };
+    const onFinishReason = (reason: string) => {
+      if (reason) finishReason = reason;
     };
 
     const runGeminiRestWithSearchFallback = async (targetBaseUrl: string) => {
@@ -846,6 +892,7 @@ export async function executeChatStream(params: {
           onDelta,
           onSources,
           onUsage,
+          onFinishReason,
         });
       } catch (restErr) {
         if (signal.aborted) return 0;
@@ -877,6 +924,7 @@ export async function executeChatStream(params: {
             onDelta,
             onSources,
             onUsage,
+            onFinishReason,
           });
         }
         throw restErr;
@@ -895,13 +943,16 @@ export async function executeChatStream(params: {
         signal,
         onDelta,
         onUsage,
+        onFinishReason,
       });
     } else if (customBaseUrl) {
       totalChars = await runGeminiRestWithSearchFallback(customBaseUrl);
     } else {
       const ai = createAiClient(apiKey, CHAT_TIMEOUT_MS);
       try {
-        const genConfig: Record<string, unknown> = {};
+        const genConfig: Record<string, unknown> = {
+          max_output_tokens: 16384,
+        };
         if (typeof temperature === 'number' && supportsGeminiTemperature(model)) {
           genConfig.temperature = temperature;
         }
@@ -927,6 +978,10 @@ export async function executeChatStream(params: {
           }
           // Capture Google Search citations & exact usage on interaction.completed
           if (event.event_type === 'interaction.completed' && event.interaction) {
+            const rawStatus = (event.interaction as unknown as { status?: string }).status;
+            if (rawStatus === 'incomplete') {
+              onFinishReason('MAX_TOKENS');
+            }
             const rawUsage = (event.interaction as unknown as {
               usage?: {
                 total_input_tokens?: number;
@@ -996,6 +1051,9 @@ export async function executeChatStream(params: {
       }
       if (exactUsage) {
         writeEvent({ usage: exactUsage });
+      }
+      if (finishReason) {
+        writeEvent({ finishReason });
       }
       if (streamNotice) {
         writeEvent({ notice: streamNotice });

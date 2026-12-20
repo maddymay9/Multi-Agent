@@ -1,20 +1,29 @@
 import React, { useState } from 'react';
-import { Check, Copy, FilePlus2 } from 'lucide-react';
+import { Check, Copy, FilePlus2, Eye, Code2, Maximize2 } from 'lucide-react';
 import { MermaidBlock } from './MermaidBlock';
+import { detectPreviewableUI } from '../utils/uiPreviewBuilder';
+import { UIPreviewFrame } from './UIPreviewFrame';
+import { UIPreviewModal } from './UIPreviewModal';
 
 interface MarkdownRendererProps {
   content: string;
   compact?: boolean;
+  isStreaming?: boolean;
   onSaveCodeToFile?: (code: string, lang: string) => void;
 }
 
 const CodeBlockCard: React.FC<{
   code: string;
   lang: string;
+  isStreaming?: boolean;
   onSaveCodeToFile?: (code: string, lang: string) => void;
-}> = ({ code, lang, onSaveCodeToFile }) => {
+}> = ({ code, lang, isStreaming = false, onSaveCodeToFile }) => {
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [viewMode, setViewMode] = useState<'code' | 'preview'>('code');
+  const [isModalOpen, setIsModalOpen] = useState(false);
+
+  const previewKind = !isStreaming ? detectPreviewableUI(lang, code) : null;
 
   const handleCopy = async () => {
     try {
@@ -35,11 +44,52 @@ const CodeBlockCard: React.FC<{
 
   return (
     <div className="my-3 rounded-lg border border-slate-800 bg-[#080D1A] overflow-hidden">
-      <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0B1120] px-3 py-1.5">
-        <span className="text-[11px] font-mono text-slate-400 truncate">
-          {lang || 'code'}
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0B1120] px-3 py-1.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[11px] font-mono text-slate-400 truncate">
+            {lang || 'code'}
+          </span>
+          {previewKind && (
+            <div className="inline-flex items-center rounded-md border border-slate-700/80 bg-slate-900/90 p-0.5 text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => setViewMode('code')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                  viewMode === 'code'
+                    ? 'bg-slate-700 text-slate-100'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Code2 className="h-3 w-3" />
+                <span>โค้ด</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('preview')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                  viewMode === 'preview'
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'text-emerald-300/80 hover:text-emerald-200'
+                }`}
+              >
+                <Eye className="h-3 w-3" />
+                <span>พรีวิว UI</span>
+              </button>
+            </div>
+          )}
+        </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {previewKind && (
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              title="เปิดหน้าต่าง UI Preview Studio เต็มจอ (แก้โค้ดสด + พรีวิวมือถือ/แท็บเล็ต)"
+              className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>ขยายเต็มจอ</span>
+            </button>
+          )}
           {onSaveCodeToFile && (
             <button
               type="button"
@@ -80,9 +130,32 @@ const CodeBlockCard: React.FC<{
           </button>
         </div>
       </div>
-      <pre className="overflow-x-auto p-3.5 text-xs font-mono leading-relaxed text-slate-200">
-        <code>{code}</code>
-      </pre>
+
+      {previewKind && viewMode === 'preview' ? (
+        <UIPreviewFrame
+          code={code}
+          kind={previewKind}
+          title={`${lang || previewKind.toUpperCase()} Live Preview`}
+          heightClass="h-[420px]"
+          onExpand={() => setIsModalOpen(true)}
+        />
+      ) : (
+        <pre className="overflow-x-auto p-3.5 text-xs font-mono leading-relaxed text-slate-200">
+          <code>{code}</code>
+        </pre>
+      )}
+
+      {previewKind && (
+        <UIPreviewModal
+          isOpen={isModalOpen}
+          initialCode={code}
+          kind={previewKind}
+          lang={lang || previewKind}
+          title={`UI Preview Studio · ${(lang || previewKind).toUpperCase()}`}
+          onSaveToWorkbench={onSaveCodeToFile}
+          onClose={() => setIsModalOpen(false)}
+        />
+      )}
     </div>
   );
 };
@@ -180,6 +253,7 @@ function splitTableRow(line: string): string[] {
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content,
   compact = false,
+  isStreaming = false,
   onSaveCodeToFile,
 }) => {
   const lines = content.replace(/\r\n/g, '\n').split('\n');
@@ -216,6 +290,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             key={blockKey++}
             code={rawBlock}
             lang={lang}
+            isStreaming={isStreaming}
             onSaveCodeToFile={onSaveCodeToFile}
           />
         );

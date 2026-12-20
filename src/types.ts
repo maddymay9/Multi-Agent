@@ -106,6 +106,8 @@ export interface SkillItem {
   isBuiltIn?: boolean;
   /** When true, activates real Google Search Grounding on Official Gemini */
   enableGoogleSearch?: boolean;
+  /** When true, instructs AI to auto-save/update key facts into Project Bible via <bible_upsert> */
+  enableAutoBible?: boolean;
 }
 
 export interface FileVersion {
@@ -211,6 +213,19 @@ export interface SelectionSnippet {
   text: string;
 }
 
+export interface AIBibleUpsert {
+  category: BibleCategory;
+  title: string;
+  content: string;
+}
+
+export interface AppliedBibleUpdate {
+  id: string;
+  title: string;
+  category: BibleCategory;
+  isUpdate: boolean;
+}
+
 export interface MessageMetrics {
   latencyMs: number;
   firstTokenMs?: number;
@@ -221,6 +236,8 @@ export interface MessageMetrics {
   presetName?: string;
   usedFallback?: boolean;
   notice?: string;
+  truncated?: boolean;
+  finishReason?: string;
 }
 
 export interface ChatMessage {
@@ -241,6 +258,7 @@ export interface ChatMessage {
   fileOps?: AppliedFileOp[];
   proposals?: PendingFileProposal[];
   decisions?: DecisionCardData[];
+  bibleUpdates?: AppliedBibleUpdate[];
   isError?: boolean;
   isStreaming?: boolean;
 }

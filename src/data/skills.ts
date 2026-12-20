@@ -2,6 +2,29 @@ import { SkillItem } from '../types';
 
 export const BUILTIN_SKILLS: SkillItem[] = [
   {
+    id: 'skill-bible-curator',
+    slug: 'bible-curator',
+    name: 'ผู้ช่วยตัวกลาง & บรรณารักษ์ Bible',
+    description:
+      'สรุปวงถกเถียงให้อ่านง่ายสวยงาม แยกข้อตกลง/ข้อค้าง พร้อมอัปเดตสาระสำคัญลง Project Bible ให้อัตโนมัติ',
+    category: 'writing',
+    isBuiltIn: true,
+    enableAutoBible: true,
+    promptDirective:
+      'SKILL [STUDIO CURATOR & AUTO-BIBLE KEEPER]: นอกจากให้สมาชิกแสดงความเห็นแล้ว ให้ผู้พูดคนสุดท้ายสวมบทผู้ช่วยตัวกลาง (Curator) สรุปภาพรวมการคุยรอบนี้อย่างเป็นระเบียบสวยงาม (หัวข้อชัด: 1. ข้อสรุปที่ลงตัว 2. จุดที่ยังเห็นต่าง/ต้องตัดสินใจ 3. ก้าวถัดไปที่แนะนำ) และ **บันทึกหรืออัปเดตข้อมูลสำคัญที่ควรจำข้ามแชทลง Project Bible โดยอัตโนมัติ** ด้วยแท็ก <bible_upsert category="core|decision|lore|tech|constraint|note" title="หัวข้อสั้นชัด">รายละเอียดที่ต้องยึดถือ</bible_upsert> เฉพาะข้อเท็จจริง/กฎ/สเปกที่ตกผลึกแล้ว (เลือก 1–4 ข้อที่สำคัญจริง ห้ามใส่เรื่องยิบย่อย)',
+  },
+  {
+    id: 'skill-ui-architect',
+    slug: 'ui-architect',
+    name: 'UI Architect & Live Preview',
+    description:
+      'ออกแบบหน้าจอ UI/UX พร้อมสร้างโค้ด HTML + Tailwind CSS / SVG / React JSX ที่กดดูพรีวิวสดในแชทได้ทันที',
+    category: 'engineering',
+    isBuiltIn: true,
+    promptDirective:
+      'SKILL [UI ARCHITECT & LIVE PREVIEW]: ออกแบบหน้าจอ UI/UX อย่างประณีต (ลำดับความสำคัญสายตา, Spacing, Responsive Mobile-First, Micro-interactions, สถานะ Empty/Hover/Active) และแนบบล็อกโค้ด ```html ที่สมบูรณ์ในตัวโดยใช้ Tailwind CSS classes (ไม่ต้องพึ่งไฟล์ภายนอก) เพื่อให้ผู้ใช้กดปุ่ม "พรีวิว UI" ดูหน้าตาจริงและโต้ตอบได้ทันทีในห้องแชท',
+  },
+  {
     id: 'skill-web-search',
     slug: 'web-search',
     name: 'Web Search Grounding',
@@ -21,6 +44,17 @@ export const BUILTIN_SKILLS: SkillItem[] = [
     isBuiltIn: true,
     promptDirective:
       'SKILL [RED TEAM]: สวมบทนักวิจารณ์ฝั่งตรงข้ามอย่างตรงไปตรงมา ห้ามชมลอยๆ — ไล่เจาะสมมติฐานที่อ่อนแอ ชี้ Edge Case, Bottleneck, จุดที่ผู้ใช้จะเบื่อหรือระบบจะพัง พร้อมจัดอันดับความรุนแรงและเสนอทางแก้เชิงโครงสร้าง',
+  },
+  {
+    id: 'skill-json-precision',
+    slug: 'json-precision',
+    name: 'JSON & Preset Precision',
+    description:
+      'ผู้เชี่ยวชาญไฟล์ JSON/Config/Preset ขนาดใหญ่ ระบุ Key Path แม่นยำ กัน Syntax พังและเช็ก Valid JSON',
+    category: 'engineering',
+    isBuiltIn: true,
+    promptDirective:
+      'SKILL [JSON & PRESET PRECISION]: สำหรับไฟล์ JSON, SillyTavern Preset, หรือ Config ขนาดใหญ่ — ระบุตำแหน่ง Key Path / Identifier ให้แม่นยำทุกจุด ตรวจสอบความถูกต้องของ Escape Character, Trailing Comma และ Schema Invariants พร้อมเช็กลิสต์ยืนยันว่าไฟล์ยังเป็น Valid JSON 100% หลังแก้ไข',
   },
   {
     id: 'skill-balance-math',
@@ -63,6 +97,36 @@ export const BUILTIN_SKILLS: SkillItem[] = [
       'SKILL [SPEC ARCHITECT]: แปลงไอเดียให้เป็นสเปกทางเทคนิคที่เอาไปพัฒนาต่อได้ทันที มีหัวข้อชัดเจน, โครงสร้างข้อมูล (TypeScript Interface / JSON Schema), State Transitions และ Acceptance Criteria แบบ Checklist',
   },
   {
+    id: 'skill-qa-guardrail',
+    slug: 'qa-guardrail',
+    name: 'QA & Regression Guardrail',
+    description: 'วางแผนเทส Edge Case, Boundary Tests และเกณฑ์กันพังก่อนลงมือแก้ไฟล์หรือปล่อยงาน',
+    category: 'analysis',
+    isBuiltIn: true,
+    promptDirective:
+      'SKILL [QA & REGRESSION GUARDRAIL]: สร้าง Test Matrix และ Regression Checklist แยกเป็น (1) Happy Path (2) Edge Cases & Boundary Inputs (3) UI/State Conflicts (4) Rollback Criteria เพื่อให้มั่นใจว่าการเปลี่ยนแปลงใหม่ไม่ทำฟีเจอร์เดิมพัง',
+  },
+  {
+    id: 'skill-copywriter-th',
+    slug: 'copywriter-th',
+    name: 'UX Copy & ภาษาไทยธรรมชาติ',
+    description: 'ขัดเกลาข้อความ UI, Prompt, และบทสนทนาภาษาไทยให้ลื่นไหล มีน้ำเสียงชัดเจน ไม่แข็งแบบแปลตรงตัว',
+    category: 'writing',
+    isBuiltIn: true,
+    promptDirective:
+      'SKILL [THAI UX COPY & VOICE]: ใช้ภาษาไทยที่เป็นธรรมชาติ กระชับ มีจังหวะจะโคนและบุคลิกชัดเจน หลีกเลี่ยงสำนวนแปลตรงตัวจากภาษาอังกฤษ เสนอตัวเลือก Microcopy / Label / คำโปรย เปรียบเทียบ 2–3 น้ำเสียง (ทางการ / เป็นกันเอง / เฉียบคม) เมื่อเหมาะ',
+  },
+  {
+    id: 'skill-story-arc',
+    slug: 'story-arc',
+    name: 'Narrative & Story Arc Director',
+    description: 'ออกแบบจังหวะเนื้อเรื่อง, Beat Pacing, ปมขัดแย้ง, แรงจูงใจตัวละคร และกติกาคุมโทนการโรลเพลย์',
+    category: 'writing',
+    isBuiltIn: true,
+    promptDirective:
+      'SKILL [NARRATIVE & STORY ARC]: ออกแบบโครงสร้างเรื่องแบบมีชั้นเชิง ระบุ Act/Beat Pacing, เงื่อนไขเปลี่ยนฉาก (Exit Conditions), แรงจูงใจแฝงของตัวละคร, ความตึงเครียดที่ไต่ระดับ และวิธีป้องกันเนื้อเรื่องวนลูปหรือเร่งจบไวเกินไป',
+  },
+  {
     id: 'skill-socratic-coach',
     slug: 'socratic-coach',
     name: 'Socratic Coach',
@@ -70,7 +134,7 @@ export const BUILTIN_SKILLS: SkillItem[] = [
     category: 'writing',
     isBuiltIn: true,
     promptDirective:
-      'SKILL [SOCRATIC COACH]: แทนที่จะรีบสรุปแทนผู้ใช้ ให้ช่วยวิเคราะห์เบื้องต้นแล้วตั้งคำถามเชิงลึกที่คมและตรงจุด 3–5 ข้อ เพื่อบีบให้เห็นแก่นของปัญหา Trade-off ที่ต้องเลือก และจุดบอดที่ยังไม่ได้คิด',
+      'SKILL [SOCRATIC COACH]: แทนที่จะรีบสรุปแทนผู้ใช้ ให้ช่วยวิเคราะห์เบื้องต้นแล้วตั้งคำถามเชิงลึกที่คมและตรงจุด 3–5 ข้อ พร้อมตัวเลือกคำตอบสั้นๆ เพื่อให้ผู้ใช้ตอบกลับได้ง่ายและบีบให้เห็นแก่นของปัญหาจริง',
   },
   {
     id: 'skill-exec-summary',

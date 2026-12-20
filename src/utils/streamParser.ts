@@ -1,6 +1,8 @@
 import {
+  AIBibleUpsert,
   AIFileOperation,
   AIMessageItem,
+  BibleCategory,
   DecisionCardData,
   DecisionOption,
   DecisionVote,
@@ -11,6 +13,7 @@ export interface ParsedStreamState {
   messages: Array<AIMessageItem & { isStreaming: boolean }>;
   fileOps: AIFileOperation[];
   decisions: DecisionCardData[];
+  bibleUpserts: AIBibleUpsert[];
   hasStructuredTags: boolean;
 }
 
@@ -90,15 +93,45 @@ function stripNonChatStructuredBlocks(text: string, isComplete: boolean): string
   let clean = text
     .replace(/<decision[\s\S]*?<\/decision>/gi, '')
     .replace(/<file_op[\s\S]*?<\/file_op>/gi, '')
+    .replace(/<bible_upsert[\s\S]*?<\/bible_upsert>/gi, '')
     .replace(/<\/?(?:message|speaker|agent|turn)[^>]*>/gi, '');
 
   if (!isComplete) {
     clean = clean
       .replace(/<file_op[\s\S]*$/i, '')
       .replace(/<decision[\s\S]*$/i, '')
+      .replace(/<bible_upsert[\s\S]*$/i, '')
       .replace(/<(?:\/?(?:message|speaker|agent|turn)?)?$/i, '');
   }
   return clean;
+}
+
+function normalizeBibleCategory(raw: string): BibleCategory {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'core' || lower === 'vision' || lower === 'pillar') return 'core';
+  if (lower === 'decision' || lower === 'consensus') return 'decision';
+  if (lower === 'rule' || lower === 'constraint' || lower === 'tech' || lower === 'spec') return 'rule';
+  if (lower === 'character' || lower === 'lore' || lower === 'persona') return 'character';
+  return 'note';
+}
+
+function parseBibleUpsertBlocks(raw: string): AIBibleUpsert[] {
+  const results: AIBibleUpsert[] = [];
+  const regex = /<bible_upsert([^>]*)>([\s\S]*?)<\/bible_upsert>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(raw)) !== null) {
+    const attrs = parseAttributes(match[1] || '');
+    const content = (match[2] || '').trim();
+    const title = (attrs.title || attrs.name || '').trim();
+    if (!content) continue;
+    const category = normalizeBibleCategory(attrs.category || attrs.type || 'note');
+    results.push({
+      category,
+      title: title || content.split('\n')[0].slice(0, 48).trim(),
+      content: content.slice(0, 1800),
+    });
+  }
+  return results;
 }
 
 function parseDecisionBlocks(raw: string): DecisionCardData[] {
@@ -267,6 +300,7 @@ function tryParseLegacyJson(rawText: string): ParsedStreamState | null {
       messages,
       fileOps,
       decisions: [],
+      bibleUpserts: [],
       hasStructuredTags: true,
     };
   } catch {
@@ -295,8 +329,11 @@ function trySplitMarkdownSpeakers(
   if (!memberNameAlternation) return null;
 
   // Match lines that explicitly introduce a team member speaker (not inside code blocks)
+  // Supports: "<<<SPEAKER: Name | Role>>>", "### 1. 💡 Idea (นักเสนอไอเดีย)", "🛡️ **Aris:**",
+  // "**มุมมองของ Dev:**", "> **Aris:**", "[Aris - Red Team]:", "Aris (Role):"
+  const speakerTagRegex = /^<<<SPEAKER:\s*([^|>]+?)(?:\s*\|\s*([^>]+?))?\s*>>>\s*(.*)$/i;
   const headerRegex = new RegExp(
-    `^(?:(?:#{1,4}\\s*)|(?:\\*{2})|(?:\\[))?(?:[^\\n\\w]*?)?(${memberNameAlternation})(?:\\s*(?:\\(([^)\\n]{1,50})\\)|[-–—]\\s*([^:\\]\\n*]{1,40})))?(?:\\*{2}|\\])?\\s*(?::|：)?\\s*(.*)$`,
+    `^(?:>\\s*)?(?:(?:#{1,4}\\s*)|(?:\\*{2})|(?:\\[))?(?:\\d+\\.\\s*)?(?:(?:ความเห็นจาก|มุมมองของ|ฝั่ง|โดย|จาก)\\s*)?(?:[^\\n\\wก-๛]*?)?(${memberNameAlternation})(?:\\s*(?:\\(([^)\\n]{1,50})\\)|[-–—]\\s*([^:\\]\\n*]{1,40})))?(?:\\*{2}|\\])?\\s*(?::|：)?\\s*(.*)$`,
     'i'
   );
 
@@ -312,28 +349,45 @@ function trySplitMarkdownSpeakers(
     }
 
     let matchedSpeaker: { speaker: string; role: string; remainder: string } | null = null;
-    if (!inCodeFence && trimmed.length > 0 && trimmed.length < 140) {
-      // Only treat as speaker header if it looks like a Markdown heading, bold label, bracket label, or ends with colon
-      const hasHeaderShape =
-        /^#{1,4}\s+/.test(trimmed) ||
-        /^\*\*[^*]+\*\*\s*[:：]?/.test(trimmed) ||
-        /^\[[^\]]+\]\s*[:：]?/.test(trimmed) ||
-        new RegExp(`^(${memberNameAlternation})(?:\\s*\\([^)]+\\))?\\s*[:：]`, 'i').test(trimmed);
+    if (!inCodeFence && trimmed.length > 0 && trimmed.length < 150) {
+      const tagMatch = trimmed.match(speakerTagRegex);
+      if (tagMatch) {
+        const found = resolveSpeakerFromHints(
+          tagMatch[1],
+          tagMatch[2] || '',
+          fallbackSpeaker,
+          knownMembers
+        );
+        matchedSpeaker = {
+          speaker: found.speaker,
+          role: found.role,
+          remainder: (tagMatch[3] || '').trim(),
+        };
+      } else {
+        const hasHeaderShape =
+          /^#{1,4}\s+/.test(trimmed) ||
+          /^(?:>\s*)?(?:[^\n\wก-๛]{0,6}\s*)?\*\*[^*]+\*\*\s*[:：]?/.test(trimmed) ||
+          /^\[[^\]]+\]\s*[:：]?/.test(trimmed) ||
+          new RegExp(
+            `^(?:[^\\n\\wก-๛]{0,6}\\s*)?(?:(?:ความเห็นจาก|มุมมองของ|ฝั่ง|โดย|จาก)\\s*)?(${memberNameAlternation})(?:\\s*\\([^)]+\\))?\\s*[:：]`,
+            'i'
+          ).test(trimmed);
 
-      if (hasHeaderShape) {
-        const m = trimmed.match(headerRegex);
-        if (m) {
-          const found = resolveSpeakerFromHints(
-            m[1],
-            m[2] || m[3] || '',
-            fallbackSpeaker,
-            knownMembers
-          );
-          matchedSpeaker = {
-            speaker: found.speaker,
-            role: found.role,
-            remainder: (m[4] || '').trim(),
-          };
+        if (hasHeaderShape) {
+          const m = trimmed.match(headerRegex);
+          if (m) {
+            const found = resolveSpeakerFromHints(
+              m[1],
+              m[2] || m[3] || '',
+              fallbackSpeaker,
+              knownMembers
+            );
+            matchedSpeaker = {
+              speaker: found.speaker,
+              role: found.role,
+              remainder: (m[4] || '').trim(),
+            };
+          }
         }
       }
     }
@@ -382,13 +436,58 @@ export function parseStreamingOutput(
   rawInput: string,
   fallbackSpeaker: { speaker: string; role: string },
   isComplete = false,
-  knownMembers?: KnownSpeakerHint[]
+  knownMembers?: KnownSpeakerHint[],
+  allowAutoReparse = false
 ): ParsedStreamState {
   const rawText = unwrapOuterXmlFence(rawInput);
   const openTagPattern = /<(message|speaker|agent|turn)\b([^>]*)>/gi;
   const hasMessageOpen = /<(?:message|speaker|agent|turn)\b/i.test(rawText);
   const decisions = parseDecisionBlocks(rawText);
   const fileOps = parseFileOpBlocks(rawText);
+  const bibleUpserts = parseBibleUpsertBlocks(rawText);
+
+  const tryExpandSingleMergedBubble = (
+    msgs: Array<AIMessageItem & { isStreaming: boolean }>
+  ): Array<AIMessageItem & { isStreaming: boolean }> => {
+    if (
+      !knownMembers ||
+      knownMembers.length < 2 ||
+      msgs.length !== 1 ||
+      msgs[0].content.length < 220
+    ) {
+      return msgs;
+    }
+    const single = msgs[0];
+    const mdSplit = trySplitMarkdownSpeakers(
+      single.content,
+      { speaker: single.speaker, role: single.role },
+      knownMembers,
+      isComplete
+    );
+    if (mdSplit && mdSplit.length >= 2) {
+      return mdSplit;
+    }
+    if (isComplete && allowAutoReparse) {
+      // Only auto-split conversational blocks when strong multi-speaker cues exist
+      const hasStrongBoundary =
+        /\n\s*(?:---|\*\*\*|___)\s*\n/.test(single.content) ||
+        /\n{3,}/.test(single.content) ||
+        /\[?\s*RED\s*TEAM\s*\]?/i.test(single.content) ||
+        /(?:โยนไม้ให้|ส่งต่อให้|ให้\s*\*?\*?[A-Za-zก-๛]+\*?\*?\s*ช่วย)/.test(single.content);
+      if (hasStrongBoundary) {
+        const reparsed = reparseMergedAgentMessage(
+          single.content,
+          { speaker: single.speaker, role: single.role },
+          knownMembers
+        );
+        const distinct = new Set(reparsed.map((m) => m.speaker.toLowerCase()));
+        if (reparsed.length >= 2 && distinct.size >= 2) {
+          return reparsed.map((m) => ({ ...m, isStreaming: false }));
+        }
+      }
+    }
+    return msgs;
+  };
 
   if (hasMessageOpen) {
     const messages: Array<AIMessageItem & { isStreaming: boolean }> = [];
@@ -453,9 +552,10 @@ export function parseStreamingOutput(
     }
 
     return {
-      messages,
+      messages: tryExpandSingleMergedBubble(messages),
       fileOps,
       decisions,
+      bibleUpserts,
       hasStructuredTags: true,
     };
   }
@@ -463,41 +563,29 @@ export function parseStreamingOutput(
   // When complete, check if model responded in legacy JSON
   if (isComplete) {
     const legacy = tryParseLegacyJson(rawText);
-    if (legacy) return legacy;
+    if (legacy) {
+      return { ...legacy, bibleUpserts };
+    }
   }
 
   // Fallback for single-agent Roundtable mode or models that write direct Markdown without <message> wrappers
   const trimmedProse = stripNonChatStructuredBlocks(rawText, isComplete).trim();
-  if (trimmedProse && knownMembers && knownMembers.length >= 2) {
-    const splitMarkdown = trySplitMarkdownSpeakers(
-      trimmedProse,
-      fallbackSpeaker,
-      knownMembers,
-      isComplete
-    );
-    if (splitMarkdown) {
-      return {
-        messages: splitMarkdown,
-        fileOps,
-        decisions,
-        hasStructuredTags: false,
-      };
-    }
-  }
+  const baseMessages: Array<AIMessageItem & { isStreaming: boolean }> = trimmedProse
+    ? [
+        {
+          speaker: fallbackSpeaker.speaker,
+          role: fallbackSpeaker.role,
+          content: trimmedProse,
+          isStreaming: !isComplete,
+        },
+      ]
+    : [];
 
   return {
-    messages: trimmedProse
-      ? [
-          {
-            speaker: fallbackSpeaker.speaker,
-            role: fallbackSpeaker.role,
-            content: trimmedProse,
-            isStreaming: !isComplete,
-          },
-        ]
-      : [],
+    messages: tryExpandSingleMergedBubble(baseMessages),
     fileOps,
     decisions,
+    bibleUpserts,
     hasStructuredTags: false,
   };
 }

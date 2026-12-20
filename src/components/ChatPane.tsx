@@ -135,6 +135,7 @@ interface ChatPaneProps {
   onDeleteMessage: (messageId: string) => void;
   onEditUserMessage: (messageId: string, newContent: string, createBranch: boolean) => void;
   onRegenerateFromMessage: (messageId: string) => void;
+  onContinueTruncated: (msg: ChatMessage) => void;
   onReparseMessage: (messageId: string) => void;
   onReparseSession: () => void;
   onSwipeTurnVariant: (turnGroupId: string, delta: -1 | 1) => void;
@@ -465,6 +466,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onDeleteMessage,
   onEditUserMessage,
   onRegenerateFromMessage,
+  onContinueTruncated,
   onReparseMessage,
   onReparseSession,
   onSwipeTurnVariant,
@@ -1051,6 +1053,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 <MarkdownRenderer
                   content={shownContent}
                   compact={uiPrefs.fontSize === 'sm'}
+                  isStreaming={isLiveStream}
                   onSaveCodeToFile={isLiveStream ? undefined : onSaveCodeBlockToFile}
                 />
                 {isLongFoldable && (
@@ -1144,6 +1147,65 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <FileOpsBlock ops={msg.fileOps} onOpenFile={onOpenFile} />
             )}
 
+            {/* Auto-Updated Project Bible Entries */}
+            {!isLiveStream && msg.bibleUpdates && msg.bibleUpdates.length > 0 && (
+              <div className="mt-3 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-amber-200">
+                    <BookMarked className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                    <span>
+                      อัปเดต Project Bible อัตโนมัติแล้ว ({msg.bibleUpdates.length} รายการ)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenBible}
+                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
+                  >
+                    <span>เปิด Project Bible</span>
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {msg.bibleUpdates.map((upd) => (
+                    <span
+                      key={upd.id}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] border ${
+                        upd.isUpdate
+                          ? 'border-sky-500/35 bg-sky-500/10 text-sky-200'
+                          : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                      }`}
+                    >
+                      <span className="font-mono text-[10px]">
+                        {upd.isUpdate ? '↻' : '+'}
+                      </span>
+                      <span className="truncate max-w-[220px]">{upd.title}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Truncated Output Detection & 1-Click Continue */}
+            {!isLiveStream && msg.metrics?.truncated && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="text-[11.5px] text-amber-200 leading-snug">
+                    ข้อความนี้ถูกตัดจบก่อนครบ (ถึงเพดาน Token ของโมเดลปลายทาง)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onContinueTruncated(msg)}
+                  disabled={isGenerating || autoDebate.active}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-[11.5px] font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-45 transition-colors whitespace-nowrap"
+                >
+                  <CornerDownRight className="h-3.5 w-3.5" />
+                  <span>เขียนต่อจากจุดเดิม</span>
+                </button>
+              </div>
+            )}
+
             {/* Per-Message Latency & Token Ledger */}
             {!isLiveStream && uiPrefs.showMessageLedger !== false && msg.metrics && (
               <div className="mt-2.5 pt-2 border-t border-slate-800/70 space-y-1.5">
@@ -1153,50 +1215,70 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     <span>{msg.metrics.notice}</span>
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={onOpenUsageStats}
-                  title="คลิกเพื่อเปิด Usage & Token Ledger ละเอียด"
-                  className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] font-mono tabular-nums text-slate-400 hover:text-sky-300 transition-colors text-left"
-                >
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="h-3 w-3 text-slate-500" />
-                    <span>
-                      {msg.metrics.latencyMs >= 1000
-                        ? `${(msg.metrics.latencyMs / 1000).toFixed(1)}s`
-                        : `${Math.round(msg.metrics.latencyMs)}ms`}
-                    </span>
-                    {typeof msg.metrics.firstTokenMs === 'number' && msg.metrics.firstTokenMs > 0 && (
-                      <span className="text-slate-500">
-                        (TTFT{' '}
-                        {msg.metrics.firstTokenMs >= 1000
-                          ? `${(msg.metrics.firstTokenMs / 1000).toFixed(1)}s`
-                          : `${Math.round(msg.metrics.firstTokenMs)}ms`}
-                        )
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenUsageStats}
+                    title="คลิกเพื่อเปิด Usage & Token Ledger ละเอียด"
+                    className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] font-mono tabular-nums text-slate-400 hover:text-sky-300 transition-colors text-left"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3 w-3 text-slate-500" />
+                      <span>
+                        {msg.metrics.latencyMs >= 1000
+                          ? `${(msg.metrics.latencyMs / 1000).toFixed(1)}s`
+                          : `${Math.round(msg.metrics.latencyMs)}ms`}
                       </span>
+                      {typeof msg.metrics.firstTokenMs === 'number' && msg.metrics.firstTokenMs > 0 && (
+                        <span className="text-slate-500">
+                          (TTFT{' '}
+                          {msg.metrics.firstTokenMs >= 1000
+                            ? `${(msg.metrics.firstTokenMs / 1000).toFixed(1)}s`
+                            : `${Math.round(msg.metrics.firstTokenMs)}ms`}
+                          )
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span>↑ {formatTokenCount(msg.metrics.inputTokens)}</span>
+                      <span className="text-slate-600">/</span>
+                      <span>↓ {formatTokenCount(msg.metrics.outputTokens)}</span>
+                      <span className="text-slate-300 font-semibold">
+                        ({formatTokenCount(msg.metrics.totalTokens)} tok)
+                      </span>
+                      <span
+                        className={`rounded px-1 py-0 text-[9.5px] ${
+                          msg.metrics.isExact
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-slate-800 text-slate-400 border border-slate-700/70'
+                        }`}
+                      >
+                        {msg.metrics.isExact ? 'exact' : '~est'}
+                      </span>
+                    </span>
+                  </button>
+
+                  {engineMode === 'xml-stream' &&
+                    isTurnEnd &&
+                    turnId &&
+                    team.members.filter((m) => !m.muted).length >= 2 &&
+                    messages.filter(
+                      (m) => m.turnGroupId === turnId && m.senderType === 'agent'
+                    ).length === 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeEngineMode('roundtable')}
+                        title="Proxy รุ่นนี้ตอบรวมเป็นข้อความเดียว — สลับเป็น Roundtable เพื่อแยกคอลทีละตัวละคร 100%"
+                        className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-300 hover:bg-violet-500/20 transition-colors whitespace-nowrap"
+                      >
+                        <Users2 className="h-3 w-3" />
+                        <span>แยก 100% ด้วย Roundtable</span>
+                      </button>
                     )}
-                  </span>
-                  <span className="text-slate-700" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span>↑ {formatTokenCount(msg.metrics.inputTokens)}</span>
-                    <span className="text-slate-600">/</span>
-                    <span>↓ {formatTokenCount(msg.metrics.outputTokens)}</span>
-                    <span className="text-slate-300 font-semibold">
-                      ({formatTokenCount(msg.metrics.totalTokens)} tok)
-                    </span>
-                    <span
-                      className={`rounded px-1 py-0 text-[9.5px] ${
-                        msg.metrics.isExact
-                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                          : 'bg-slate-800 text-slate-400 border border-slate-700/70'
-                      }`}
-                    >
-                      {msg.metrics.isExact ? 'exact' : '~est'}
-                    </span>
-                  </span>
-                </button>
+                </div>
               </div>
             )}
           </div>
