@@ -880,16 +880,23 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
 
                   {renderCopyCmd(
                     'termux-4a',
-                    'ขั้นที่ 4A · ถ้าเปิดเว็บแอปบนมือถือเครื่องเดียวกัน (ใช้ Tailscale Serve สร้าง HTTPS)',
-                    'tailscale serve --bg http://127.0.0.1:8901',
-                    'เพราะเว็บ Vercel เป็น HTTPS เบราว์เซอร์จะให้เรียกข้ามโดเมนได้สะดวกที่สุดเมื่อเปิด HTTPS ผ่าน Tailscale Serve (จะได้ลิงก์ https://ชื่อเครื่อง.tailxxxx.ts.net/v1) หรือถ้าเข้าเว็บจาก localhost ใช้ http://127.0.0.1:8901/v1 ได้เลย'
+                    'ขั้นที่ 4A · มือถือเครื่องเดียวกัน (ง่ายสุด · ไม่ต้องลง Tailscale/Tunnel)',
+                    'http://127.0.0.1:8901/v1',
+                    'เปิด node scripts/local-bridge.mjs ค้างไว้ใน Termux แล้วนำ URL นี้ไปใส่ใน API Presets พร้อมเปิด Direct Browser Stream = ON (Chrome บน Android อนุญาตให้เว็บ HTTPS ยิงเข้า 127.0.0.1 ตรงๆ ได้เลย!)'
                   )}
 
                   {renderCopyCmd(
                     'termux-4b',
-                    'ขั้นที่ 4B · ทางเลือกแทน Tailscale: ใช้ Cloudflare Quick Tunnel (ฟรี ไม่ต้องสมัคร)',
+                    'ขั้นที่ 4B · ถ้าอยากได้ลิงก์ HTTPS บน Termux มือถือ (ใช้ Cloudflare Tunnel แทน Tailscale)',
                     'pkg install -y cloudflared && cloudflared tunnel --url http://127.0.0.1:8901',
-                    'จะได้ลิงก์ https://xxxx.trycloudflare.com ชั่วคราว นำไปเติม /v1 ต่อท้ายแล้วใส่ในช่อง Proxy Base URL'
+                    'ปัดขอบซ้าย Termux → กด New Session แล้วรันคำสั่งนี้ (แอป Tailscale บน Android ไม่มีคำสั่ง tailscale ใน Termux) จะได้ลิงก์ https://xxxx.trycloudflare.com ให้นำไปเติม /v1 ต่อท้าย'
+                  )}
+
+                  {renderCopyCmd(
+                    'termux-4c',
+                    'ขั้นที่ 4C · เฉพาะรันบน PC / Mac / Linux ที่มี Tailscale CLI',
+                    'tailscale serve --bg http://127.0.0.1:8901',
+                    'ใช้ได้เฉพาะบนคอมพิวเตอร์ที่ติดตั้ง Tailscale CLI (ไม่ได้ใช้ใน Termux มือถือ) จะได้ลิงก์ HTTPS ถาวร https://ชื่อเครื่อง.tailxxxx.ts.net/v1'
                   )}
                 </div>
 

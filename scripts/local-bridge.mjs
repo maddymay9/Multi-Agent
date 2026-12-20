@@ -59,9 +59,9 @@ function buildModelCatalog() {
   if (availableCLIs.agy || availableCLIs.gemini) {
     const owner = availableCLIs.agy ? 'local-agy-cli' : 'local-gemini-cli';
     models.push(
-      { id: 'gemini-3.5-flash', object: 'model', owned_by: owner },
-      { id: 'gemini-3.1-pro', object: 'model', owned_by: owner },
-      { id: 'gemini-2.5-pro', object: 'model', owned_by: owner }
+      { id: 'gemini-2.5-pro', object: 'model', owned_by: owner },
+      { id: 'gemini-2.5-flash', object: 'model', owned_by: owner },
+      { id: 'gemini-3.1-pro', object: 'model', owned_by: owner }
     );
   }
   if (models.length === 0) {
@@ -76,6 +76,7 @@ function buildModelCatalog() {
 
 function setCors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Private-Network', 'true');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
@@ -287,6 +288,7 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(`\n🚀 Multi-Agent Studio Standalone CLI Bridge running on http://${HOST}:${PORT}/v1`);
   console.log(`   Detected CLIs:`, availableCLIs);
-  console.log(`   Tailscale HTTPS command: tailscale serve --bg http://${HOST}:${PORT}`);
-  console.log(`   Cloudflare quick tunnel: cloudflared tunnel --url http://${HOST}:${PORT}\n`);
+  console.log(`   Same Android phone (Chrome + Direct Stream ON): use http://${HOST}:${PORT}/v1 directly!`);
+  console.log(`   Termux HTTPS Tunnel (2nd session): cloudflared tunnel --url http://${HOST}:${PORT}`);
+  console.log(`   PC/Linux/Mac only (Tailscale CLI): tailscale serve --bg http://${HOST}:${PORT}\n`);
 });
