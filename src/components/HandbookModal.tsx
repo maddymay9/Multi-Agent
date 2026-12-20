@@ -889,7 +889,14 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
                     'termux-4b',
                     'ขั้นที่ 4B · ถ้าอยากได้ลิงก์ HTTPS บน Termux มือถือ (ใช้ Cloudflare Tunnel แทน Tailscale)',
                     'pkg install -y cloudflared && cloudflared tunnel --url http://127.0.0.1:8901',
-                    'ปัดขอบซ้าย Termux → กด New Session แล้วรันคำสั่งนี้ (แอป Tailscale บน Android ไม่มีคำสั่ง tailscale ใน Termux) จะได้ลิงก์ https://xxxx.trycloudflare.com ให้นำไปเติม /v1 ต่อท้าย'
+                    'ปัดขอบซ้าย Termux → กด New Session แล้วรันคำสั่งนี้ (ถ้าขึ้น 429 Too Many Requests ให้รัน termux-change-repo เลือก Mirror ใหม่ เช่น grimler.se หรือ mirrors.bfsu.edu.cn ก่อน แล้วค่อยรันซ้ำ)'
+                  )}
+
+                  {renderCopyCmd(
+                    'termux-4b2',
+                    'ขั้นที่ 4B-ทางลัด · สร้างลิงก์ HTTPS ทันทีโดยไม่ต้องลง cloudflared (SSH Tunnel)',
+                    'ssh -R 80:127.0.0.1:8901 nokey@localhost.run',
+                    'ถ้ามี ssh อยู่แล้วจะได้ลิงก์ https://xxxx.lhr.life ทันที (นำมาเติม /v1 ต่อท้ายใส่ใน Proxy Base URL)'
                   )}
 
                   {renderCopyCmd(

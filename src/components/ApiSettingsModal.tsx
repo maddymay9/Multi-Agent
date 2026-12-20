@@ -334,6 +334,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
         provider,
         baseUrl,
         apiKey,
+        directBrowserStream,
       });
       setSyncedModels(models);
       const nextModel = models.some((m) => m.id === selectedModel)
@@ -371,6 +372,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       baseUrl,
       apiKey,
       modelId: selectedModel,
+      directBrowserStream,
     });
     const resultText = res.ok
       ? `เชื่อมต่อสำเร็จ · ตอบกลับ: "${res.replyText || 'OK'}"`

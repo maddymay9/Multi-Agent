@@ -135,18 +135,128 @@ export async function checkServerGeminiStatus(): Promise<{ serverKeyConfigured: 
   }
 }
 
+function isLoopbackUrl(rawUrl: string): boolean {
+  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(rawUrl.trim());
+}
+
+function isBrowserOnLoopback(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function normalizeOpenAiBase(rawBaseUrl: string): string {
+  const clean = rawBaseUrl.trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (/\/v1$/i.test(clean) || /\/v\d+$/i.test(clean)) return clean;
+  return `${clean}/v1`;
+}
+
 export async function syncBackendModels(params: {
   provider: BackendProvider;
   baseUrl: string;
   apiKey: string;
+  directBrowserStream?: boolean;
 }): Promise<GeminiModelInfo[]> {
+  const cleanBase = params.baseUrl.trim();
+  const cleanKey = params.apiKey.trim();
+  const isLocal = isLoopbackUrl(cleanBase);
+  const shouldTryDirect = Boolean(params.directBrowserStream || isLocal);
+
+  if (shouldTryDirect) {
+    try {
+      if (params.provider === 'openai-compatible' && cleanBase) {
+        const endpoint = `${normalizeOpenAiBase(cleanBase)}/models`;
+        const headers: Record<string, string> = {};
+        if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
+        const directRes = await fetch(endpoint, { method: 'GET', headers });
+        const directData = await directRes.json().catch(() => ({}));
+        if (!directRes.ok) {
+          throw new Error(
+            directData?.error?.message ||
+              directData?.error ||
+              `Direct Sync ล้มเหลว (HTTP ${directRes.status})`
+          );
+        }
+        const rawList = Array.isArray(directData?.data)
+          ? directData.data
+          : Array.isArray(directData?.models)
+          ? directData.models
+          : [];
+        const models: GeminiModelInfo[] = rawList
+          .map((item: any) => {
+            const id = String(item?.id || item?.name || '').trim();
+            if (!id) return null;
+            return {
+              id,
+              displayName: String(
+                item?.displayName || (item?.owned_by ? `${id} (${item.owned_by})` : id)
+              ),
+              description: item?.description ? String(item.description) : undefined,
+            };
+          })
+          .filter(Boolean) as GeminiModelInfo[];
+
+        if (models.length === 0) {
+          throw new Error('ไม่พบรายชื่อโมเดลจาก Endpoint นี้ (Direct)');
+        }
+        return models;
+      }
+
+      if (params.provider === 'gemini' && cleanKey) {
+        const geminiRoot = (cleanBase || 'https://generativelanguage.googleapis.com').replace(
+          /\/+$/,
+          ''
+        );
+        const endpoint = `${geminiRoot}/v1beta/models?key=${encodeURIComponent(cleanKey)}`;
+        const directRes = await fetch(endpoint, { method: 'GET' });
+        const directData = await directRes.json().catch(() => ({}));
+        if (!directRes.ok) {
+          throw new Error(
+            directData?.error?.message || `Direct Gemini Sync ล้มเหลว (HTTP ${directRes.status})`
+          );
+        }
+        const rawList = Array.isArray(directData?.models) ? directData.models : [];
+        const models: GeminiModelInfo[] = rawList
+          .filter((m: any) =>
+            Array.isArray(m?.supportedGenerationMethods)
+              ? m.supportedGenerationMethods.includes('generateContent')
+              : true
+          )
+          .map((m: any) => {
+            const id = String(m?.name || '').replace(/^models\//, '').trim();
+            return {
+              id,
+              displayName: String(m?.displayName || id),
+              description: m?.description ? String(m.description) : undefined,
+            };
+          })
+          .filter((m: GeminiModelInfo) => Boolean(m.id));
+        if (models.length > 0) return models;
+      }
+    } catch (directErr) {
+      const msg = directErr instanceof Error ? directErr.message : String(directErr);
+      const isNetworkOrCors =
+        directErr instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(msg);
+      if (isLocal && !isBrowserOnLoopback()) {
+        throw new Error(
+          `เบราว์เซอร์เชื่อม ${cleanBase} ไม่ได้ — ตรวจว่าเปิด "node scripts/local-bridge.mjs" ค้างไว้ใน Termux (และ git pull ล่าสุดแล้ว) หรือถ้า Chrome บล็อก Local HTTP ให้ใช้ Cloudflare Tunnel (https://...) แทน`
+        );
+      }
+      if (!isNetworkOrCors) {
+        throw directErr;
+      }
+      // Non-local CORS failure: fall back to server route below
+    }
+  }
+
   const response = await fetch('/api/gemini/models', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       provider: params.provider,
-      baseUrl: params.baseUrl.trim(),
-      apiKey: params.apiKey.trim(),
+      baseUrl: cleanBase,
+      apiKey: cleanKey,
     }),
   });
   const data = await response.json().catch(() => ({}));
@@ -175,6 +285,7 @@ export async function testBackendConnection(params: {
   baseUrl: string;
   apiKey: string;
   modelId: string;
+  directBrowserStream?: boolean;
 }): Promise<ConnectionTestResult> {
   const cleanModel = params.modelId.replace(/^models\//, '').trim();
   if (!cleanModel) {
@@ -185,15 +296,103 @@ export async function testBackendConnection(params: {
     };
   }
 
+  const cleanBase = params.baseUrl.trim();
+  const cleanKey = params.apiKey.trim();
+  const isLocal = isLoopbackUrl(cleanBase);
+  const shouldTryDirect = Boolean(params.directBrowserStream || isLocal);
   const start = performance.now();
+
+  if (shouldTryDirect) {
+    try {
+      if (params.provider === 'openai-compatible' && cleanBase) {
+        const endpoint = `${normalizeOpenAiBase(cleanBase)}/chat/completions`;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
+        const directRes = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: cleanModel,
+            messages: [{ role: 'user', content: 'Reply with OK' }],
+            max_tokens: 24,
+            stream: false,
+          }),
+        });
+        const latencyMs = Math.round(performance.now() - start);
+        const directData = await directRes.json().catch(() => ({}));
+        if (!directRes.ok) {
+          return {
+            ok: false,
+            latencyMs,
+            error:
+              directData?.error?.message ||
+              directData?.error ||
+              `Direct HTTP ${directRes.status}`,
+          };
+        }
+        const replyText =
+          String(directData?.choices?.[0]?.message?.content || 'OK').trim().slice(0, 80) || 'OK';
+        return {
+          ok: true,
+          latencyMs,
+          replyText: `[Direct] ${replyText}`,
+        };
+      }
+
+      if (params.provider === 'gemini' && cleanKey) {
+        const geminiRoot = (cleanBase || 'https://generativelanguage.googleapis.com').replace(
+          /\/+$/,
+          ''
+        );
+        const endpoint = `${geminiRoot}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+        const directRes = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
+            generationConfig: { maxOutputTokens: 24 },
+          }),
+        });
+        const latencyMs = Math.round(performance.now() - start);
+        const directData = await directRes.json().catch(() => ({}));
+        if (!directRes.ok) {
+          return {
+            ok: false,
+            latencyMs,
+            error: directData?.error?.message || `Direct Gemini HTTP ${directRes.status}`,
+          };
+        }
+        const replyText =
+          String(directData?.candidates?.[0]?.content?.parts?.[0]?.text || 'OK')
+            .trim()
+            .slice(0, 80) || 'OK';
+        return {
+          ok: true,
+          latencyMs,
+          replyText: `[Direct] ${replyText}`,
+        };
+      }
+    } catch (directErr) {
+      const latencyMs = Math.round(performance.now() - start);
+      if (isLocal && !isBrowserOnLoopback()) {
+        return {
+          ok: false,
+          latencyMs,
+          error: `เบราว์เซอร์เชื่อม ${cleanBase} ไม่ได้ — ตรวจว่าใน Termux เปิด "node scripts/local-bridge.mjs" ค้างอยู่ (และ git pull ล่าสุดแล้ว) หรือถ้า Chrome บล็อก Local HTTP ให้ใช้ Cloudflare Tunnel (https://...) แทน`,
+        };
+      }
+      // Non-local CORS error -> fall back to server route below
+    }
+  }
+
   try {
     const response = await fetch('/api/gemini/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         provider: params.provider,
-        baseUrl: params.baseUrl.trim(),
-        apiKey: params.apiKey.trim(),
+        baseUrl: cleanBase,
+        apiKey: cleanKey,
         model: cleanModel,
       }),
     });
@@ -1050,6 +1249,14 @@ async function executeSingleSseCall(params: {
             truncationReason: 'timeout',
           },
         };
+      }
+      if (isLoopbackUrl(params.baseUrl) && !isBrowserOnLoopback()) {
+        window.clearTimeout(timeoutId);
+        params.signal?.removeEventListener('abort', onExternalAbort);
+        emitUsage('error', accumulated);
+        throw new Error(
+          `เบราว์เซอร์เชื่อม ${params.baseUrl.trim()} ไม่ได้ — ตรวจว่าเปิด "node scripts/local-bridge.mjs" ค้างไว้ใน Termux (และ git pull ล่าสุดแล้ว) หรือถ้า Chrome บล็อก Local HTTP ให้ใช้ Cloudflare Tunnel (https://...) แทน`
+        );
       }
       // Otherwise fall through to server proxy route /api/gemini/chat/stream
       streamNotice = 'Proxy ไม่อนุญาต Direct CORS — สลับวิ่งผ่านเซิร์ฟเวอร์กลางให้อัตโนมัติ';
