@@ -814,19 +814,21 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
 
             {testResult && (
               <div
-                className={`flex items-start justify-between gap-3 rounded-md border px-3 py-2 text-xs ${
+                className={`flex items-start justify-between gap-2.5 rounded-md border px-3 py-2 text-xs overflow-hidden ${
                   testResult.status === 'ok'
                     ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                     : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
                 }`}
               >
-                <div className="flex items-start gap-2 min-w-0">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
                   {testResult.status === 'ok' ? (
                     <CheckCircle2 className="h-3.5 w-3.5 mt-0.5 shrink-0" />
                   ) : (
                     <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
                   )}
-                  <span className="break-words">{testResult.text}</span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere] leading-relaxed">
+                    {testResult.text}
+                  </span>
                 </div>
                 {testResult.latencyMs > 0 && (
                   <span className="font-mono tabular-nums text-[11px] whitespace-nowrap shrink-0 opacity-90">

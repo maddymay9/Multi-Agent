@@ -21,43 +21,83 @@
  */
 
 import http from 'node:http';
-import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
 
 const PORT = Number(process.env.PORT || 8901);
 const HOST = process.env.HOST || '127.0.0.1';
 const BRIDGE_TOKEN = (process.env.BRIDGE_TOKEN || '').trim();
 
-function commandExists(cmd) {
-  const probe = spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], {
-    stdio: 'ignore',
-  });
-  return probe.status === 0;
+function findExecutable(cmd) {
+  const pathEnv = process.env.PATH || '';
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const home = os.homedir();
+  const extraDirs = [
+    process.env.PREFIX ? path.join(process.env.PREFIX, 'bin') : '',
+    '/data/data/com.termux/files/usr/bin',
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.local', 'bin'),
+    '/usr/local/bin',
+  ].filter(Boolean);
+
+  const searchDirs = Array.from(
+    new Set([...pathEnv.split(sep).filter(Boolean), ...extraDirs])
+  );
+  const extensions =
+    process.platform === 'win32' ? ['.cmd', '.exe', '.bat', ''] : [''];
+
+  for (const dir of searchDirs) {
+    for (const ext of extensions) {
+      const fullPath = path.join(dir, cmd + ext);
+      try {
+        if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+          return fullPath;
+        }
+      } catch {
+        // ignore permission/stat errors
+      }
+    }
+  }
+  return null;
 }
 
-const availableCLIs = {
-  claude: commandExists('claude'),
-  codex: commandExists('codex'),
-  gemini: commandExists('gemini'),
-  agy: commandExists('agy'),
-};
+function detectCLIs() {
+  return {
+    claude: findExecutable('claude'),
+    codex: findExecutable('codex'),
+    gemini: findExecutable('gemini'),
+    agy: findExecutable('agy'),
+  };
+}
 
-function buildModelCatalog() {
+function summarizeDetected(clis) {
+  return {
+    claude: Boolean(clis.claude),
+    codex: Boolean(clis.codex),
+    gemini: Boolean(clis.gemini),
+    agy: Boolean(clis.agy),
+  };
+}
+
+function buildModelCatalog(clis) {
   const models = [];
-  if (availableCLIs.claude) {
+  if (clis.claude) {
     models.push(
       { id: 'claude-sonnet-4-5', object: 'model', owned_by: 'local-claude-cli' },
       { id: 'claude-opus-4-6', object: 'model', owned_by: 'local-claude-cli' },
       { id: 'claude-haiku-4-5', object: 'model', owned_by: 'local-claude-cli' }
     );
   }
-  if (availableCLIs.codex) {
+  if (clis.codex) {
     models.push(
       { id: 'gpt-5-codex', object: 'model', owned_by: 'local-codex-cli' },
       { id: 'gpt-5', object: 'model', owned_by: 'local-codex-cli' }
     );
   }
-  if (availableCLIs.agy || availableCLIs.gemini) {
-    const owner = availableCLIs.agy ? 'local-agy-cli' : 'local-gemini-cli';
+  if (clis.agy || clis.gemini) {
+    const owner = clis.agy ? 'local-agy-cli' : 'local-gemini-cli';
     models.push(
       { id: 'gemini-2.5-pro', object: 'model', owned_by: owner },
       { id: 'gemini-2.5-flash', object: 'model', owned_by: owner },
@@ -81,19 +121,19 @@ function setCors(res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
-function resolveCliCommand(model) {
+function resolveCliCommand(model, clis) {
   const lower = String(model || '').toLowerCase();
-  if (lower.startsWith('claude') && availableCLIs.claude) {
-    return { cmd: 'claude', args: ['-p', '--output-format', 'text'] };
+  if (lower.startsWith('claude') && clis.claude) {
+    return { cmd: clis.claude, args: ['-p', '--output-format', 'text'] };
   }
-  if ((lower.startsWith('gpt') || lower.startsWith('codex')) && availableCLIs.codex) {
-    return { cmd: 'codex', args: ['exec', '--skip-git-repo-check', '-'] };
+  if ((lower.startsWith('gpt') || lower.startsWith('codex')) && clis.codex) {
+    return { cmd: clis.codex, args: ['exec', '--skip-git-repo-check', '-'] };
   }
-  if (availableCLIs.gemini) {
-    return { cmd: 'gemini', args: ['-m', model] };
+  if (clis.gemini) {
+    return { cmd: clis.gemini, args: ['-m', model] };
   }
-  if (availableCLIs.agy) {
-    return { cmd: 'agy', args: ['chat', '--model', model] };
+  if (clis.agy) {
+    return { cmd: clis.agy, args: ['chat', '--model', model] };
   }
   return null;
 }
@@ -135,8 +175,9 @@ const server = http.createServer((req, res) => {
   const urlPath = (req.url || '').split('?')[0];
 
   if (req.method === 'GET' && (urlPath === '/v1/models' || urlPath === '/models')) {
+    const clis = detectCLIs();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ object: 'list', data: buildModelCatalog() }));
+    res.end(JSON.stringify({ object: 'list', data: buildModelCatalog(clis) }));
     return;
   }
 
@@ -158,16 +199,17 @@ const server = http.createServer((req, res) => {
         return;
       }
 
-      const model = String(body.model || 'gemini-3.5-flash');
+      const clis = detectCLIs();
+      const model = String(body.model || 'gemini-2.5-pro');
       const stream = Boolean(body.stream);
-      const cli = resolveCliCommand(model);
+      const cli = resolveCliCommand(model, clis);
 
       if (!cli) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
             error: {
-              message: `No matching local CLI found for model "${model}". Installed CLIs: ${JSON.stringify(availableCLIs)}`,
+              message: `ไม่พบโปรแกรม CLI บน Termux/เครื่องสำหรับโมเดล "${model}" (ตรวจพบ: ${JSON.stringify(summarizeDetected(clis))}) — กรุณาติดตั้งด้วย npm install -g @google/gemini-cli หรือ @anthropic-ai/claude-code แล้วล็อกอิน 1 ครั้ง`,
             },
           })
         );
@@ -286,8 +328,15 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
+  const clis = detectCLIs();
+  const summary = summarizeDetected(clis);
   console.log(`\n🚀 Multi-Agent Studio Standalone CLI Bridge running on http://${HOST}:${PORT}/v1`);
-  console.log(`   Detected CLIs:`, availableCLIs);
+  console.log(`   Detected CLIs:`, summary);
+  if (!summary.gemini && !summary.claude && !summary.codex && !summary.agy) {
+    console.log(`   ⚠️  No AI CLI installed yet! Install one first, e.g.:`);
+    console.log(`      npm install -g @google/gemini-cli    (then run: gemini)`);
+    console.log(`      npm install -g @anthropic-ai/claude-code   (then run: claude)`);
+  }
   console.log(`   Same Android phone (Chrome + Direct Stream ON): use http://${HOST}:${PORT}/v1 directly!`);
   console.log(`   Termux HTTPS Tunnel (2nd session): cloudflared tunnel --url http://${HOST}:${PORT}`);
   console.log(`   PC/Linux/Mac only (Tailscale CLI): tailscale serve --bg http://${HOST}:${PORT}\n`);
