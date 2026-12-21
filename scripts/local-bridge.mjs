@@ -188,6 +188,9 @@ function probeAgyFlags(agyCmd) {
     modelFlag: '--model',
     hasOutputFormat: true,
     hasEffort: false,
+    hasAddDir: false,
+    hasDisableSlash: false,
+    hasSkipPerms: false,
     detectedFlags: [],
   };
   try {
@@ -228,6 +231,9 @@ function probeAgyFlags(agyCmd) {
       modelFlag,
       hasOutputFormat: flagSet.has('--output-format'),
       hasEffort: flagSet.has('--effort'),
+      hasAddDir: flagSet.has('--add-dir'),
+      hasDisableSlash: flagSet.has('--disable-slash-commands'),
+      hasSkipPerms: flagSet.has('--dangerously-skip-permissions'),
       detectedFlags: Array.from(flagSet).sort(),
     };
     console.log('[Bridge] Probed agy --help flags:', {
@@ -235,12 +241,40 @@ function probeAgyFlags(agyCmd) {
       modelFlag: agyFlagsCache.modelFlag,
       hasOutputFormat: agyFlagsCache.hasOutputFormat,
       hasEffort: agyFlagsCache.hasEffort,
+      hasAddDir: agyFlagsCache.hasAddDir,
+      hasDisableSlash: agyFlagsCache.hasDisableSlash,
+      hasSkipPerms: agyFlagsCache.hasSkipPerms,
     });
     return agyFlagsCache;
   } catch {
     agyFlagsCache = fallback;
     return fallback;
   }
+}
+
+function sliceByUtf8Bytes(str, maxBytes, fromEnd = false) {
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  const approxRatio = maxBytes / Math.max(1, Buffer.byteLength(str, 'utf8'));
+  let len = Math.max(64, Math.floor(str.length * approxRatio));
+  let candidate = fromEnd ? str.slice(str.length - len) : str.slice(0, len);
+  while (Buffer.byteLength(candidate, 'utf8') > maxBytes && candidate.length > 64) {
+    len = Math.floor(candidate.length * 0.92);
+    candidate = fromEnd ? str.slice(str.length - len) : str.slice(0, len);
+  }
+  return candidate;
+}
+
+function compactPromptToByteLimit(prompt, maxBytes) {
+  if (Buffer.byteLength(prompt, 'utf8') <= maxBytes) return prompt;
+  const marker =
+    '\n\n[...ระบบย่อข้อความช่วงกลางชั่วคราวเพื่อให้ไม่เกินขีดจำกัดความยาวคำสั่งของระบบปฏิบัติการ — โปรดตอบตามคำสั่งหลักด้านบนและข้อความล่าสุดด้านล่าง...]\n\n';
+  const markerBytes = Buffer.byteLength(marker, 'utf8');
+  const budget = Math.max(4096, maxBytes - markerBytes);
+  const headBudget = Math.floor(budget * 0.45);
+  const tailBudget = budget - headBudget;
+  const head = sliceByUtf8Bytes(prompt, headBudget, false);
+  const tail = sliceByUtf8Bytes(prompt, tailBudget, true);
+  return `${head}${marker}${tail}`;
 }
 
 function resolveCliCommand(model, clis, prompt, options = {}) {
@@ -267,57 +301,81 @@ function resolveCliCommand(model, clis, prompt, options = {}) {
   if (clis.agy) {
     const flags = probeAgyFlags(clis.agy);
     const promptBytes = Buffer.byteLength(prompt, 'utf8');
+    // Linux/Android MAX_ARG_STRLEN is 131,072 bytes (128KB) per argv entry.
+    // Keep direct -p safely under 120KB (~58,000+ Thai/English chars) with zero temp-file overhead.
+    const DIRECT_BYTE_LIMIT = 120 * 1024;
     let promptArg = prompt;
     let tempFile = null;
+    let usedTempFile = false;
 
-    // Linux/Android MAX_ARG_STRLEN is 128KB per argv entry — keep direct arg safely under 96KB
-    if (promptBytes > 96 * 1024) {
+    const buildAgyArgs = (argText, includeTempFilePerms, minimalOnly = false) => {
+      const built = [];
+      const useModel =
+        !minimalOnly &&
+        flags.modelFlag &&
+        cleanModel &&
+        lower !== 'auto' &&
+        lower !== 'default';
+      if (useModel) {
+        built.push(flags.modelFlag, cleanModel);
+      }
+      if (
+        !minimalOnly &&
+        flags.hasEffort &&
+        (effort === 'low' || effort === 'medium' || effort === 'high')
+      ) {
+        built.push('--effort', effort);
+      }
+      if (!minimalOnly && flags.hasDisableSlash) {
+        built.push('--disable-slash-commands');
+      }
+      if (!minimalOnly && includeTempFilePerms) {
+        if (flags.hasAddDir) {
+          built.push('--add-dir', os.tmpdir());
+        }
+        if (flags.hasSkipPerms) {
+          built.push('--dangerously-skip-permissions');
+        }
+      }
+      if (flags.promptFlag) {
+        built.push(flags.promptFlag, argText);
+      }
+      if (!minimalOnly && flags.hasOutputFormat) {
+        built.push('--output-format', 'text');
+      }
+      return built;
+    };
+
+    let fallbackDirectArgs = null;
+    if (promptBytes > DIRECT_BYTE_LIMIT) {
+      usedTempFile = true;
       tempFile = path.join(
         os.tmpdir(),
         `studio-bridge-prompt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`
       );
       fs.writeFileSync(tempFile, prompt, 'utf8');
       promptArg = `Read the complete prompt and instructions inside the file "${tempFile}" and respond directly to the user following every instruction and output tag format inside it.`;
+      const compactedDirect = compactPromptToByteLimit(prompt, 114 * 1024);
+      fallbackDirectArgs = buildAgyArgs(compactedDirect, false, false);
     }
 
-    const args = [];
-    const useModel =
-      !options.minimalFlags &&
-      flags.modelFlag &&
-      cleanModel &&
-      lower !== 'auto' &&
-      lower !== 'default';
-    if (useModel) {
-      args.push(flags.modelFlag, cleanModel);
-    }
-
-    if (
-      !options.minimalFlags &&
-      flags.hasEffort &&
-      (effort === 'low' || effort === 'medium' || effort === 'high')
-    ) {
-      args.push('--effort', effort);
-    }
-
-    let useStdin = false;
-    if (flags.promptFlag) {
-      args.push(flags.promptFlag, promptArg);
-    } else {
-      // Ultimate fallback if a binary doesn't declare -p/--print/--prompt
-      useStdin = true;
-    }
-
-    if (!options.minimalFlags && flags.hasOutputFormat) {
-      args.push('--output-format', 'text');
-    }
+    const args = buildAgyArgs(promptArg, usedTempFile, Boolean(options.minimalFlags));
+    const minimalArgs = buildAgyArgs(
+      usedTempFile ? compactPromptToByteLimit(prompt, 114 * 1024) : promptArg,
+      false,
+      true
+    );
 
     return {
       provider: 'agy',
       cmd: clis.agy,
       args,
-      minimalArgs: flags.promptFlag ? [flags.promptFlag, promptArg] : [],
+      minimalArgs,
+      fallbackDirectArgs,
+      usedTempFile,
+      promptBytes,
       env: { AGY_CLI_NONINTERACTIVE_HEADLESS: 'true', NO_COLOR: '1' },
-      useStdin,
+      useStdin: !flags.promptFlag,
       tempFile,
     };
   }
@@ -453,9 +511,10 @@ const server = http.createServer((req, res) => {
       const isUndefinedFlagError = (stderrText) =>
         /flags provided but not defined|unknown flag|unknown shorthand flag/i.test(stderrText);
 
-      const runAttempt = (argsToRun, isRetry) => {
+      const runAttempt = (argsToRun, retryReason = '') => {
+        const kb = Math.round(Buffer.byteLength(prompt, 'utf8') / 1024);
         console.log(
-          `[Bridge] -> ${path.basename(cli.cmd)}${isRetry ? ' (minimal-flag retry)' : ''} | model=${model} | stream=${stream} | chars=${prompt.length}${cli.tempFile ? ' (via temp file)' : ''}`
+          `[Bridge] -> ${path.basename(cli.cmd)}${retryReason ? ` (${retryReason})` : ''} | model=${model} | stream=${stream} | chars=${prompt.length} (~${kb}KB)${cli.usedTempFile && !retryReason ? ' (via temp file)' : ''}`
         );
 
         const child = spawn(cli.cmd, argsToRun, {
@@ -479,12 +538,12 @@ const server = http.createServer((req, res) => {
           }
 
           let stderrBuf = '';
-          let sentAnyStdout = false;
+          let stdoutChars = 0;
           child.stdout.on('data', (chunk) => {
             if (responseFinished || res.writableEnded) return;
             const text = chunk.toString('utf8');
             if (!text) return;
-            sentAnyStdout = true;
+            stdoutChars += text.length;
             const payload = {
               id: completionId,
               object: 'chat.completion.chunk',
@@ -525,9 +584,24 @@ const server = http.createServer((req, res) => {
           child.on('close', (code, signal) => {
             if (responseFinished || res.writableEnded) return;
 
+            // Retry 1: if temp-file mode returned 0 chars or errored, fall back to compacted direct -p
             if (
-              !isRetry &&
-              !sentAnyStdout &&
+              !retryReason &&
+              stdoutChars === 0 &&
+              cli.provider === 'agy' &&
+              cli.fallbackDirectArgs
+            ) {
+              console.warn(
+                `[Bridge] temp-file run produced 0 chars (code=${code}); retrying with compacted direct -p (~114KB)...`
+              );
+              runAttempt(cli.fallbackDirectArgs, 'compacted-direct retry');
+              return;
+            }
+
+            // Retry 2: if optional flag rejected, retry with minimal flags
+            if (
+              retryReason !== 'minimal-flag retry' &&
+              stdoutChars === 0 &&
               code !== 0 &&
               cli.provider === 'agy' &&
               cli.minimalArgs &&
@@ -536,7 +610,7 @@ const server = http.createServer((req, res) => {
               console.warn(
                 `[Bridge] agy rejected optional flag; retrying with minimal flags...`
               );
-              runAttempt(cli.minimalArgs, true);
+              runAttempt(cli.minimalArgs, 'minimal-flag retry');
               return;
             }
 
@@ -544,11 +618,14 @@ const server = http.createServer((req, res) => {
             cleanupTempFile();
             if (code !== 0) {
               console.error(
-                `[Bridge] <- ${path.basename(cli.cmd)} exited code=${code} signal=${signal} stderr=${stderrBuf.trim().slice(0, 240)}`
+                `[Bridge] <- ${path.basename(cli.cmd)} exited code=${code} signal=${signal} stdout=${stdoutChars} stderr=${stderrBuf.trim().slice(0, 260)}`
               );
             } else {
-              console.log(`[Bridge] <- ${path.basename(cli.cmd)} stream OK`);
+              console.log(
+                `[Bridge] <- ${path.basename(cli.cmd)} stream OK (${stdoutChars} chars)${stderrBuf.trim() ? ` | stderr=${stderrBuf.trim().slice(0, 140)}` : ''}`
+              );
             }
+
             if (code !== 0 && stderrBuf.trim()) {
               const errChunk = {
                 id: completionId,
@@ -561,6 +638,24 @@ const server = http.createServer((req, res) => {
                     delta: {
                       content: `\n\n[CLI exited ${code}${signal ? `/${signal}` : ''}]: ${stderrBuf.trim().slice(0, 400)}`,
                     },
+                    finish_reason: 'stop',
+                  },
+                ],
+              };
+              res.write(`data: ${JSON.stringify(errChunk)}\n\n`);
+            } else if (stdoutChars === 0) {
+              const emptyMsg = stderrBuf.trim()
+                ? `[Bridge Error] ${path.basename(cli.cmd)} ส่งคำตอบว่าง (0 ตัวอักษร): ${stderrBuf.trim().slice(0, 320)}`
+                : `[Bridge Error] ${path.basename(cli.cmd)} จบการทำงานแต่ส่งคำตอบกลับมาเป็นค่าว่าง (0 ตัวอักษร) — ลองกด "ย่อความจำแชท" หรือเปลี่ยนรุ่นโมเดลแล้วส่งใหม่ครับ`;
+              const errChunk = {
+                id: completionId,
+                object: 'chat.completion.chunk',
+                created,
+                model,
+                choices: [
+                  {
+                    index: 0,
+                    delta: { content: emptyMsg },
                     finish_reason: 'stop',
                   },
                 ],
@@ -600,7 +695,20 @@ const server = http.createServer((req, res) => {
             if (responseFinished || res.writableEnded) return;
 
             if (
-              !isRetry &&
+              !retryReason &&
+              !stdoutBuf.trim() &&
+              cli.provider === 'agy' &&
+              cli.fallbackDirectArgs
+            ) {
+              console.warn(
+                `[Bridge] temp-file run produced 0 chars (code=${code}); retrying with compacted direct -p (~114KB)...`
+              );
+              runAttempt(cli.fallbackDirectArgs, 'compacted-direct retry');
+              return;
+            }
+
+            if (
+              retryReason !== 'minimal-flag retry' &&
               !stdoutBuf.trim() &&
               code !== 0 &&
               cli.provider === 'agy' &&
@@ -610,13 +718,13 @@ const server = http.createServer((req, res) => {
               console.warn(
                 `[Bridge] agy rejected optional flag; retrying with minimal flags...`
               );
-              runAttempt(cli.minimalArgs, true);
+              runAttempt(cli.minimalArgs, 'minimal-flag retry');
               return;
             }
 
             responseFinished = true;
             cleanupTempFile();
-            if (code !== 0 && !stdoutBuf.trim()) {
+            if ((code !== 0 || !stdoutBuf.trim()) && !stdoutBuf.trim()) {
               console.error(
                 `[Bridge] <- ${path.basename(cli.cmd)} FAILED code=${code} signal=${signal} stderr=${stderrBuf.trim().slice(0, 240)}`
               );
@@ -626,7 +734,7 @@ const server = http.createServer((req, res) => {
                   error: {
                     message:
                       stderrBuf.trim().slice(0, 400) ||
-                      `CLI exited with code ${code}${signal ? ` (signal ${signal})` : ''}`,
+                      `CLI ส่งคำตอบว่าง (code ${code}${signal ? ` / ${signal}` : ''})`,
                   },
                 })
               );
@@ -658,7 +766,7 @@ const server = http.createServer((req, res) => {
         child.stdin.end();
       };
 
-      runAttempt(cli.args, false);
+      runAttempt(cli.args, '');
     });
     return;
   }

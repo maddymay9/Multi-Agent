@@ -1267,6 +1267,12 @@ async function executeSingleSseCall(params: {
         usedDirectStream = true;
         window.clearTimeout(timeoutId);
         params.signal?.removeEventListener('abort', onExternalAbort);
+        if (!accumulated.trim()) {
+          emitUsage('error', accumulated);
+          throw new Error(
+            `โมเดล "${cleanModel}" ส่งคำตอบกลับมาเป็นค่าว่าง (0 ตัวอักษร) — อาจเกิดจากพรอมพ์ใหญ่เกินขีดจำกัดหรือตัวกรองของโมเดล ลองกด "ย่อความจำแชท" แล้วส่งใหม่ครับ`
+          );
+        }
         const metrics = emitUsage('ok', accumulated);
         return {
           text: accumulated,
@@ -1444,6 +1450,12 @@ async function executeSingleSseCall(params: {
           }
         }
       }
+    }
+
+    if (!accumulated.trim()) {
+      throw new Error(
+        `โมเดล "${cleanModel}" ส่งคำตอบกลับมาเป็นค่าว่าง (0 ตัวอักษร) — อาจเกิดจากพรอมพ์ใหญ่เกินขีดจำกัดหรือตัวกรองของโมเดล ลองกด "ย่อความจำแชท" แล้วส่งใหม่ครับ`
+      );
     }
 
     const metrics = emitUsage('ok', accumulated);
