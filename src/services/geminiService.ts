@@ -50,6 +50,61 @@ export const DEFAULT_FALLBACK_MODELS: GeminiModelInfo[] = [
     displayName: 'Gemini Helium',
     description: 'Next-gen reasoning model',
   },
+  {
+    id: 'gemini-4-neon',
+    displayName: 'Gemini 4 Neon',
+    description: 'วิเคราะห์เชิงลึกและงานซับซ้อน (AI Pro / Ultra)',
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    displayName: 'Gemini 4 Hydrogen',
+    description: 'ตอบเร็ว เหมาะใช้งานประจำวันและระดมสมอง',
+  },
+  {
+    id: 'gemini-4-carbon',
+    displayName: 'Gemini 4 Carbon',
+    description: 'งานวิเคราะห์ยาวและเวิร์กโฟลว์ต่อเนื่อง',
+  },
+  {
+    id: 'gemini-4-argon',
+    displayName: 'Gemini 4 Argon',
+    description: 'โมเดลตระกูล Gemini 4 สำหรับงานเทคนิคและโค้ด',
+  },
+  {
+    id: 'gemini-pro-orchestrator',
+    displayName: 'Gemini Pro Orchestrator',
+    description: 'Hybrid multi-model planner/executor',
+  },
+  {
+    id: 'gemini-3.8-flash',
+    displayName: 'Gemini 3.8 Flash',
+    description: 'รุ่น Flash ความเร็วสูงรุ่นใหม่',
+  },
+  {
+    id: 'gemini-3.5-flash',
+    displayName: 'Gemini 3.5 Flash',
+    description: 'รุ่น Flash สมดุลความเร็วและคุณภาพ',
+  },
+  {
+    id: 'gemini-3.1-pro',
+    displayName: 'Gemini 3.1 Pro',
+    description: 'รุ่น Pro สำหรับงานสถาปัตยกรรมและโค้ด',
+  },
+  {
+    id: 'gemini-2.5-pro',
+    displayName: 'Gemini 2.5 Pro',
+    description: 'รุ่น Pro เสถียร รองรับบริบทยาว',
+  },
+  {
+    id: 'gemini-2.5-flash',
+    displayName: 'Gemini 2.5 Flash',
+    description: 'รุ่น Flash เสถียร ตอบไว',
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    displayName: 'Gemini 2.5 Flash Lite',
+    description: 'รุ่นประหยัดและเร็วที่สุดในตระกูล 2.5',
+  },
 ];
 
 export interface WorkshopPhaseMeta {

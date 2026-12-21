@@ -24,7 +24,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const PORT = Number(process.env.PORT || 8901);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -82,35 +82,90 @@ function summarizeDetected(clis) {
   };
 }
 
+const CURATED_GEMINI_MODELS = [
+  'gemini-4-neon',
+  'gemini-4-hydrogen',
+  'gemini-4-carbon',
+  'gemini-4-argon',
+  'gemini-pro-orchestrator',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-pro',
+  'gemini-3.1-pro-preview',
+  'gemini-3-flash-preview',
+  'gemini-2.5-pro',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+];
+
+let agyModelsCache = { ts: 0, ids: [] };
+
+function discoverAgyModels(agyCmd) {
+  if (!agyCmd) return [];
+  const now = Date.now();
+  if (now - agyModelsCache.ts < 60_000 && agyModelsCache.ids.length > 0) {
+    return agyModelsCache.ids;
+  }
+  try {
+    const res = spawnSync(agyCmd, ['models'], {
+      encoding: 'utf8',
+      timeout: 6000,
+      env: { ...process.env, AGY_CLI_NONINTERACTIVE_HEADLESS: 'true', NO_COLOR: '1' },
+    });
+    const raw = `${res.stdout || ''}\n${res.stderr || ''}`.replace(
+      /\x1b\[[0-9;]*[a-zA-Z]/g,
+      ''
+    );
+    const matches = raw.match(/\b(?:gemini-[a-z0-9._-]+|claude-[a-z0-9._-]+|gpt-[a-z0-9._-]+)\b/gi);
+    const unique = Array.from(new Set((matches || []).map((m) => m.trim().toLowerCase()))).filter(
+      (id) => id.length >= 6 && !id.endsWith('-')
+    );
+    if (unique.length > 0) {
+      agyModelsCache = { ts: now, ids: unique };
+      console.log(`[Bridge] Discovered ${unique.length} live models from "agy models":`, unique);
+    }
+    return unique;
+  } catch {
+    return agyModelsCache.ids || [];
+  }
+}
+
 function buildModelCatalog(clis) {
   const models = [];
+  const seen = new Set();
+  const pushUnique = (id, ownedBy) => {
+    const clean = String(id || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    models.push({ id: clean, object: 'model', owned_by: ownedBy });
+  };
+
+  if (clis.agy) {
+    const liveIds = discoverAgyModels(clis.agy);
+    for (const id of liveIds) {
+      pushUnique(id, 'agy-live');
+    }
+    for (const id of CURATED_GEMINI_MODELS) {
+      pushUnique(id, 'local-agy-cli');
+    }
+  } else if (clis.gemini) {
+    for (const id of CURATED_GEMINI_MODELS) {
+      pushUnique(id, 'local-gemini-cli');
+    }
+  }
+
   if (clis.claude) {
-    models.push(
-      { id: 'claude-sonnet-4-5', object: 'model', owned_by: 'local-claude-cli' },
-      { id: 'claude-opus-4-6', object: 'model', owned_by: 'local-claude-cli' },
-      { id: 'claude-haiku-4-5', object: 'model', owned_by: 'local-claude-cli' }
-    );
+    pushUnique('claude-sonnet-4-5', 'local-claude-cli');
+    pushUnique('claude-opus-4-6', 'local-claude-cli');
+    pushUnique('claude-haiku-4-5', 'local-claude-cli');
   }
   if (clis.codex) {
-    models.push(
-      { id: 'gpt-5-codex', object: 'model', owned_by: 'local-codex-cli' },
-      { id: 'gpt-5', object: 'model', owned_by: 'local-codex-cli' }
-    );
-  }
-  if (clis.agy || clis.gemini) {
-    const owner = clis.agy ? 'local-agy-cli' : 'local-gemini-cli';
-    models.push(
-      { id: 'gemini-2.5-pro', object: 'model', owned_by: owner },
-      { id: 'gemini-2.5-flash', object: 'model', owned_by: owner },
-      { id: 'gemini-3.1-pro', object: 'model', owned_by: owner }
-    );
+    pushUnique('gpt-5-codex', 'local-codex-cli');
+    pushUnique('gpt-5', 'local-codex-cli');
   }
   if (models.length === 0) {
-    models.push({
-      id: 'local-cli-not-installed',
-      object: 'model',
-      owned_by: 'none',
-    });
+    pushUnique('local-cli-not-installed', 'none');
   }
   return models;
 }
@@ -122,28 +177,62 @@ function setCors(res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
-function resolveCliCommand(model, clis) {
-  const lower = String(model || '').toLowerCase();
+function resolveCliCommand(model, clis, prompt) {
+  const cleanModel = String(model || '').trim();
+  const lower = cleanModel.toLowerCase();
+
   if (lower.startsWith('claude') && clis.claude) {
-    return { cmd: clis.claude, args: ['-p', '--output-format', 'text'] };
+    return {
+      cmd: clis.claude,
+      args: ['-p', '--model', cleanModel, '--output-format', 'text'],
+      useStdin: true,
+    };
   }
   if ((lower.startsWith('gpt') || lower.startsWith('codex')) && clis.codex) {
-    return { cmd: clis.codex, args: ['exec', '--skip-git-repo-check', '-'] };
+    return {
+      cmd: clis.codex,
+      args: ['exec', '--skip-git-repo-check', '-'],
+      useStdin: true,
+    };
   }
   if (clis.agy) {
+    const modelArgs =
+      cleanModel && lower !== 'auto' && lower !== 'default' ? ['-m', cleanModel] : [];
+    const promptBytes = Buffer.byteLength(prompt, 'utf8');
+    // Linux/Android MAX_ARG_STRLEN is 128KB per argv entry — keep direct -p safely under 96KB
+    if (promptBytes <= 96 * 1024) {
+      return {
+        cmd: clis.agy,
+        args: [...modelArgs, '-p', prompt, '--output-format', 'text'],
+        env: { AGY_CLI_NONINTERACTIVE_HEADLESS: 'true' },
+        useStdin: false,
+      };
+    }
+    const tempFile = path.join(
+      os.tmpdir(),
+      `studio-bridge-prompt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`
+    );
+    fs.writeFileSync(tempFile, prompt, 'utf8');
     return {
       cmd: clis.agy,
       args: [
+        ...modelArgs,
         '-p',
-        'Respond directly to the prompt provided via standard input.',
+        `Read the complete prompt and instructions inside the file "${tempFile}" and respond directly to the user following every instruction and output tag format inside it.`,
         '--output-format',
         'text',
       ],
       env: { AGY_CLI_NONINTERACTIVE_HEADLESS: 'true' },
+      useStdin: false,
+      tempFile,
     };
   }
   if (clis.gemini) {
-    return { cmd: clis.gemini, args: ['-m', model] };
+    return {
+      cmd: clis.gemini,
+      args: cleanModel ? ['-m', cleanModel] : [],
+      useStdin: true,
+    };
   }
   return null;
 }
@@ -210,25 +299,35 @@ const server = http.createServer((req, res) => {
       }
 
       const clis = detectCLIs();
-      const model = String(body.model || 'gemini-2.5-pro');
+      const model = String(body.model || 'gemini-4-neon');
       const stream = Boolean(body.stream);
-      const cli = resolveCliCommand(model, clis);
+      const prompt = flattenMessages(body.messages);
+      const cli = resolveCliCommand(model, clis, prompt);
 
       if (!cli) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
             error: {
-              message: `ไม่พบโปรแกรม CLI บน Termux/เครื่องสำหรับโมเดล "${model}" (ตรวจพบ: ${JSON.stringify(summarizeDetected(clis))}) — กรุณาติดตั้งด้วย npm install -g @google/gemini-cli หรือ @anthropic-ai/claude-code แล้วล็อกอิน 1 ครั้ง`,
+              message: `ไม่พบโปรแกรม CLI บน Termux/เครื่องสำหรับโมเดล "${model}" (ตรวจพบ: ${JSON.stringify(summarizeDetected(clis))}) — กรุณาติดตั้ง Antigravity CLI (agy) หรือ Claude/Codex CLI แล้วล็อกอิน 1 ครั้ง`,
             },
           })
         );
         return;
       }
 
-      const prompt = flattenMessages(body.messages);
+      const cleanupTempFile = () => {
+        if (cli.tempFile) {
+          try {
+            fs.unlinkSync(cli.tempFile);
+          } catch {
+            // ignore
+          }
+        }
+      };
+
       console.log(
-        `[Bridge] -> ${path.basename(cli.cmd)} | model=${model} | stream=${stream} | chars=${prompt.length}`
+        `[Bridge] -> ${path.basename(cli.cmd)} | model=${model} | stream=${stream} | chars=${prompt.length}${cli.tempFile ? ' (via temp file)' : ''}`
       );
       const child = spawn(cli.cmd, cli.args, {
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -243,7 +342,12 @@ const server = http.createServer((req, res) => {
       res.on('close', () => {
         if (!responseFinished && !res.writableEnded && !child.killed) {
           child.kill('SIGTERM');
+          cleanupTempFile();
         }
+      });
+
+      child.on('exit', () => {
+        cleanupTempFile();
       });
 
       child.stdin.on('error', () => {
@@ -393,7 +497,9 @@ const server = http.createServer((req, res) => {
         });
       }
 
-      child.stdin.write(prompt);
+      if (cli.useStdin) {
+        child.stdin.write(prompt);
+      }
       child.stdin.end();
     });
     return;

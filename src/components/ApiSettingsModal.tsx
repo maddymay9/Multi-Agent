@@ -240,11 +240,23 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   const handleAddLocalCliBridgePreset = () => {
     const saved = buildUpdatedPresets();
     const cliModels: GeminiModelInfo[] = [
-      { id: 'gemini-2.5-pro', displayName: 'Gemini Pro (Antigravity / CLI)' },
-      { id: 'gemini-2.5-flash', displayName: 'Gemini Flash (Antigravity / CLI)' },
-      { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet (Claude CLI / Sub)' },
-      { id: 'claude-opus-4-6', displayName: 'Claude Opus (Claude CLI / Sub)' },
-      { id: 'gpt-5', displayName: 'Codex / GPT (Codex CLI / Sub)' },
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon (Reasoning / Pro)' },
+      { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen (Fast Everyday)' },
+      { id: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon (Deep / Long Workflow)' },
+      { id: 'gemini-4-argon', displayName: 'Gemini 4 Argon' },
+      { id: 'gemini-pro-orchestrator', displayName: 'Gemini Pro Orchestrator (Hybrid)' },
+      { id: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash' },
+      { id: 'gemini-3.5-flash', displayName: 'Gemini 3.5 Flash' },
+      { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite' },
+      { id: 'gemini-3.1-pro', displayName: 'Gemini 3.1 Pro' },
+      { id: 'gemini-3.1-pro-preview', displayName: 'Gemini 3.1 Pro Preview' },
+      { id: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview' },
+      { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
+      { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' },
+      { id: 'gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash Lite' },
+      { id: 'claude-sonnet-4-5', displayName: 'Claude Sonnet 4.5 (Claude CLI)' },
+      { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6 (Claude CLI)' },
+      { id: 'gpt-5', displayName: 'Codex / GPT-5 (Codex CLI)' },
     ];
     const newPreset: ApiPreset = {
       id: `preset-cli-${Date.now()}`,
@@ -252,7 +264,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       provider: 'openai-compatible',
       baseUrl: 'http://127.0.0.1:8901/v1',
       apiKey: 'local-bridge',
-      selectedModel: 'gemini-2.5-pro',
+      selectedModel: 'gemini-4-neon',
       syncedModels: cliModels,
       directBrowserStream: true,
       reasoningEffort: 'low',
