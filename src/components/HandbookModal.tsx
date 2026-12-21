@@ -866,9 +866,9 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
 
                   {renderCopyCmd(
                     'termux-2',
-                    'ขั้นที่ 2 · ติดตั้ง CLI ของค่ายที่คุณมีแพ็กเกจ (เลือกเฉพาะค่ายที่ใช้ได้)',
-                    'npm install -g @google/gemini-cli @anthropic-ai/claude-code @openai/codex',
-                    'ติดตั้งเสร็จแล้วพิมพ์คำสั่งชื่อค่ายนั้น (เช่น gemini หรือ claude หรือ codex) เพื่อล็อกอินบัญชีของคุณให้เรียบร้อยก่อน 1 ครั้ง'
+                    'ขั้นที่ 2 · ติดตั้ง CLI ของค่ายที่คุณมีแพ็กเกจ (Claude / Codex / Antigravity)',
+                    'npm install -g @anthropic-ai/claude-code @openai/codex',
+                    'ติดตั้งเสร็จแล้วพิมพ์ claude หรือ codex เพื่อล็อกอิน 1 ครั้ง — ⚠️ หมายเหตุสำคัญสำหรับ Gemini Pro: Google ยกเลิกการล็อกอินบัญชีส่วนตัวบน @google/gemini-cli รุ่นเก่าแล้วและย้ายไปใช้ Antigravity CLI (agy) แทน (PC/Mac/Linux: curl -fsSL https://antigravity.google/cli/install.sh | bash · ส่วนบนมือถือ Android แนะนำใช้ "วิธีที่ 1: 1-Click Gemini Pro Bridge" ที่ปลอดภัยและเร็วกว่า)'
                   )}
 
                   {renderCopyCmd(

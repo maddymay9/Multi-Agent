@@ -37,6 +37,7 @@ function findExecutable(cmd) {
   const extraDirs = [
     process.env.PREFIX ? path.join(process.env.PREFIX, 'bin') : '',
     '/data/data/com.termux/files/usr/bin',
+    path.join(home, '.antigravity', 'bin'),
     path.join(home, '.npm-global', 'bin'),
     path.join(home, '.local', 'bin'),
     '/usr/local/bin',
@@ -129,11 +130,20 @@ function resolveCliCommand(model, clis) {
   if ((lower.startsWith('gpt') || lower.startsWith('codex')) && clis.codex) {
     return { cmd: clis.codex, args: ['exec', '--skip-git-repo-check', '-'] };
   }
+  if (clis.agy) {
+    return {
+      cmd: clis.agy,
+      args: [
+        '-p',
+        'Respond directly to the prompt provided via standard input.',
+        '--output-format',
+        'text',
+      ],
+      env: { AGY_CLI_NONINTERACTIVE_HEADLESS: 'true' },
+    };
+  }
   if (clis.gemini) {
     return { cmd: clis.gemini, args: ['-m', model] };
-  }
-  if (clis.agy) {
-    return { cmd: clis.agy, args: ['chat', '--model', model] };
   }
   return null;
 }
@@ -217,12 +227,27 @@ const server = http.createServer((req, res) => {
       }
 
       const prompt = flattenMessages(body.messages);
-      const child = spawn(cli.cmd, cli.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      console.log(
+        `[Bridge] -> ${path.basename(cli.cmd)} | model=${model} | stream=${stream} | chars=${prompt.length}`
+      );
+      const child = spawn(cli.cmd, cli.args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, ...(cli.env || {}) },
+      });
       const created = Math.floor(Date.now() / 1000);
       const completionId = `chatcmpl-local-${Date.now()}`;
+      let responseFinished = false;
 
-      req.on('close', () => {
-        if (!child.killed) child.kill('SIGTERM');
+      // IMPORTANT: In Node.js v16+, req 'close' fires immediately when the request body ends.
+      // Only abort the child when the HTTP *response* closes prematurely before finishing!
+      res.on('close', () => {
+        if (!responseFinished && !res.writableEnded && !child.killed) {
+          child.kill('SIGTERM');
+        }
+      });
+
+      child.stdin.on('error', () => {
+        // Ignore EPIPE if child exits before consuming stdin
       });
 
       if (stream) {
@@ -234,6 +259,7 @@ const server = http.createServer((req, res) => {
 
         let stderrBuf = '';
         child.stdout.on('data', (chunk) => {
+          if (responseFinished || res.writableEnded) return;
           const text = chunk.toString('utf8');
           if (!text) return;
           const payload = {
@@ -250,7 +276,38 @@ const server = http.createServer((req, res) => {
           stderrBuf += chunk.toString('utf8');
         });
 
-        child.on('close', (code) => {
+        child.on('error', (err) => {
+          if (responseFinished || res.writableEnded) return;
+          responseFinished = true;
+          console.error(`[Bridge] spawn error (${cli.cmd}):`, err.message);
+          const errChunk = {
+            id: completionId,
+            object: 'chat.completion.chunk',
+            created,
+            model,
+            choices: [
+              {
+                index: 0,
+                delta: { content: `\n\n[CLI spawn error]: ${err.message}` },
+                finish_reason: 'stop',
+              },
+            ],
+          };
+          res.write(`data: ${JSON.stringify(errChunk)}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+        });
+
+        child.on('close', (code, signal) => {
+          if (responseFinished || res.writableEnded) return;
+          responseFinished = true;
+          if (code !== 0) {
+            console.error(
+              `[Bridge] <- ${path.basename(cli.cmd)} exited code=${code} signal=${signal} stderr=${stderrBuf.trim().slice(0, 240)}`
+            );
+          } else {
+            console.log(`[Bridge] <- ${path.basename(cli.cmd)} stream OK`);
+          }
           if (code !== 0 && stderrBuf.trim()) {
             const errChunk = {
               id: completionId,
@@ -260,7 +317,9 @@ const server = http.createServer((req, res) => {
               choices: [
                 {
                   index: 0,
-                  delta: { content: `\n\n[CLI exited ${code}]: ${stderrBuf.trim().slice(0, 400)}` },
+                  delta: {
+                    content: `\n\n[CLI exited ${code}${signal ? `/${signal}` : ''}]: ${stderrBuf.trim().slice(0, 400)}`,
+                  },
                   finish_reason: 'stop',
                 },
               ],
@@ -288,16 +347,33 @@ const server = http.createServer((req, res) => {
         child.stderr.on('data', (chunk) => {
           stderrBuf += chunk.toString('utf8');
         });
-        child.on('close', (code) => {
+        child.on('error', (err) => {
+          if (responseFinished || res.writableEnded) return;
+          responseFinished = true;
+          console.error(`[Bridge] spawn error (${cli.cmd}):`, err.message);
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: `CLI spawn error: ${err.message}` } }));
+        });
+        child.on('close', (code, signal) => {
+          if (responseFinished || res.writableEnded) return;
+          responseFinished = true;
           if (code !== 0 && !stdoutBuf.trim()) {
+            console.error(
+              `[Bridge] <- ${path.basename(cli.cmd)} FAILED code=${code} signal=${signal} stderr=${stderrBuf.trim().slice(0, 240)}`
+            );
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(
               JSON.stringify({
-                error: { message: stderrBuf.trim() || `CLI exited with code ${code}` },
+                error: {
+                  message:
+                    stderrBuf.trim().slice(0, 400) ||
+                    `CLI exited with code ${code}${signal ? ` (signal ${signal})` : ''}`,
+                },
               })
             );
             return;
           }
+          console.log(`[Bridge] <- ${path.basename(cli.cmd)} OK (${stdoutBuf.trim().length} chars)`);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(
             JSON.stringify({
