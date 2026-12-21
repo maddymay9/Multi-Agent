@@ -49,6 +49,34 @@ export interface AutoDebateState {
   totalRounds: number;
 }
 
+export type PipelinePresetId = 'build-polish' | 'full-workshop' | 'ui-craft';
+
+export type PipelineStageStatus =
+  | 'pending'
+  | 'running'
+  | 'waiting_approval'
+  | 'done'
+  | 'skipped';
+
+export interface PipelineStage {
+  id: string;
+  label: string;
+  shortLabel: string;
+  phase: WorkshopPhase;
+  directive: string;
+  status: PipelineStageStatus;
+}
+
+export interface AutonomousPipelineState {
+  active: boolean;
+  paused: boolean;
+  presetId: PipelinePresetId;
+  goal: string;
+  pauseAfterEachStage: boolean;
+  currentStageIndex: number;
+  stages: PipelineStage[];
+}
+
 export type StudioThemeId = 'midnight' | 'paper' | 'nord' | 'tokyo' | 'espresso' | 'forest';
 
 export type NotificationToneId =
@@ -133,6 +161,12 @@ export interface ProjectFile {
   content: string;
   versions: FileVersion[];
   updatedAt: number;
+  /**
+   * File scope:
+   * - `string` = scoped exclusively to that ChatSession ID (ไฟล์เฉพาะแชทนั้น)
+   * - `null` or `undefined` = shared team-wide file (ไฟล์กลางทีม ใช้ร่วมกันทุกแชทในทีม)
+   */
+  sessionId?: string | null;
 }
 
 export interface PatchItem {
@@ -220,6 +254,19 @@ export interface SelectionSnippet {
   startLine: number;
   endLine: number;
   text: string;
+  /** Optional CSS selector when picked visually from Live UI Preview */
+  uiSelector?: string;
+}
+
+export interface PickedUIElement {
+  tagName: string;
+  selector: string;
+  id?: string;
+  className?: string;
+  textPreview: string;
+  outerHtml: string;
+  width: number;
+  height: number;
 }
 
 export interface AIBibleUpsert {
@@ -293,6 +340,10 @@ export interface ChatSession {
   turnVariants?: Record<string, TurnVariantGroup>;
   /** Saved per-chat active skill IDs so switching chats restores each room's exact skills */
   activeSkillIds?: string[];
+  /** Per-chat active open file tab in Artifact Workbench */
+  activeFileId?: string | null;
+  /** Per-chat selected AI context file IDs (null/undefined = all files visible in this chat) */
+  contextFileIds?: string[] | null;
   /** Rolling compacted summary of older turns to cut input tokens & latency */
   compactedMemory?: string;
   compactedUpToCount?: number;

@@ -15,19 +15,54 @@ function normalizeFilename(raw: string): string {
   return raw.trim().replace(/^\.\//, '').replace(/^\/+/, '');
 }
 
+function findScopedFileIndex(
+  files: ProjectFile[],
+  filename: string,
+  targetSessionId?: string | null
+): number {
+  const normTarget = normalizeFilename(filename).toLowerCase();
+  // 1. Prefer an existing file explicitly scoped to this chat session
+  if (targetSessionId) {
+    const scopedIdx = files.findIndex(
+      (f) =>
+        f.sessionId === targetSessionId &&
+        normalizeFilename(f.filename).toLowerCase() === normTarget
+    );
+    if (scopedIdx >= 0) return scopedIdx;
+  }
+  // 2. Fallback to a shared team-wide file (sessionId null/undefined)
+  const sharedIdx = files.findIndex(
+    (f) =>
+      !f.sessionId &&
+      normalizeFilename(f.filename).toLowerCase() === normTarget
+  );
+  if (sharedIdx >= 0) return sharedIdx;
+
+  // 3. When no targetSessionId specified (legacy), match any file
+  if (!targetSessionId) {
+    return files.findIndex(
+      (f) => normalizeFilename(f.filename).toLowerCase() === normTarget
+    );
+  }
+  return -1;
+}
+
 /**
- * Applies AI file_operations cleanly while preserving full version history.
+ * Applies AI file_operations cleanly while preserving full version history and per-chat file isolation.
+ * Never mutates files scoped to a different chat session.
  * Never crashes on unmatched patch targets—records PatchFailure entries for user recovery.
  */
 export function applyAIFileOperations(
   existingFiles: ProjectFile[],
   operations: AIFileOperation[],
-  authorLabel: string
+  authorLabel: string,
+  options?: { targetSessionId?: string | null }
 ): FileEngineResult {
   if (!operations || operations.length === 0) {
     return { nextFiles: existingFiles, appliedOps: [], focusFileId: null };
   }
 
+  const targetSessionId = options?.targetSessionId ?? null;
   const nextFiles = existingFiles.map((f) => ({
     ...f,
     versions: [...f.versions],
@@ -40,9 +75,7 @@ export function applyAIFileOperations(
     if (!filename) continue;
 
     const summary = op.summary?.trim() || `${op.action} ${filename}`;
-    const existingIdx = nextFiles.findIndex(
-      (f) => normalizeFilename(f.filename).toLowerCase() === filename.toLowerCase()
-    );
+    const existingIdx = findScopedFileIndex(nextFiles, filename, targetSessionId);
     const now = Date.now();
 
     if (op.action === 'create' || op.action === 'overwrite') {
@@ -78,6 +111,7 @@ export function applyAIFileOperations(
           filename,
           content: nextContent,
           updatedAt: now,
+          sessionId: targetSessionId,
           versions: [
             {
               version: 1,
@@ -114,6 +148,7 @@ export function applyAIFileOperations(
             filename,
             content: op.content,
             updatedAt: now,
+            sessionId: targetSessionId,
             versions: [
               {
                 version: 1,
@@ -281,12 +316,11 @@ export function previewProposalContent(
     action: 'create' | 'overwrite' | 'patch';
     content?: string;
     patches?: Array<{ target: string; replacement: string }>;
-  }
+  },
+  targetSessionId?: string | null
 ): { oldContent: string; proposedContent: string; isNewFile: boolean } {
-  const normName = normalizeFilename(proposal.filename).toLowerCase();
-  const existing = existingFiles.find(
-    (f) => normalizeFilename(f.filename).toLowerCase() === normName
-  );
+  const existingIdx = findScopedFileIndex(existingFiles, proposal.filename, targetSessionId);
+  const existing = existingIdx >= 0 ? existingFiles[existingIdx] : undefined;
   const oldContent = existing?.content ?? '';
 
   if (proposal.action === 'create' || proposal.action === 'overwrite') {

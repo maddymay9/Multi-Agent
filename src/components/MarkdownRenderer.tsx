@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, FilePlus2, Eye, Code2, Maximize2 } from 'lucide-react';
+import { SelectionSnippet } from '../types';
 import { MermaidBlock } from './MermaidBlock';
 import { detectPreviewableUI } from '../utils/uiPreviewBuilder';
 import { UIPreviewFrame } from './UIPreviewFrame';
@@ -10,6 +11,7 @@ interface MarkdownRendererProps {
   compact?: boolean;
   isStreaming?: boolean;
   onSaveCodeToFile?: (code: string, lang: string) => void;
+  onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
 }
 
 const CodeBlockCard: React.FC<{
@@ -17,7 +19,8 @@ const CodeBlockCard: React.FC<{
   lang: string;
   isStreaming?: boolean;
   onSaveCodeToFile?: (code: string, lang: string) => void;
-}> = ({ code, lang, isStreaming = false, onSaveCodeToFile }) => {
+  onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
+}> = ({ code, lang, isStreaming = false, onSaveCodeToFile, onPickElementToChat }) => {
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
   const [viewMode, setViewMode] = useState<'code' | 'preview'>('code');
@@ -136,8 +139,10 @@ const CodeBlockCard: React.FC<{
           code={code}
           kind={previewKind}
           title={`${lang || previewKind.toUpperCase()} Live Preview`}
+          sourceFilename={`chat-snippet.${lang || previewKind}`}
           heightClass="h-[420px]"
           onExpand={() => setIsModalOpen(true)}
+          onPickElementToChat={onPickElementToChat}
         />
       ) : (
         <pre className="overflow-x-auto p-3.5 text-xs font-mono leading-relaxed text-slate-200">
@@ -152,7 +157,9 @@ const CodeBlockCard: React.FC<{
           kind={previewKind}
           lang={lang || previewKind}
           title={`UI Preview Studio · ${(lang || previewKind).toUpperCase()}`}
+          sourceFilename={`chat-snippet.${lang || previewKind}`}
           onSaveToWorkbench={onSaveCodeToFile}
+          onPickElementToChat={onPickElementToChat}
           onClose={() => setIsModalOpen(false)}
         />
       )}
@@ -255,6 +262,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   compact = false,
   isStreaming = false,
   onSaveCodeToFile,
+  onPickElementToChat,
 }) => {
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   const elements: React.ReactNode[] = [];
@@ -292,6 +300,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             lang={lang}
             isStreaming={isStreaming}
             onSaveCodeToFile={onSaveCodeToFile}
+            onPickElementToChat={onPickElementToChat}
           />
         );
       }

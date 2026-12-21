@@ -7,6 +7,7 @@ import {
   ApiUsageRecord,
   AppliedBibleUpdate,
   AutoDebateState,
+  AutonomousPipelineState,
   BibleCategory,
   ChatMessage,
   ChatSession,
@@ -17,6 +18,7 @@ import {
   MeetingMinutesData,
   NotificationEventPrefs,
   PendingFileProposal,
+  PipelinePresetId,
   ProjectBibleItem,
   ProjectFile,
   ReasoningEffort,
@@ -36,6 +38,7 @@ import {
   createNewChatSession,
   DEFAULT_TEAMS,
 } from './data/presets';
+import { buildPipelineStages } from './data/pipelinePresets';
 import { applyStudioThemeToDom } from './data/themes';
 import {
   loadActiveTeamId,
@@ -69,7 +72,7 @@ import { parseStreamingOutput, reparseMergedAgentMessage } from './utils/streamP
 import { estimateWorkspaceContextTokens } from './utils/tokens';
 import { Sidebar } from './components/Sidebar';
 import { ChatPane } from './components/ChatPane';
-import { ArtifactWorkbench } from './components/ArtifactWorkbench';
+import { ArtifactWorkbench, FileScopeTarget } from './components/ArtifactWorkbench';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { TeamEditorModal } from './components/TeamEditorModal';
 import { ProjectBibleModal } from './components/ProjectBibleModal';
@@ -94,6 +97,20 @@ import {
 
 function normalizeFileKey(name: string): string {
   return name.trim().replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
+}
+
+function getVisibleFilesForSession(ws: TeamWorkspace, sessionId: string): ProjectFile[] {
+  return ws.files.filter((f) => !f.sessionId || f.sessionId === sessionId);
+}
+
+function getContextFilesForSession(ws: TeamWorkspace, sessionId: string): ProjectFile[] {
+  const visible = getVisibleFilesForSession(ws, sessionId);
+  const sess = ws.sessions.find((s) => s.id === sessionId);
+  const ctxIds =
+    sess && sess.contextFileIds !== undefined ? sess.contextFileIds : ws.contextFileIds;
+  if (ctxIds === null || ctxIds === undefined) return visible;
+  const allowed = new Set(ctxIds);
+  return visible.filter((f) => allowed.has(f.id));
 }
 
 function guessExtensionFromLang(lang: string): string {
@@ -289,6 +306,23 @@ export default function App() {
   const interjectQueueRef = useRef<{ text: string; message: ChatMessage } | null>(null);
   const interjectAbortRef = useRef(false);
 
+  // Autonomous Multi-Step Pipeline States & Refs
+  const [pipeline, setPipeline] = useState<AutonomousPipelineState>({
+    active: false,
+    paused: false,
+    presetId: 'build-polish',
+    goal: '',
+    pauseAfterEachStage: true,
+    currentStageIndex: 0,
+    stages: [],
+  });
+  const pipelineActiveRef = useRef(false);
+  const pipelinePausedRef = useRef(false);
+  const pipelinePauseResolverRef = useRef<(() => void) | null>(null);
+  const pipelineApprovalResolverRef = useRef<
+    ((decision: 'approve' | 'skip' | 'stop') => void) | null
+  >(null);
+
   // Resizable 3-Pane widths (Desktop) & Active Tab (Mobile/Tablet < 1024px)
   const containerRef = useRef<HTMLDivElement>(null);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
@@ -362,22 +396,54 @@ export default function App() {
     setAutoDebate({ active: false, paused: false, currentRound: 0, totalRounds: 0 });
   }, []);
 
+  const resetPipelineState = useCallback(() => {
+    pipelineActiveRef.current = false;
+    pipelinePausedRef.current = false;
+    if (pipelinePauseResolverRef.current) {
+      const resolve = pipelinePauseResolverRef.current;
+      pipelinePauseResolverRef.current = null;
+      resolve();
+    }
+    if (pipelineApprovalResolverRef.current) {
+      const resolve = pipelineApprovalResolverRef.current;
+      pipelineApprovalResolverRef.current = null;
+      resolve('stop');
+    }
+    setPipeline((prev) => ({
+      ...prev,
+      active: false,
+      paused: false,
+      currentStageIndex: 0,
+      stages: [],
+    }));
+  }, []);
+
   const handleCancelGeneration = useCallback(() => {
     resetAutoDebateState();
+    resetPipelineState();
     activeRequestRef.current?.abort();
     activeRequestRef.current = null;
     setStreamingMessages([]);
     setActiveSpeaker(null);
     setContinuingMessageId(null);
     setIsGenerating(false);
-  }, [resetAutoDebateState]);
+  }, [resetAutoDebateState, resetPipelineState]);
 
   useEffect(() => {
     return () => {
       autoDebateActiveRef.current = false;
+      pipelineActiveRef.current = false;
       if (pauseResolverRef.current) {
         pauseResolverRef.current();
         pauseResolverRef.current = null;
+      }
+      if (pipelinePauseResolverRef.current) {
+        pipelinePauseResolverRef.current();
+        pipelinePauseResolverRef.current = null;
+      }
+      if (pipelineApprovalResolverRef.current) {
+        pipelineApprovalResolverRef.current('stop');
+        pipelineApprovalResolverRef.current = null;
       }
       activeRequestRef.current?.abort();
     };
@@ -456,13 +522,53 @@ export default function App() {
     [activeSession.activeSkillIds]
   );
 
-  const selectedContextFiles = useMemo(() => {
-    if (activeWorkspace.contextFileIds === null || activeWorkspace.contextFileIds === undefined) {
-      return activeWorkspace.files;
+  // Per-chat visible files (files scoped to this chat + team-shared files)
+  const sessionVisibleFiles = useMemo(
+    () => getVisibleFilesForSession(activeWorkspace, activeSession.id),
+    [activeWorkspace, activeSession.id]
+  );
+
+  // Files scoped exclusively to OTHER chat sessions in this team
+  const otherChatFiles = useMemo(() => {
+    const titleById = new Map(activeWorkspace.sessions.map((s) => [s.id, s.title]));
+    return activeWorkspace.files
+      .filter((f) => Boolean(f.sessionId && f.sessionId !== activeSession.id))
+      .map((file) => ({
+        file,
+        sessionTitle: (file.sessionId && titleById.get(file.sessionId)) || 'แชทอื่น',
+      }));
+  }, [activeWorkspace.files, activeWorkspace.sessions, activeSession.id]);
+
+  // Active file ID remembered per chat session
+  const activeSessionFileId = useMemo(() => {
+    if (
+      activeSession.activeFileId &&
+      sessionVisibleFiles.some((f) => f.id === activeSession.activeFileId)
+    ) {
+      return activeSession.activeFileId;
     }
-    const allowed = new Set(activeWorkspace.contextFileIds);
-    return activeWorkspace.files.filter((f) => allowed.has(f.id));
-  }, [activeWorkspace.files, activeWorkspace.contextFileIds]);
+    if (
+      activeWorkspace.activeFileId &&
+      sessionVisibleFiles.some((f) => f.id === activeWorkspace.activeFileId)
+    ) {
+      return activeWorkspace.activeFileId;
+    }
+    return sessionVisibleFiles[0]?.id ?? null;
+  }, [activeSession.activeFileId, activeWorkspace.activeFileId, sessionVisibleFiles]);
+
+  // Per-chat context file IDs (null/undefined = all files visible in this chat)
+  const activeSessionContextFileIds = useMemo(
+    () =>
+      activeSession.contextFileIds !== undefined
+        ? activeSession.contextFileIds
+        : activeWorkspace.contextFileIds,
+    [activeSession.contextFileIds, activeWorkspace.contextFileIds]
+  );
+
+  const selectedContextFiles = useMemo(
+    () => getContextFilesForSession(activeWorkspace, activeSession.id),
+    [activeWorkspace, activeSession.id]
+  );
 
   const tokenBreakdown = useMemo(
     () =>
@@ -794,27 +900,35 @@ export default function App() {
     }));
   };
 
-  // Smart Context File Selector
+  // Smart Context File Selector (Per-Chat Scoped)
   const handleToggleContextFile = (fileId: string) => {
+    const targetSessionId = activeSession.id;
     updateWorkspace(activeTeam.id, (ws) => {
-      const currentList =
-        ws.contextFileIds === null || ws.contextFileIds === undefined
-          ? ws.files.map((f) => f.id)
+      const visible = getVisibleFilesForSession(ws, targetSessionId);
+      const sess = ws.sessions.find((s) => s.id === targetSessionId);
+      const rawList =
+        sess && sess.contextFileIds !== undefined
+          ? sess.contextFileIds
           : ws.contextFileIds;
+      const currentList =
+        rawList === null || rawList === undefined ? visible.map((f) => f.id) : rawList;
       const exists = currentList.includes(fileId);
       const nextList = exists
         ? currentList.filter((id) => id !== fileId)
         : [...currentList, fileId];
       return {
         ...ws,
-        contextFileIds: nextList,
+        sessions: ws.sessions.map((s) =>
+          s.id === targetSessionId ? { ...s, contextFileIds: nextList } : s
+        ),
       };
     });
   };
 
   const handleSetAllContextFiles = (includeAll: boolean) => {
-    updateWorkspace(activeTeam.id, (ws) => ({
-      ...ws,
+    const targetSessionId = activeSession.id;
+    updateSession(activeTeam.id, targetSessionId, (sess) => ({
+      ...sess,
       contextFileIds: includeAll ? null : [],
     }));
   };
@@ -847,16 +961,27 @@ export default function App() {
     }
     updateWorkspace(activeTeam.id, (ws) => {
       const remaining = ws.sessions.filter((s) => s.id !== sessionId);
+      // Clean up files exclusively scoped to the deleted chat session (keep team-shared & other chats' files)
+      const cleanedFiles = ws.files.filter((f) => f.sessionId !== sessionId);
+      const nextActiveFileId =
+        ws.activeFileId && cleanedFiles.some((f) => f.id === ws.activeFileId)
+          ? ws.activeFileId
+          : cleanedFiles[0]?.id ?? null;
+
       if (remaining.length === 0) {
         const fresh = createNewChatSession(activeTeam.name);
         return {
           ...ws,
+          files: cleanedFiles,
+          activeFileId: nextActiveFileId,
           sessions: [fresh],
           activeSessionId: fresh.id,
         };
       }
       return {
         ...ws,
+        files: cleanedFiles,
+        activeFileId: nextActiveFileId,
         sessions: remaining,
         activeSessionId:
           ws.activeSessionId === sessionId ? remaining[0].id : ws.activeSessionId,
@@ -1037,12 +1162,46 @@ export default function App() {
 
   const handleBranchFromMessage = (messageId: string) => {
     handleCancelGeneration();
+    const sourceSessionId = activeSession.id;
     const newBranch = createBranchSession(activeSession, messageId);
-    updateWorkspace(activeTeam.id, (ws) => ({
-      ...ws,
-      sessions: [newBranch, ...ws.sessions],
-      activeSessionId: newBranch.id,
-    }));
+    const now = Date.now();
+    updateWorkspace(activeTeam.id, (ws) => {
+      // Clone parent chat's chat-scoped files so edits in the branch never mutate the parent chat
+      const idRemap = new Map<string, string>();
+      const clonedScopedFiles: ProjectFile[] = ws.files
+        .filter((f) => f.sessionId === sourceSessionId)
+        .map((f, idx) => {
+          const clonedId = `file-br-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+          idRemap.set(f.id, clonedId);
+          return {
+            ...f,
+            id: clonedId,
+            sessionId: newBranch.id,
+            updatedAt: now,
+            versions: f.versions.map((v) => ({ ...v })),
+          };
+        });
+
+      const remappedActiveFileId = activeSession.activeFileId
+        ? idRemap.get(activeSession.activeFileId) || activeSession.activeFileId
+        : null;
+      const remappedContextIds = Array.isArray(activeSession.contextFileIds)
+        ? activeSession.contextFileIds.map((id) => idRemap.get(id) || id)
+        : activeSession.contextFileIds;
+
+      const branchWithFiles: ChatSession = {
+        ...newBranch,
+        activeFileId: remappedActiveFileId,
+        contextFileIds: remappedContextIds,
+      };
+
+      return {
+        ...ws,
+        files: [...ws.files, ...clonedScopedFiles],
+        sessions: [branchWithFiles, ...ws.sessions],
+        activeSessionId: branchWithFiles.id,
+      };
+    });
   };
 
   const handleSwipeTurnVariant = (turnGroupId: string, delta: -1 | 1) => {
@@ -1088,15 +1247,27 @@ export default function App() {
     });
   };
 
-  // File Workbench Operations
+  // File Workbench Operations (Per-Chat Scoped + Shared Team)
   const handleSelectFile = (fileId: string) => {
-    updateWorkspace(activeTeam.id, (ws) => ({ ...ws, activeFileId: fileId }));
+    const targetSessionId = activeSession.id;
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      activeFileId: fileId,
+      sessions: ws.sessions.map((s) =>
+        s.id === targetSessionId ? { ...s, activeFileId: fileId } : s
+      ),
+    }));
   };
 
-  const handleCreateFile = (filename: string, initialContent?: string) => {
+  const handleCreateFile = (
+    filename: string,
+    initialContent?: string,
+    scope: FileScopeTarget = 'chat'
+  ) => {
     const clean = filename.trim();
     if (!clean) return;
     const now = Date.now();
+    const targetSessionId = activeSession.id;
     const defaultContent =
       typeof initialContent === 'string'
         ? initialContent
@@ -1112,12 +1283,13 @@ export default function App() {
       filename: clean,
       content: defaultContent,
       updatedAt: now,
+      sessionId: scope === 'shared' ? null : targetSessionId,
       versions: [
         {
           version: 1,
           content: defaultContent,
           timestamp: now,
-          summary: 'สร้างไฟล์ใหม่',
+          summary: scope === 'shared' ? 'สร้างไฟล์กลางทีมใหม่' : 'สร้างไฟล์เฉพาะแชทใหม่',
           author: 'User',
         },
       ],
@@ -1126,29 +1298,39 @@ export default function App() {
       ...ws,
       files: [...ws.files, newFile],
       activeFileId: newFile.id,
-      contextFileIds:
-        ws.contextFileIds === null || ws.contextFileIds === undefined
-          ? null
-          : [...ws.contextFileIds, newFile.id],
+      sessions: ws.sessions.map((s) => {
+        if (s.id !== targetSessionId) return s;
+        return {
+          ...s,
+          activeFileId: newFile.id,
+          contextFileIds: Array.isArray(s.contextFileIds)
+            ? [...s.contextFileIds, newFile.id]
+            : s.contextFileIds,
+        };
+      }),
     }));
     setWorkbenchViewMode('code');
   };
 
   const handleSaveCodeBlockToFile = (code: string, lang: string) => {
     const ext = guessExtensionFromLang(lang);
-    const existingCount = activeWorkspace.files.length + 1;
+    const existingCount = sessionVisibleFiles.length + 1;
     const filename = `snippet_${existingCount}.${ext}`;
-    handleCreateFile(filename, code);
+    handleCreateFile(filename, code, 'chat');
     if (window.innerWidth < 1024 || !isDesktop) {
       setMobilePane('workbench');
     }
   };
 
   const handleDeleteFile = (fileId: string) => {
+    const targetSessionId = activeSession.id;
     updateWorkspace(activeTeam.id, (ws) => {
       const remaining = ws.files.filter((f) => f.id !== fileId);
+      const visibleRemaining = remaining.filter(
+        (f) => !f.sessionId || f.sessionId === targetSessionId
+      );
       const nextActive =
-        ws.activeFileId === fileId ? remaining[0]?.id ?? null : ws.activeFileId;
+        ws.activeFileId === fileId ? visibleRemaining[0]?.id ?? null : ws.activeFileId;
       return {
         ...ws,
         files: remaining,
@@ -1156,30 +1338,124 @@ export default function App() {
         contextFileIds: Array.isArray(ws.contextFileIds)
           ? ws.contextFileIds.filter((id) => id !== fileId)
           : ws.contextFileIds,
+        sessions: ws.sessions.map((s) => ({
+          ...s,
+          activeFileId:
+            s.activeFileId === fileId ? visibleRemaining[0]?.id ?? null : s.activeFileId,
+          contextFileIds: Array.isArray(s.contextFileIds)
+            ? s.contextFileIds.filter((id) => id !== fileId)
+            : s.contextFileIds,
+        })),
       };
     });
   };
 
-  const handleClearAllFiles = () => {
+  const handleClearAllFiles = (scope: 'chat' | 'all-visible' = 'chat') => {
+    const targetSessionId = activeSession.id;
+    updateWorkspace(activeTeam.id, (ws) => {
+      const remaining = ws.files.filter((f) => {
+        if (scope === 'chat') {
+          return f.sessionId !== targetSessionId;
+        }
+        // all-visible: clear current chat files + shared team files, but NEVER touch other chats' files
+        return Boolean(f.sessionId && f.sessionId !== targetSessionId);
+      });
+      const visibleRemaining = remaining.filter(
+        (f) => !f.sessionId || f.sessionId === targetSessionId
+      );
+      const nextActive = visibleRemaining[0]?.id ?? null;
+      return {
+        ...ws,
+        files: remaining,
+        activeFileId: nextActive,
+        sessions: ws.sessions.map((s) =>
+          s.id === targetSessionId
+            ? { ...s, activeFileId: nextActive, contextFileIds: null }
+            : s
+        ),
+      };
+    });
+  };
+
+  const handleChangeFileScope = (fileId: string, targetScope: FileScopeTarget) => {
+    const targetSessionId = activeSession.id;
+    const nextSessionId = targetScope === 'shared' ? null : targetSessionId;
     updateWorkspace(activeTeam.id, (ws) => ({
       ...ws,
-      files: [],
-      activeFileId: null,
-      contextFileIds: null,
+      files: ws.files.map((f) =>
+        f.id === fileId
+          ? { ...f, sessionId: nextSessionId, updatedAt: Date.now() }
+          : f
+      ),
+      activeFileId: fileId,
+      sessions: ws.sessions.map((s) =>
+        s.id === targetSessionId ? { ...s, activeFileId: fileId } : s
+      ),
     }));
   };
 
-  const handleUploadFile = (file: File, announceInChat = false) => {
+  const handleCopyFileToCurrentChat = (fileId: string) => {
+    const targetSessionId = activeSession.id;
+    const now = Date.now();
+    updateWorkspace(activeTeam.id, (ws) => {
+      const source = ws.files.find((f) => f.id === fileId);
+      if (!source) return ws;
+      const originTitle =
+        ws.sessions.find((s) => s.id === source.sessionId)?.title || 'แชทอื่น';
+      const cloned: ProjectFile = {
+        id: `file-copy-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        filename: source.filename,
+        content: source.content,
+        updatedAt: now,
+        sessionId: targetSessionId,
+        versions: [
+          {
+            version: 1,
+            content: source.content,
+            timestamp: now,
+            summary: `ดึงสำเนามาจากแชท "${originTitle}"`,
+            author: 'User Copy',
+          },
+        ],
+      };
+      return {
+        ...ws,
+        files: [...ws.files, cloned],
+        activeFileId: cloned.id,
+        sessions: ws.sessions.map((s) =>
+          s.id === targetSessionId
+            ? {
+                ...s,
+                activeFileId: cloned.id,
+                contextFileIds: Array.isArray(s.contextFileIds)
+                  ? [...s.contextFileIds, cloned.id]
+                  : s.contextFileIds,
+              }
+            : s
+        ),
+      };
+    });
+  };
+
+  const handleUploadFile = (
+    file: File,
+    announceInChat = false,
+    scope: FileScopeTarget = 'chat'
+  ) => {
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
       const now = Date.now();
       const targetTeamId = activeTeam.id;
       const targetSessionId = activeSession.id;
+      const desiredSessionId = scope === 'shared' ? null : targetSessionId;
 
       updateWorkspace(targetTeamId, (ws) => {
+        // Match existing file ONLY within the same scope so other chats' files are never overwritten
         const existing = ws.files.find(
-          (f) => normalizeFileKey(f.filename) === normalizeFileKey(file.name)
+          (f) =>
+            (scope === 'shared' ? !f.sessionId : f.sessionId === targetSessionId) &&
+            normalizeFileKey(f.filename) === normalizeFileKey(file.name)
         );
         let nextFiles: ProjectFile[];
         let focusId: string;
@@ -1215,6 +1491,7 @@ export default function App() {
             filename: file.name,
             content,
             updatedAt: now,
+            sessionId: desiredSessionId,
             versions: [
               {
                 version: 1,
@@ -1229,36 +1506,36 @@ export default function App() {
           nextFiles = [...ws.files, created];
         }
 
-        const nextContextIds = Array.isArray(ws.contextFileIds)
-          ? Array.from(new Set([...ws.contextFileIds, focusId]))
-          : ws.contextFileIds;
-
-        const nextSessions = announceInChat
-          ? ws.sessions.map((s) =>
-              s.id === targetSessionId
-                ? {
-                    ...s,
-                    updatedAt: now,
-                    messages: [
-                      ...s.messages,
-                      {
-                        id: `sys-upload-${now}`,
-                        senderType: 'system' as const,
-                        speaker: 'Studio',
-                        content: `แนบไฟล์ "${file.name}" เข้าสู่โปรเจคเรียบร้อยแล้ว (${content.length.toLocaleString()} ตัวอักษร) ทีม AI พร้อมอ่านและอ้างอิงไฟล์นี้`,
-                        timestamp: now,
-                      },
-                    ],
-                  }
-                : s
-            )
-          : ws.sessions;
+        const nextSessions = ws.sessions.map((s) => {
+          if (s.id !== targetSessionId) return s;
+          const nextSessionContext = Array.isArray(s.contextFileIds)
+            ? Array.from(new Set([...s.contextFileIds, focusId]))
+            : s.contextFileIds;
+          const nextMessages = announceInChat
+            ? [
+                ...s.messages,
+                {
+                  id: `sys-upload-${now}`,
+                  senderType: 'system' as const,
+                  speaker: 'Studio',
+                  content: `แนบไฟล์ "${file.name}" (${scope === 'shared' ? 'กลางทีม' : 'เฉพาะแชทนี้'}) เรียบร้อยแล้ว (${content.length.toLocaleString()} ตัวอักษร) ทีม AI พร้อมอ่านและอ้างอิงไฟล์นี้`,
+                  timestamp: now,
+                },
+              ]
+            : s.messages;
+          return {
+            ...s,
+            activeFileId: focusId,
+            contextFileIds: nextSessionContext,
+            updatedAt: announceInChat ? now : s.updatedAt,
+            messages: nextMessages,
+          };
+        });
 
         return {
           ...ws,
           files: nextFiles,
           activeFileId: focusId,
-          contextFileIds: nextContextIds,
           sessions: nextSessions,
         };
       });
@@ -1275,22 +1552,28 @@ export default function App() {
     }));
   };
 
-  const handleSaveManualVersion = (fileId: string, summary = 'บันทึกเวอร์ชันด้วยมือ') => {
+  const handleSaveManualVersion = (
+    fileId: string,
+    summary = 'บันทึกเวอร์ชันด้วยมือ',
+    overrideContent?: string
+  ) => {
     const now = Date.now();
     updateWorkspace(activeTeam.id, (ws) => ({
       ...ws,
       files: ws.files.map((f) => {
         if (f.id !== fileId) return f;
+        const nextContent = typeof overrideContent === 'string' ? overrideContent : f.content;
         const nextVer =
           f.versions.length > 0 ? f.versions[f.versions.length - 1].version + 1 : 1;
         return {
           ...f,
+          content: nextContent,
           updatedAt: now,
           versions: [
             ...f.versions,
             {
               version: nextVer,
-              content: f.content,
+              content: nextContent,
               timestamp: now,
               summary,
               author: 'User',
@@ -1332,18 +1615,27 @@ export default function App() {
 
   const handleOpenFileByName = (filename: string, openDiff = false, fileId?: string) => {
     const latestWs = workspacesRef.current[activeTeam.id] || activeWorkspace;
+    const targetSessionId = activeSession.id;
+    const visible = getVisibleFilesForSession(latestWs, targetSessionId);
     const normTarget = normalizeFileKey(filename);
     const targetBasename = normTarget.split('/').pop() || normTarget;
 
     const target =
       (fileId ? latestWs.files.find((f) => f.id === fileId) : undefined) ||
-      latestWs.files.find((f) => normalizeFileKey(f.filename) === normTarget) ||
-      latestWs.files.find(
+      visible.find((f) => normalizeFileKey(f.filename) === normTarget) ||
+      visible.find(
         (f) => (normalizeFileKey(f.filename).split('/').pop() || '') === targetBasename
-      );
+      ) ||
+      latestWs.files.find((f) => normalizeFileKey(f.filename) === normTarget);
 
     if (target) {
-      updateWorkspace(activeTeam.id, (ws) => ({ ...ws, activeFileId: target.id }));
+      updateWorkspace(activeTeam.id, (ws) => ({
+        ...ws,
+        activeFileId: target.id,
+        sessions: ws.sessions.map((s) =>
+          s.id === targetSessionId ? { ...s, activeFileId: target.id } : s
+        ),
+      }));
       setWorkbenchViewMode(openDiff ? 'diff' : 'code');
       if (window.innerWidth < 1024 || !isDesktop) {
         setMobilePane('workbench');
@@ -1366,7 +1658,11 @@ export default function App() {
     }
   };
 
-  const applyProposalsByIds = (messageId: string, proposalIds: string[]) => {
+  const applyProposalsByIds = (
+    messageId: string,
+    proposalIds: string[],
+    overrides?: Record<string, { content: string; summary?: string }>
+  ) => {
     const targetTeamId = activeTeam.id;
     const targetSessionId = activeSession.id;
     const latestWs = workspacesRef.current[targetTeamId];
@@ -1379,67 +1675,73 @@ export default function App() {
     );
     if (toApply.length === 0) return;
 
-    const aiOps: AIFileOperation[] = toApply.map((p) => ({
-      action: p.action,
-      filename: p.filename,
-      summary: p.summary,
-      content: p.content,
-      patches: p.patches,
-    }));
+    const aiOps: AIFileOperation[] = toApply.map((p) => {
+      const ov = overrides?.[p.id];
+      if (ov) {
+        return {
+          action: 'overwrite',
+          filename: p.filename,
+          summary: ov.summary || p.summary,
+          content: ov.content,
+        };
+      }
+      return {
+        action: p.action,
+        filename: p.filename,
+        summary: p.summary,
+        content: p.content,
+        patches: p.patches,
+      };
+    });
 
     const engineResult = applyAIFileOperations(
       latestWs.files,
       aiOps,
-      toApply[0].author || activeTeam.name
+      toApply[0].author || activeTeam.name,
+      { targetSessionId }
     );
 
-    updateWorkspace(targetTeamId, (ws) => {
-      const nextContextIds = Array.isArray(ws.contextFileIds)
-        ? Array.from(
-            new Set([
-              ...ws.contextFileIds,
-              ...engineResult.appliedOps
-                .map((op) => op.fileId)
-                .filter((id): id is string => Boolean(id)),
-            ])
-          )
-        : ws.contextFileIds;
+    const addedIds = engineResult.appliedOps
+      .map((op) => op.fileId)
+      .filter((id): id is string => Boolean(id));
 
-      return {
-        ...ws,
-        files: engineResult.nextFiles,
-        activeFileId: engineResult.focusFileId || ws.activeFileId,
-        contextFileIds: nextContextIds,
-        sessions: ws.sessions.map((s) =>
-          s.id !== targetSessionId
-            ? s
-            : {
-                ...s,
-                updatedAt: Date.now(),
-                messages: s.messages.map((m) => {
-                  if (m.id !== messageId || !m.proposals) return m;
-                  let appliedIdx = 0;
-                  return {
-                    ...m,
-                    proposals: m.proposals.map((prop) => {
-                      if (!proposalIds.includes(prop.id) || prop.status !== 'pending') {
-                        return prop;
-                      }
-                      const res = engineResult.appliedOps[appliedIdx++];
-                      return {
-                        ...prop,
-                        status: 'accepted' as const,
-                        appliedFileId: res?.fileId,
-                        appliedVersion: res?.version,
-                        failures: res?.failures,
-                      };
-                    }),
-                  };
-                }),
-              }
-        ),
-      };
-    });
+    updateWorkspace(targetTeamId, (ws) => ({
+      ...ws,
+      files: engineResult.nextFiles,
+      activeFileId: engineResult.focusFileId || ws.activeFileId,
+      sessions: ws.sessions.map((s) => {
+        if (s.id !== targetSessionId) return s;
+        const nextSessCtx = Array.isArray(s.contextFileIds)
+          ? Array.from(new Set([...s.contextFileIds, ...addedIds]))
+          : s.contextFileIds;
+        return {
+          ...s,
+          activeFileId: engineResult.focusFileId || s.activeFileId,
+          contextFileIds: nextSessCtx,
+          updatedAt: Date.now(),
+          messages: s.messages.map((m) => {
+            if (m.id !== messageId || !m.proposals) return m;
+            let appliedIdx = 0;
+            return {
+              ...m,
+              proposals: m.proposals.map((prop) => {
+                if (!proposalIds.includes(prop.id) || prop.status !== 'pending') {
+                  return prop;
+                }
+                const res = engineResult.appliedOps[appliedIdx++];
+                return {
+                  ...prop,
+                  status: 'accepted' as const,
+                  appliedFileId: res?.fileId,
+                  appliedVersion: res?.version,
+                  failures: res?.failures,
+                };
+              }),
+            };
+          }),
+        };
+      }),
+    }));
   };
 
   const handleRejectProposal = (messageId: string, proposalId: string) => {
@@ -1466,12 +1768,20 @@ export default function App() {
     applyProposalsByIds(messageId, pendingIds);
   };
 
-  const handleSendSelectionToChat = (snippet: SelectionSnippet) => {
-    setAttachedSnippet(snippet);
-    setChatFocusCounter((c) => c + 1);
+  const handleSendSelectionToChat = (snippet: SelectionSnippet, instruction?: string) => {
     if (window.innerWidth < 1024 || !isDesktop) {
       setMobilePane('chat');
     }
+    const cleanInstruction = instruction?.trim();
+    if (cleanInstruction && !isGenerating && !autoDebateActiveRef.current && !pipelineActiveRef.current) {
+      executeTeamTurn({
+        userText: cleanInstruction,
+        snippet,
+      });
+      return;
+    }
+    setAttachedSnippet(snippet);
+    setChatFocusCounter((c) => c + 1);
   };
 
   const isBackendConfigured =
@@ -1704,10 +2014,7 @@ export default function App() {
 
     try {
       const latestWs = workspacesRef.current[targetTeamId] || activeWorkspace;
-      const contextFiles =
-        latestWs.contextFileIds === null || latestWs.contextFileIds === undefined
-          ? latestWs.files
-          : latestWs.files.filter((f) => latestWs.contextFileIds?.includes(f.id));
+      const contextFiles = getContextFilesForSession(latestWs, targetSessionId);
 
       const result = await runTeamStreamTurn({
         provider: apiSettings.provider,
@@ -1802,14 +2109,28 @@ export default function App() {
 
       const engineResult =
         directApplyOps.length > 0
-          ? applyAIFileOperations(currentFiles, directApplyOps, aiAuthor)
+          ? applyAIFileOperations(currentFiles, directApplyOps, aiAuthor, { targetSessionId })
           : { nextFiles: currentFiles, appliedOps: [], focusFileId: null };
 
       if (directApplyOps.length > 0) {
+        const appliedIds = engineResult.appliedOps
+          .map((op) => op.fileId)
+          .filter((id): id is string => Boolean(id));
         updateWorkspace(targetTeamId, (ws) => ({
           ...ws,
           files: engineResult.nextFiles,
           activeFileId: engineResult.focusFileId || ws.activeFileId,
+          sessions: ws.sessions.map((s) =>
+            s.id === targetSessionId
+              ? {
+                  ...s,
+                  activeFileId: engineResult.focusFileId || s.activeFileId,
+                  contextFileIds: Array.isArray(s.contextFileIds)
+                    ? Array.from(new Set([...s.contextFileIds, ...appliedIds]))
+                    : s.contextFileIds,
+                }
+              : s
+          ),
         }));
       }
 
@@ -2152,6 +2473,184 @@ export default function App() {
     handleCancelGeneration();
   };
 
+  // Autonomous Multi-Step Mission Pipeline Orchestration
+  const waitIfPipelinePaused = () =>
+    new Promise<void>((resolve) => {
+      if (!pipelinePausedRef.current || !pipelineActiveRef.current) {
+        resolve();
+        return;
+      }
+      pipelinePauseResolverRef.current = resolve;
+    });
+
+  const waitForPipelineApproval = () =>
+    new Promise<'approve' | 'skip' | 'stop'>((resolve) => {
+      if (!pipelineActiveRef.current) {
+        resolve('stop');
+        return;
+      }
+      pipelineApprovalResolverRef.current = resolve;
+    });
+
+  const handleStartPipeline = async (
+    presetId: PipelinePresetId,
+    goal: string,
+    pauseAfterEachStage: boolean
+  ) => {
+    if (isGenerating || autoDebateActiveRef.current || pipelineActiveRef.current) return;
+    if (!isBackendConfigured) {
+      setIsApiModalOpen(true);
+      return;
+    }
+
+    const targetTeamId = activeTeam.id;
+    const targetSessionId = activeSession.id;
+    const stages = buildPipelineStages(presetId);
+    const cleanGoal = goal.trim();
+
+    pipelineActiveRef.current = true;
+    pipelinePausedRef.current = false;
+    setPipeline({
+      active: true,
+      paused: false,
+      presetId,
+      goal: cleanGoal,
+      pauseAfterEachStage,
+      currentStageIndex: 0,
+      stages,
+    });
+
+    const updateStageStatus = (
+      idx: number,
+      status: 'pending' | 'running' | 'waiting_approval' | 'done' | 'skipped'
+    ) => {
+      setPipeline((prev) => ({
+        ...prev,
+        currentStageIndex: idx,
+        stages: prev.stages.map((s, i) => (i === idx ? { ...s, status } : s)),
+      }));
+    };
+
+    try {
+      for (let i = 0; i < stages.length && pipelineActiveRef.current; i++) {
+        await waitIfPipelinePaused();
+        if (!pipelineActiveRef.current) break;
+
+        // If Checkpoint Pause is enabled, pause before stages 1..N-1 for user approval/skip
+        if (i > 0 && pauseAfterEachStage) {
+          updateStageStatus(i, 'waiting_approval');
+          const decision = await waitForPipelineApproval();
+          if (!pipelineActiveRef.current || decision === 'stop') break;
+          if (decision === 'skip') {
+            updateStageStatus(i, 'skipped');
+            continue;
+          }
+        }
+
+        const stage = stages[i];
+        updateStageStatus(i, 'running');
+
+        // Align workshop phase with the stage automatically
+        updateWorkspace(targetTeamId, (ws) => ({
+          ...ws,
+          workshopPhase: stage.phase,
+        }));
+
+        const directive = [
+          `[AUTONOMOUS PIPELINE · ${stage.label}]`,
+          cleanGoal ? `เป้าหมายหลักของภารกิจ: ${cleanGoal}` : '',
+          stage.directive,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const isFirstWithGoal = i === 0 && Boolean(cleanGoal);
+        const status = await executeTeamTurn({
+          overrideSessionId: targetSessionId,
+          userText: isFirstWithGoal ? cleanGoal : undefined,
+          isContinueDebate: !isFirstWithGoal,
+          customDirective: directive,
+          suppressAbortError: true,
+        });
+
+        if (!pipelineActiveRef.current) break;
+        if (status === 'error' || status === 'aborted') {
+          break;
+        }
+
+        updateStageStatus(i, 'done');
+
+        if (i < stages.length - 1 && !pauseAfterEachStage) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 550));
+        }
+      }
+
+      if (pipelineActiveRef.current) {
+        updateSession(targetTeamId, targetSessionId, (sess) => ({
+          ...sess,
+          updatedAt: Date.now(),
+          messages: [
+            ...sess.messages,
+            {
+              id: `sys-pipeline-done-${Date.now()}`,
+              senderType: 'system',
+              speaker: 'Studio',
+              content: `ภารกิจอัตโนมัติ (Pipeline ${stages.length} ขั้น) เสร็จสมบูรณ์เรียบร้อยแล้ว — คุณสามารถตรวจ Diff ทีละท่อน พรีวิว UI หรือสั่งต่อยอดได้ทันที`,
+              timestamp: Date.now(),
+            },
+          ],
+        }));
+
+        const latestSessTitle =
+          workspacesRef.current[targetTeamId]?.sessions.find((s) => s.id === targetSessionId)
+            ?.title || activeSession.title;
+        notifyBackgroundCompletion({
+          title: `${activeTeam.name} · ภารกิจ Pipeline เสร็จแล้ว`,
+          body: `"${latestSessTitle}" — ดำเนินการครบ ${stages.length} ขั้นตอนเรียบร้อย`,
+          tag: `pipeline-${targetSessionId}`,
+          teamId: targetTeamId,
+          sessionId: targetSessionId,
+          eventType: 'autoDebateDone',
+        });
+      }
+    } finally {
+      resetPipelineState();
+      void releaseGenerationWakeLock();
+    }
+  };
+
+  const handleTogglePausePipeline = () => {
+    if (!pipelineActiveRef.current) return;
+    const nextPaused = !pipelinePausedRef.current;
+    pipelinePausedRef.current = nextPaused;
+    setPipeline((prev) => ({ ...prev, paused: nextPaused }));
+    if (!nextPaused && pipelinePauseResolverRef.current) {
+      const resolve = pipelinePauseResolverRef.current;
+      pipelinePauseResolverRef.current = null;
+      resolve();
+    }
+  };
+
+  const handleApprovePipelineStage = () => {
+    if (pipelineApprovalResolverRef.current) {
+      const resolve = pipelineApprovalResolverRef.current;
+      pipelineApprovalResolverRef.current = null;
+      resolve('approve');
+    }
+  };
+
+  const handleSkipPipelineStage = () => {
+    if (pipelineApprovalResolverRef.current) {
+      const resolve = pipelineApprovalResolverRef.current;
+      pipelineApprovalResolverRef.current = null;
+      resolve('skip');
+    }
+  };
+
+  const handleStopPipeline = () => {
+    handleCancelGeneration();
+  };
+
   const handleInterjectAutoDebate = (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || !autoDebateActiveRef.current) return;
@@ -2328,10 +2827,7 @@ export default function App() {
     const latestWs = workspacesRef.current[targetTeamId] || activeWorkspace;
     const latestSess =
       latestWs.sessions.find((s) => s.id === targetSessionId) || activeSession;
-    const contextFiles =
-      latestWs.contextFileIds === null || latestWs.contextFileIds === undefined
-        ? latestWs.files
-        : latestWs.files.filter((f) => latestWs.contextFileIds?.includes(f.id));
+    const contextFiles = getContextFilesForSession(latestWs, targetSessionId);
     const activeSkillsList = skills.filter((s) =>
       (latestSess.activeSkillIds ?? []).includes(s.id)
     );
@@ -2426,7 +2922,7 @@ export default function App() {
 
       const engineResult =
         directApplyOps.length > 0
-          ? applyAIFileOperations(currentFiles, directApplyOps, aiAuthor)
+          ? applyAIFileOperations(currentFiles, directApplyOps, aiAuthor, { targetSessionId })
           : { nextFiles: currentFiles, appliedOps: [], focusFileId: null };
 
       if (directApplyOps.length > 0) {
@@ -2434,6 +2930,11 @@ export default function App() {
           ...ws,
           files: engineResult.nextFiles,
           activeFileId: engineResult.focusFileId || ws.activeFileId,
+          sessions: ws.sessions.map((s) =>
+            s.id === targetSessionId
+              ? { ...s, activeFileId: engineResult.focusFileId || s.activeFileId }
+              : s
+          ),
         }));
       }
 
@@ -2567,7 +3068,7 @@ export default function App() {
 
     const engineResult =
       directApplyOps.length > 0
-        ? applyAIFileOperations(currentFiles, directApplyOps, aiAuthor)
+        ? applyAIFileOperations(currentFiles, directApplyOps, aiAuthor, { targetSessionId })
         : { nextFiles: currentFiles, appliedOps: [], focusFileId: null };
 
     if (directApplyOps.length > 0) {
@@ -2575,6 +3076,11 @@ export default function App() {
         ...ws,
         files: engineResult.nextFiles,
         activeFileId: engineResult.focusFileId || ws.activeFileId,
+        sessions: ws.sessions.map((s) =>
+          s.id === targetSessionId
+            ? { ...s, activeFileId: engineResult.focusFileId || s.activeFileId }
+            : s
+        ),
       }));
     }
 
@@ -2806,7 +3312,7 @@ export default function App() {
       activeSession={activeSession}
       messages={activeSession.messages}
       streamingMessages={streamingMessages}
-      existingFiles={activeWorkspace.files}
+      existingFiles={sessionVisibleFiles}
       bibleCount={(activeWorkspace.bible || []).filter((b) => b.enabled).length}
       totalContextTokens={tokenBreakdown.totalTokens}
       sessionTotalTokens={sessionTotalTokens}
@@ -2816,6 +3322,7 @@ export default function App() {
       isGenerating={isGenerating}
       activeSpeaker={activeSpeaker}
       autoDebate={autoDebate}
+      pipeline={pipeline}
       attachedSnippet={attachedSnippet}
       replyTo={replyTo}
       skills={skills}
@@ -2861,11 +3368,17 @@ export default function App() {
       onTogglePauseAutoDebate={handleTogglePauseAutoDebate}
       onStopAutoDebate={handleStopAutoDebate}
       onInterjectAutoDebate={handleInterjectAutoDebate}
+      onStartPipeline={handleStartPipeline}
+      onTogglePausePipeline={handleTogglePausePipeline}
+      onApprovePipelineStage={handleApprovePipelineStage}
+      onSkipPipelineStage={handleSkipPipelineStage}
+      onStopPipeline={handleStopPipeline}
       onCancelGeneration={handleCancelGeneration}
       onToggleMemberMute={handleToggleMemberMute}
-      onUploadProjectFile={(file) => handleUploadFile(file, true)}
+      onUploadProjectFile={(file) => handleUploadFile(file, true, 'chat')}
       onOpenFile={handleOpenFileByName}
       onSaveCodeBlockToFile={handleSaveCodeBlockToFile}
+      onPickElementToChat={handleSendSelectionToChat}
       onDeleteMessage={handleDeleteMessage}
       onEditUserMessage={handleEditUserMessage}
       onRegenerateFromMessage={handleRegenerateFromMessage}
@@ -2877,7 +3390,15 @@ export default function App() {
       onPinMessageToBible={handlePinMessageToBible}
       onSelectDecisionOption={handleSelectDecisionOption}
       onPinDecisionToBible={handlePinDecisionToBible}
-      onAcceptProposal={(msgId, propId) => applyProposalsByIds(msgId, [propId])}
+      onAcceptProposal={(msgId, propId, overrideContent, customSummary) =>
+        applyProposalsByIds(
+          msgId,
+          [propId],
+          typeof overrideContent === 'string'
+            ? { [propId]: { content: overrideContent, summary: customSummary } }
+            : undefined
+        )
+      }
       onRejectProposal={handleRejectProposal}
       onAcceptAllProposals={handleAcceptAllProposals}
       onNewChatSession={handleNewChatSession}
@@ -2893,21 +3414,26 @@ export default function App() {
 
   const workbenchElement = (
     <ArtifactWorkbench
-      files={activeWorkspace.files}
-      activeFileId={activeWorkspace.activeFileId}
-      contextFileIds={activeWorkspace.contextFileIds}
+      files={sessionVisibleFiles}
+      otherChatFiles={otherChatFiles}
+      activeSessionId={activeSession.id}
+      activeSessionTitle={activeSession.title}
+      activeFileId={activeSessionFileId}
+      contextFileIds={activeSessionContextFileIds}
       totalContextTokens={tokenBreakdown.totalTokens}
       viewMode={workbenchViewMode}
       teamName={activeTeam.name}
       onChangeViewMode={setWorkbenchViewMode}
       onSelectFile={handleSelectFile}
-      onCreateFile={(fname) => handleCreateFile(fname)}
+      onCreateFile={(fname, scope = 'chat') => handleCreateFile(fname, undefined, scope)}
       onDeleteFile={handleDeleteFile}
       onClearAllFiles={handleClearAllFiles}
-      onUploadFile={(file) => handleUploadFile(file, false)}
+      onUploadFile={(file, scope = 'chat') => handleUploadFile(file, false, scope)}
       onUpdateFileContent={handleUpdateFileContent}
       onSaveManualVersion={handleSaveManualVersion}
       onRollbackVersion={handleRollbackVersion}
+      onChangeFileScope={handleChangeFileScope}
+      onCopyFileToCurrentChat={handleCopyFileToCurrentChat}
       onSendSelectionToChat={handleSendSelectionToChat}
       onToggleContextFile={handleToggleContextFile}
       onSetAllContextFiles={handleSetAllContextFiles}
@@ -2998,7 +3524,7 @@ export default function App() {
               }`}
             >
               <FileCode2 className="h-5 w-5" />
-              <span>ไฟล์ ({activeWorkspace.files.length})</span>
+              <span>ไฟล์ ({sessionVisibleFiles.length})</span>
             </button>
 
             <button

@@ -153,3 +153,163 @@ export function computeLineDiff(oldText: string, newText: string): DiffResult {
 
   return { lines: result, addedCount, removedCount };
 }
+
+export interface DiffHunk {
+  id: string;
+  index: number;
+  /** Start index (inclusive) in full DiffResult.lines where this hunk's display begins (with context) */
+  displayStartIdx: number;
+  /** End index (inclusive) in full DiffResult.lines where this hunk's display ends (with context) */
+  displayEndIdx: number;
+  /** Exact contiguous range [changeStartIdx, changeEndIdx] of changed lines owned by this hunk */
+  changeStartIdx: number;
+  changeEndIdx: number;
+  oldStartLine: number;
+  oldLineCount: number;
+  newStartLine: number;
+  newLineCount: number;
+  addedCount: number;
+  removedCount: number;
+  lines: DiffLine[];
+}
+
+export interface HunkedDiffResult {
+  diff: DiffResult;
+  hunks: DiffHunk[];
+}
+
+/**
+ * Groups consecutive added/removed DiffLines (separated by <= contextLines * 2 unchanged lines)
+ * into cleanly selectable hunks for Hunk-by-Hunk review and cherry-picking.
+ */
+export function computeDiffHunks(
+  oldText: string,
+  newText: string,
+  contextLines = 3
+): HunkedDiffResult {
+  const diff = computeLineDiff(oldText, newText);
+  const { lines } = diff;
+
+  // Find raw change spans (contiguous non-unchanged indices)
+  const rawSpans: Array<{ start: number; end: number }> = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].type !== 'unchanged') {
+      const start = i;
+      while (i + 1 < lines.length && lines[i + 1].type !== 'unchanged') {
+        i++;
+      }
+      rawSpans.push({ start, end: i });
+    }
+    i++;
+  }
+
+  if (rawSpans.length === 0) {
+    return { diff, hunks: [] };
+  }
+
+  // Merge spans whose surrounding context overlaps or touches
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const span of rawSpans) {
+    const prev = merged[merged.length - 1];
+    if (prev && span.start - prev.end - 1 <= contextLines * 2) {
+      prev.end = span.end;
+    } else {
+      merged.push({ ...span });
+    }
+  }
+
+  const hunks: DiffHunk[] = merged.map((span, idx) => {
+    const displayStartIdx = Math.max(0, span.start - contextLines);
+    const displayEndIdx = Math.min(lines.length - 1, span.end + contextLines);
+    const slice = lines.slice(displayStartIdx, displayEndIdx + 1);
+
+    let addedCount = 0;
+    let removedCount = 0;
+    let oldStartLine = 0;
+    let newStartLine = 0;
+    let oldLineCount = 0;
+    let newLineCount = 0;
+
+    for (const ln of slice) {
+      if (ln.type === 'added') {
+        addedCount++;
+        newLineCount++;
+        if (newStartLine === 0 && ln.newLineNo !== null) newStartLine = ln.newLineNo;
+      } else if (ln.type === 'removed') {
+        removedCount++;
+        oldLineCount++;
+        if (oldStartLine === 0 && ln.oldLineNo !== null) oldStartLine = ln.oldLineNo;
+      } else {
+        oldLineCount++;
+        newLineCount++;
+        if (oldStartLine === 0 && ln.oldLineNo !== null) oldStartLine = ln.oldLineNo;
+        if (newStartLine === 0 && ln.newLineNo !== null) newStartLine = ln.newLineNo;
+      }
+    }
+
+    return {
+      id: `hunk-${idx + 1}`,
+      index: idx,
+      displayStartIdx,
+      displayEndIdx,
+      changeStartIdx: span.start,
+      changeEndIdx: span.end,
+      oldStartLine: oldStartLine || 1,
+      oldLineCount,
+      newStartLine: newStartLine || 1,
+      newLineCount,
+      addedCount,
+      removedCount,
+      lines: slice,
+    };
+  });
+
+  return { diff, hunks };
+}
+
+/**
+ * Reconstructs file content by applying ONLY the accepted hunk IDs from a HunkedDiffResult.
+ * Unaccepted hunks keep their original (oldText) lines verbatim.
+ */
+export function applySelectedHunks(
+  hunked: HunkedDiffResult,
+  acceptedHunkIds: Set<string>
+): string {
+  const { diff, hunks } = hunked;
+  if (hunks.length === 0) {
+    return diff.lines
+      .filter((l) => l.type !== 'added')
+      .map((l) => l.text)
+      .join('\n');
+  }
+
+  // Map each line index in diff.lines to the hunk that owns its change range
+  const lineToHunk = new Map<number, DiffHunk>();
+  for (const hunk of hunks) {
+    for (let idx = hunk.changeStartIdx; idx <= hunk.changeEndIdx; idx++) {
+      lineToHunk.set(idx, hunk);
+    }
+  }
+
+  const outLines: string[] = [];
+  for (let idx = 0; idx < diff.lines.length; idx++) {
+    const line = diff.lines[idx];
+    if (line.type === 'unchanged') {
+      outLines.push(line.text);
+      continue;
+    }
+
+    const owner = lineToHunk.get(idx);
+    const accepted = owner ? acceptedHunkIds.has(owner.id) : false;
+
+    if (accepted) {
+      if (line.type === 'added') outLines.push(line.text);
+    } else {
+      if (line.type === 'removed') outLines.push(line.text);
+    }
+  }
+
+  return outLines.join('\n');
+}
+

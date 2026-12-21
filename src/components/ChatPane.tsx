@@ -58,12 +58,17 @@ import {
   BookmarkPlus,
   Loader2,
   Minimize2 as CompactIcon,
+  Rocket,
+  SkipForward,
+  CheckCircle2,
+  Crosshair,
 } from 'lucide-react';
 import {
   AgentMember,
   ApiPreset,
   AppliedFileOp,
   AutoDebateState,
+  AutonomousPipelineState,
   ChatMessage,
   ChatSession,
   DecisionCardData,
@@ -71,6 +76,7 @@ import {
   EngineMode,
   FileIntentMode,
   PatchFailure,
+  PipelinePresetId,
   ProjectFile,
   ReasoningEffort,
   ReplyQuoteRef,
@@ -81,6 +87,7 @@ import {
   WorkshopPhase,
 } from '../types';
 import { getAgentColorInlineStyles } from '../data/presets';
+import { PIPELINE_PRESETS } from '../data/pipelinePresets';
 import { WORKSHOP_PHASES } from '../services/geminiService';
 import { formatTokenCount } from '../utils/tokens';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -103,6 +110,7 @@ interface ChatPaneProps {
   isGenerating: boolean;
   activeSpeaker: { speaker: string; role?: string; modelUsed?: string } | null;
   autoDebate: AutoDebateState;
+  pipeline: AutonomousPipelineState;
   attachedSnippet: SelectionSnippet | null;
   replyTo: ReplyQuoteRef | null;
   skills: SkillItem[];
@@ -140,11 +148,21 @@ interface ChatPaneProps {
   onTogglePauseAutoDebate: () => void;
   onStopAutoDebate: () => void;
   onInterjectAutoDebate: (text: string) => void;
+  onStartPipeline: (
+    presetId: PipelinePresetId,
+    goal: string,
+    pauseAfterEachStage: boolean
+  ) => void;
+  onTogglePausePipeline: () => void;
+  onApprovePipelineStage: () => void;
+  onSkipPipelineStage: () => void;
+  onStopPipeline: () => void;
   onCancelGeneration: () => void;
   onToggleMemberMute: (memberId: string) => void;
   onUploadProjectFile: (file: File) => void;
   onOpenFile: (filename: string, openDiff?: boolean, fileId?: string) => void;
   onSaveCodeBlockToFile: (code: string, lang: string) => void;
+  onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
   onDeleteMessage: (messageId: string) => void;
   onEditUserMessage: (messageId: string, newContent: string, createBranch: boolean) => void;
   onRegenerateFromMessage: (messageId: string) => void;
@@ -161,7 +179,12 @@ interface ChatPaneProps {
     followUp: boolean
   ) => void;
   onPinDecisionToBible: (decision: DecisionCardData, option: DecisionOption) => void;
-  onAcceptProposal: (messageId: string, proposalId: string) => void;
+  onAcceptProposal: (
+    messageId: string,
+    proposalId: string,
+    overrideContent?: string,
+    customSummary?: string
+  ) => void;
   onRejectProposal: (messageId: string, proposalId: string) => void;
   onAcceptAllProposals: (messageId: string) => void;
   onNewChatSession: () => void;
@@ -441,6 +464,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   isGenerating,
   activeSpeaker,
   autoDebate,
+  pipeline,
   attachedSnippet,
   replyTo,
   skills,
@@ -478,11 +502,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onTogglePauseAutoDebate,
   onStopAutoDebate,
   onInterjectAutoDebate,
+  onStartPipeline,
+  onTogglePausePipeline,
+  onApprovePipelineStage,
+  onSkipPipelineStage,
+  onStopPipeline,
   onCancelGeneration,
   onToggleMemberMute,
   onUploadProjectFile,
   onOpenFile,
   onSaveCodeBlockToFile,
+  onPickElementToChat,
   onDeleteMessage,
   onEditUserMessage,
   onRegenerateFromMessage,
@@ -507,6 +537,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [showHistoryMenu, setShowHistoryMenu] = useState(false);
   const [showAutoDebateMenu, setShowAutoDebateMenu] = useState(false);
+  const [showPipelineMenu, setShowPipelineMenu] = useState(false);
+  const [selectedPipelinePreset, setSelectedPipelinePreset] =
+    useState<PipelinePresetId>('build-polish');
+  const [pipelineGoalDraft, setPipelineGoalDraft] = useState('');
+  const [pipelineCheckpoint, setPipelineCheckpoint] = useState(true);
   const [showZenToolsMenu, setShowZenToolsMenu] = useState(false);
   const [showMoreActionsMenu, setShowMoreActionsMenu] = useState(false);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -533,6 +568,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
   const autoDebateMenuRef = useRef<HTMLDivElement>(null);
+  const pipelineMenuRef = useRef<HTMLDivElement>(null);
   const zenToolsRef = useRef<HTMLDivElement>(null);
   const moreActionsRef = useRef<HTMLDivElement>(null);
 
@@ -624,6 +660,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (
       !showHistoryMenu &&
       !showAutoDebateMenu &&
+      !showPipelineMenu &&
       !showZenToolsMenu &&
       !showMoreActionsMenu
     )
@@ -639,6 +676,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         !autoDebateMenuRef.current.contains(target)
       ) {
         setShowAutoDebateMenu(false);
+      }
+      if (
+        showPipelineMenu &&
+        pipelineMenuRef.current &&
+        !pipelineMenuRef.current.contains(target)
+      ) {
+        setShowPipelineMenu(false);
       }
       if (showZenToolsMenu && zenToolsRef.current && !zenToolsRef.current.contains(target)) {
         setShowZenToolsMenu(false);
@@ -656,6 +700,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   }, [
     showHistoryMenu,
     showAutoDebateMenu,
+    showPipelineMenu,
     showZenToolsMenu,
     showMoreActionsMenu,
   ]);
@@ -664,8 +709,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const canContinue =
     !isGenerating &&
     !autoDebate.active &&
+    !pipeline.active &&
     activeCount > 0 &&
     messages.some((m) => m.senderType === 'user' || m.senderType === 'agent');
+  const canLaunchPipeline =
+    !isGenerating && !autoDebate.active && !pipeline.active && activeCount > 0;
 
   const handleFeedSelection = () => {
     const sel = window.getSelection();
@@ -1119,6 +1167,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       ? undefined
                       : onSaveCodeBlockToFile
                   }
+                  onPickElementToChat={
+                    isLiveStream || continuingMessageId === msg.id
+                      ? undefined
+                      : onPickElementToChat
+                  }
                 />
                 {isLongFoldable && (
                   <button
@@ -1202,7 +1255,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <ProposalStagingCard
                 proposals={msg.proposals}
                 existingFiles={existingFiles}
-                onAcceptProposal={(propId) => onAcceptProposal(msg.id, propId)}
+                activeSessionId={activeSession.id}
+                onAcceptProposal={(propId, overrideContent, customSummary) =>
+                  onAcceptProposal(msg.id, propId, overrideContent, customSummary)
+                }
                 onRejectProposal={(propId) => onRejectProposal(msg.id, propId)}
                 onAcceptAll={() => onAcceptAllProposals(msg.id)}
                 onOpenFile={onOpenFile}
@@ -1507,6 +1563,133 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <p className="text-[10.5px] leading-relaxed text-slate-400">
                 ทีมจะถกเจาะลึก โต้แย้งจุดอ่อน และสรุปข้อเสนอในรอบสุดท้าย คุณสามารถกดพักหรือพิมพ์แทรกกลางวงได้ทันที
               </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Autonomous Multi-Step Mission Pipeline */}
+      {inPopover ? (
+        <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 space-y-1.5">
+          <div className="text-[10.5px] font-semibold text-sky-200 flex items-center gap-1">
+            <Rocket className="h-3 w-3" />
+            <span>ภารกิจอัตโนมัติ (Pipeline)</span>
+          </div>
+          <div className="space-y-1">
+            {PIPELINE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={!canLaunchPipeline}
+                onClick={() => {
+                  setShowZenToolsMenu(false);
+                  onStartPipeline(preset.id, input.trim(), true);
+                  if (input.trim()) setInput('');
+                }}
+                className="w-full text-left rounded border border-sky-500/30 bg-[#0B1120] px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-500/20 disabled:opacity-40"
+              >
+                {preset.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="relative" ref={pipelineMenuRef}>
+          <button
+            type="button"
+            onClick={() => {
+              setShowPipelineMenu((prev) => !prev);
+              if (!pipelineGoalDraft && input.trim()) {
+                setPipelineGoalDraft(input.trim());
+              }
+            }}
+            disabled={!canLaunchPipeline}
+            title="สั่งรันภารกิจหลายขั้นตอนอัตโนมัติ (วางแผน → ลงมือสร้างไฟล์ → ตรวจรีวิว) พร้อม Checkpoint พักรออนุมัติได้"
+            className="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/12 px-2 py-1.5 text-[11.5px] font-medium text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+          >
+            <Rocket className="h-3.5 w-3.5 shrink-0" />
+            <span>ภารกิจ Auto</span>
+            <ChevronUp
+              className={`h-3 w-3 transition-transform ${showPipelineMenu ? 'rotate-180' : ''}`}
+            />
+          </button>
+
+          {showPipelineMenu && (
+            <div className="fixed inset-x-3 bottom-24 sm:absolute sm:inset-x-auto sm:left-0 sm:bottom-full sm:mb-1.5 z-50 sm:w-80 rounded-xl border border-slate-700 bg-[#0F172A] p-3 shadow-2xl space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-100 inline-flex items-center gap-1.5">
+                  <Rocket className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>ภารกิจหลายขั้นอัตโนมัติ (Pipeline)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowPipelineMenu(false)}
+                  className="rounded p-0.5 text-slate-400 hover:text-slate-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                {PIPELINE_PRESETS.map((preset) => {
+                  const selected = selectedPipelinePreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setSelectedPipelinePreset(preset.id)}
+                      className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors ${
+                        selected
+                          ? 'border-cyan-500/60 bg-cyan-500/12'
+                          : 'border-slate-800 bg-[#0B1120] hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-slate-100">{preset.name}</div>
+                      <div className="text-[10.5px] text-slate-400 mt-0.5">
+                        {preset.description}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10.5px] text-slate-400 block">
+                  เป้าหมายภารกิจ (เว้นว่างเพื่อต่อจากบทสนทนาล่าสุด)
+                </label>
+                <input
+                  type="text"
+                  value={pipelineGoalDraft}
+                  onChange={(e) => setPipelineGoalDraft(e.target.value)}
+                  placeholder="เช่น ออกแบบและสร้างหน้าจอ Inventory RPG พร้อมไฟล์ HTML..."
+                  className="w-full rounded-md border border-slate-700 bg-[#080D1A] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pipelineCheckpoint}
+                  onChange={(e) => setPipelineCheckpoint(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-cyan-500 cursor-pointer"
+                />
+                <span>พักรอคุณอนุมัติหลังจบแต่ละขั้น (Checkpoint Pause)</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const goal = pipelineGoalDraft.trim() || input.trim();
+                  setShowPipelineMenu(false);
+                  setPipelineGoalDraft('');
+                  if (input.trim()) setInput('');
+                  onStartPipeline(selectedPipelinePreset, goal, pipelineCheckpoint);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 transition-colors"
+              >
+                <Rocket className="h-3.5 w-3.5" />
+                <span>เริ่มภารกิจ</span>
+              </button>
             </div>
           )}
         </div>
@@ -2411,6 +2594,113 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         )}
 
+        {/* Live Autonomous Mission Pipeline Stepper Banner */}
+        {pipeline.active && (
+          <div className="rounded-lg border border-cyan-500/40 bg-[#0A1525] px-3 py-2.5 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Rocket className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                <span className="font-semibold text-cyan-200 whitespace-nowrap font-mono tabular-nums">
+                  Pipeline · ขั้นที่ {Math.min(pipeline.currentStageIndex + 1, pipeline.stages.length)}/{pipeline.stages.length}
+                </span>
+                {pipeline.goal && (
+                  <span className="text-slate-400 truncate hidden sm:inline">
+                    · {pipeline.goal}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {pipeline.stages[pipeline.currentStageIndex]?.status === 'waiting_approval' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={onApprovePipelineStage}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400 transition-colors whitespace-nowrap"
+                    >
+                      <Check className="h-3 w-3" />
+                      <span>อนุมัติไปขั้นถัดไป</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onSkipPipelineStage}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+                    >
+                      <SkipForward className="h-3 w-3" />
+                      <span>ข้ามขั้นนี้</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onTogglePausePipeline}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      pipeline.paused
+                        ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                        : 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    }`}
+                  >
+                    {pipeline.paused ? (
+                      <>
+                        <Play className="h-3 w-3" />
+                        <span>ทำต่อ</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="h-3 w-3" />
+                        <span>พัก</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onStopPipeline}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 transition-colors whitespace-nowrap"
+                >
+                  <Square className="h-3 w-3" />
+                  <span>หยุด</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Stage Stepper Track */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {pipeline.stages.map((st, idx) => (
+                <React.Fragment key={st.id}>
+                  <div
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] whitespace-nowrap shrink-0 ${
+                      st.status === 'done'
+                        ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-200'
+                        : st.status === 'running'
+                        ? 'border-cyan-500/55 bg-cyan-500/18 text-cyan-100 font-medium'
+                        : st.status === 'waiting_approval'
+                        ? 'border-amber-500/55 bg-amber-500/15 text-amber-200 font-medium'
+                        : st.status === 'skipped'
+                        ? 'border-slate-800 bg-slate-900/50 text-slate-500 line-through'
+                        : 'border-slate-800 bg-[#0B1120] text-slate-400'
+                    }`}
+                  >
+                    {st.status === 'done' ? (
+                      <CheckCircle2 className="h-3 w-3 text-emerald-400 shrink-0" />
+                    ) : st.status === 'running' ? (
+                      <Loader2 className="h-3 w-3 text-cyan-300 animate-spin shrink-0" />
+                    ) : st.status === 'waiting_approval' ? (
+                      <Pause className="h-3 w-3 text-amber-300 shrink-0" />
+                    ) : (
+                      <span className="font-mono text-[10px] opacity-70">{idx + 1}</span>
+                    )}
+                    <span>{st.shortLabel}</span>
+                  </div>
+                  {idx < pipeline.stages.length - 1 && (
+                    <ChevronRight className="h-3 w-3 text-slate-600 shrink-0" />
+                  )}
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Active Reply Quote Banner */}
         {replyTo && (
           <div className="flex items-start justify-between gap-2.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2">
@@ -2504,10 +2794,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <div className="flex items-start justify-between gap-3 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 text-[11px] font-mono text-sky-300">
-                <Code2 className="h-3.5 w-3.5 shrink-0" />
+                {attachedSnippet.uiSelector ? (
+                  <Crosshair className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <Code2 className="h-3.5 w-3.5 shrink-0" />
+                )}
                 <span className="truncate">
-                  แนบท่อนจาก {attachedSnippet.filename} (บรรทัด {attachedSnippet.startLine}–
-                  {attachedSnippet.endLine})
+                  {attachedSnippet.uiSelector
+                    ? `จุด UI: ${attachedSnippet.uiSelector} (${attachedSnippet.filename} L${attachedSnippet.startLine}–${attachedSnippet.endLine})`
+                    : `แนบท่อนจาก ${attachedSnippet.filename} (บรรทัด ${attachedSnippet.startLine}–${attachedSnippet.endLine})`}
                 </span>
               </div>
               <pre className="mt-1 max-h-16 overflow-hidden text-[11px] font-mono text-slate-300 whitespace-pre-wrap line-clamp-3">

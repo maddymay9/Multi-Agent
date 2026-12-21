@@ -165,24 +165,24 @@ const ZONE_DETAILS: Record<
     action: { label: 'เปิด Export / Handoff', id: 'export' },
   },
   composer: {
-    title: 'แถบพิมพ์คำสั่ง · @Mention, /Skills & Auto-Debate',
+    title: 'แถบพิมพ์คำสั่ง · @Mention, /Skills, Auto-Debate & ภารกิจ Auto',
     subtitle: 'Enter ขึ้นบรรทัดใหม่ได้อิสระ · Ctrl+Enter หรือกดปุ่มส่งเพื่อส่ง',
     color: 'text-amber-300',
     highlights: [
-      { label: 'พิมพ์ @ชื่อ', desc: 'เรียกสมาชิกเฉพาะคนออกมาวิเคราะห์หรือโต้แย้งทันที' },
-      { label: 'พิมพ์ /สกิล', desc: 'เรียกใช้ /web-search, /red-team, /mermaid-diagram ฯลฯ' },
+      { label: 'พิมพ์ @ชื่อ / /สกิล', desc: 'เรียกสมาชิกเฉพาะคนหรือสกิล /web-search, /red-team, /mermaid-diagram' },
       { label: 'Auto ถก 2–5 รอบ', desc: 'ปล่อยทีมถกกันเองต่อเนื่อง พร้อมกดพักหรือพิมพ์แทรกกลางวง' },
+      { label: 'ภารกิจ Auto (Pipeline)', desc: 'รันทีมหลายขั้นอัตโนมัติ (ออกแบบ -> สร้าง -> จับผิด -> ปรับแก้) พร้อมจุดพักอนุมัติ' },
     ],
     action: { label: 'เปิดคลัง Skills', id: 'skills' },
   },
   workbench: {
-    title: 'แถบขวา · Artifact Workbench & ไฟล์ใหญ่',
-    subtitle: 'โครงสร้างโฟลเดอร์ docs/ src/ data/ พร้อม Editor 60fps และ Export .zip',
+    title: 'แถบขวา · Artifact Workbench & ไฟล์แยกตามแชท',
+    subtitle: 'แยกไฟล์เฉพาะแชทกับไฟล์กลางทีมชัดเจน พร้อมเลือกจุด UI และตรวจแก้ทีละท่อน',
     color: 'text-cyan-300',
     highlights: [
-      { label: 'Virtual Folder + Drag & Drop', desc: 'ลากหลายไฟล์จากคอมมาปล่อยได้เลย พร้อมปุ่มโหลด .zip' },
-      { label: 'Preview & Diff', desc: 'ดู Markdown/HTML/Mermaid สด และเทียบเวอร์ชันย้อนหลัง' },
-      { label: 'Large-File 60fps', desc: 'ไฟล์ >450 บรรทัดเข้าโหมดค้นหา RegEx + ส่งช่วง L เข้าแชท' },
+      { label: 'เฉพาะแชทนี้ vs กลางทีม', desc: 'ไฟล์ที่สร้าง/อัปโหลดผูกกับแชทปัจจุบันไม่ปนกัน และกดสลับแชร์ทีมหรือดึงจากแชทอื่นได้' },
+      { label: 'พรีวิว & เลือกจุด UI', desc: 'คลิกจิ้มปุ่ม/การ์ดในพรีวิวสดเพื่อสั่ง AI แก้จุดนั้นตรงๆ โดยไม่ต้องก๊อปโค้ด' },
+      { label: 'Diff ทีละท่อน & ไฟล์ใหญ่', desc: 'เลือกอนุมัติ/ย้อนกลับเฉพาะท่อนที่ต้องการ พร้อม Virtualized 60fps สำหรับไฟล์ใหญ่' },
     ],
   },
 };
@@ -1174,16 +1174,42 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
                 </p>
               </div>
 
-              {/* Preview 6: Live UI Preview Studio */}
+              {/* Preview 6: Live UI Preview Studio + Visual Element Picker */}
               <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-100">
-                    พรีวิวโค้ด UI สด (HTML / SVG / React JSX)
+                    พรีวิวโค้ด UI สด + เลือกจุด UI (Visual Picker)
                   </span>
                   <FileCode2 className="h-3.5 w-3.5 text-cyan-400" />
                 </div>
                 <p className="text-[11.5px] text-slate-400 leading-snug">
-                  เมื่อทีม AI ส่งโค้ด HTML, Tailwind, SVG หรือ React JSX จะมีปุ่ม <strong className="text-sky-300">พรีวิว UI</strong> และ <strong className="text-sky-300">เต็มจอ</strong> สลับขนาดจอมือถือ/แท็บเล็ต/เดสก์ท็อปและแก้โค้ดสดได้ทันที
+                  เปิด <strong className="text-sky-300">พรีวิว UI</strong> แล้วกดปุ่ม <strong className="text-cyan-300">เลือกจุด UI</strong> เพื่อคลิกจิ้มปุ่ม/การ์ด/หัวข้อบนจอ ระบบจะดึง Selector + เลขบรรทัดพร้อมช่องพิมพ์คำสั่ง <strong className="text-emerald-300">สั่งแก้จุดนี้</strong> ให้ทีมแก้ตรงจุดทันที
+                </p>
+              </div>
+
+              {/* Preview 7: Per-Chat Scoped Files vs Shared Team Files */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-100">
+                    แยกไฟล์เฉพาะแชท vs ไฟล์กลางทีม
+                  </span>
+                  <FolderTree className="h-3.5 w-3.5 text-sky-400" />
+                </div>
+                <p className="text-[11.5px] text-slate-400 leading-snug">
+                  ใช้ทีมเดิมคุยหลายแชทได้โดยไฟล์ไม่ปนกัน! ไฟล์ใหม่จะถูกผูกเป็น <strong className="text-sky-300">เฉพาะแชทนี้</strong> แยกหมวดกับ <strong className="text-amber-300">ไฟล์กลางทีม</strong> กดสลับขอบเขตได้ใน 1 คลิก และเปิดดู/ดึงไฟล์จาก <strong className="text-slate-200">แชทอื่นในทีม</strong> ได้จากสารบัญไฟล์
+                </p>
+              </div>
+
+              {/* Preview 8: Hunk-by-Hunk Diff & Autonomous Mission Pipeline */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-100">
+                    ตรวจแก้ทีละท่อน (Hunk Diff) &amp; ภารกิจ Auto
+                  </span>
+                  <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
+                </div>
+                <p className="text-[11.5px] text-slate-400 leading-snug">
+                  เลือก <strong className="text-emerald-300">ทีละท่อน</strong> ได้ทั้งในการ์ดข้อเสนอแก้ไฟล์และหน้า Diff ของ Workbench เพื่อรับเฉพาะส่วนที่ถูกใจ และกด <strong className="text-violet-300">ภารกิจ Auto</strong> ข้างช่องแชทเพื่อรันหลายขั้นต่อเนื่องพร้อม <strong className="text-amber-300">หยุดรออนุมัติทีละขั้น</strong>
                 </p>
               </div>
             </div>
@@ -1220,6 +1246,15 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
                     'เปิดหน้า API Presets & Backend แล้วสร้างตลับแยก (เช่น ตลับ 1: Flash Lite, ตลับ 2: Proxy)',
                     'ตั้งตลับสำรองในช่อง Auto-Fallback เพื่อสลับอัตโนมัติเมื่อเจอ 429/503/Timeout',
                     'เช็กความเร็วและ Token เฉลี่ยแต่ละตลับในหน้า API Usage & Latency',
+                  ],
+                },
+                {
+                  id: 'recipe-4',
+                  title: 'สูตรที่ 4 · รันภารกิจ Auto + จิ้มแก้ UI สด + เลือกอนุมัติ Diff ทีละท่อน',
+                  steps: [
+                    'กดปุ่ม "ภารกิจ Auto" เลือกสูตร UI Craft หรือ Build & Polish พร้อมเปิด "หยุดรออนุมัติทีละขั้น"',
+                    'เมื่อทีมสร้างโค้ดลงไฟล์เฉพาะแชทนี้แล้ว กดเปิด "พรีวิว UI" -> "เลือกจุด UI" แล้วคลิกส่วนที่อยากปรับ',
+                    'พิมพ์คำสั่งสั้นๆ กด "สั่งแก้จุดนี้" จากนั้นตรวจในการ์ด Proposal แบบ "เลือกทีละท่อน" แล้วรับเฉพาะท่อนที่ใช่',
                   ],
                 },
               ].map((recipe) => (

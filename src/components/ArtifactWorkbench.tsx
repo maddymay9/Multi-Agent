@@ -29,9 +29,14 @@ import {
   Gauge,
   ChevronRight,
   ChevronDown,
+  MessageSquare,
+  Users2,
+  CopyPlus,
+  Share2,
+  ListChecks,
 } from 'lucide-react';
 import { ProjectFile, SelectionSnippet, WorkbenchViewMode } from '../types';
-import { computeLineDiff } from '../utils/diff';
+import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
 import { detectLanguage, TOKEN_CLASSES, tokenizeLine } from '../utils/syntax';
 import { estimateTextTokens, formatTokenCount } from '../utils/tokens';
 import { isLargeFile } from '../utils/largeFileEngine';
@@ -43,8 +48,15 @@ import { detectPreviewableUIByFilename } from '../utils/uiPreviewBuilder';
 import { UIPreviewFrame } from './UIPreviewFrame';
 import { UIPreviewModal } from './UIPreviewModal';
 
+export type FileScopeTarget = 'chat' | 'shared';
+
 interface ArtifactWorkbenchProps {
+  /** Files visible in the current chat session (chat-scoped + team-shared) */
   files: ProjectFile[];
+  /** Files scoped to OTHER chat sessions in this same team (shown cleanly in a collapsible section) */
+  otherChatFiles?: Array<{ file: ProjectFile; sessionTitle: string }>;
+  activeSessionId: string;
+  activeSessionTitle: string;
   activeFileId: string | null;
   contextFileIds?: string[] | null;
   totalContextTokens: number;
@@ -52,14 +64,16 @@ interface ArtifactWorkbenchProps {
   teamName?: string;
   onChangeViewMode: (mode: WorkbenchViewMode) => void;
   onSelectFile: (fileId: string) => void;
-  onCreateFile: (filename: string) => void;
+  onCreateFile: (filename: string, scope?: FileScopeTarget) => void;
   onDeleteFile: (fileId: string) => void;
-  onClearAllFiles: () => void;
-  onUploadFile: (file: File) => void;
+  onClearAllFiles: (scope?: 'chat' | 'all-visible') => void;
+  onUploadFile: (file: File, scope?: FileScopeTarget) => void;
   onUpdateFileContent: (fileId: string, content: string) => void;
-  onSaveManualVersion: (fileId: string, summary?: string) => void;
+  onSaveManualVersion: (fileId: string, summary?: string, overrideContent?: string) => void;
   onRollbackVersion: (fileId: string, versionNumber: number) => void;
-  onSendSelectionToChat: (snippet: SelectionSnippet) => void;
+  onChangeFileScope?: (fileId: string, targetScope: FileScopeTarget) => void;
+  onCopyFileToCurrentChat?: (fileId: string) => void;
+  onSendSelectionToChat: (snippet: SelectionSnippet, instruction?: string) => void;
   onToggleContextFile: (fileId: string) => void;
   onSetAllContextFiles: (includeAll: boolean) => void;
 }
@@ -116,6 +130,9 @@ function buildVirtualFolderTree(files: ProjectFile[]): FolderNode {
 
 export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   files,
+  otherChatFiles = [],
+  activeSessionId,
+  activeSessionTitle,
   activeFileId,
   contextFileIds,
   totalContextTokens,
@@ -130,13 +147,38 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   onUpdateFileContent,
   onSaveManualVersion,
   onRollbackVersion,
+  onChangeFileScope,
+  onCopyFileToCurrentChat,
   onSendSelectionToChat,
   onToggleContextFile,
   onSetAllContextFiles,
 }) => {
+  const [scopeFilter, setScopeFilter] = useState<'all' | 'chat' | 'shared'>('all');
+  const [createScope, setCreateScope] = useState<FileScopeTarget>('chat');
+  const [showOtherChatsGroup, setShowOtherChatsGroup] = useState(false);
+
+  const chatScopedFiles = useMemo(
+    () => files.filter((f) => f.sessionId === activeSessionId),
+    [files, activeSessionId]
+  );
+  const sharedTeamFiles = useMemo(
+    () => files.filter((f) => !f.sessionId),
+    [files]
+  );
+
+  const displayedFiles = useMemo(() => {
+    if (scopeFilter === 'chat') return chatScopedFiles;
+    if (scopeFilter === 'shared') return sharedTeamFiles;
+    return files;
+  }, [scopeFilter, chatScopedFiles, sharedTeamFiles, files]);
+
   const activeFile = useMemo(
-    () => files.find((f) => f.id === activeFileId) || files[0] || null,
-    [files, activeFileId]
+    () =>
+      files.find((f) => f.id === activeFileId) ||
+      displayedFiles[0] ||
+      files[0] ||
+      null,
+    [files, displayedFiles, activeFileId]
   );
 
   const [showFolderTree, setShowFolderTree] = useState(false);
@@ -151,6 +193,9 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   const [showVersionMenu, setShowVersionMenu] = useState(false);
   const [showContextMenu, setShowContextMenu] = useState(false);
   const [diffBaseVersion, setDiffBaseVersion] = useState<number | null>(null);
+  const [diffDisplayMode, setDiffDisplayMode] = useState<'unified' | 'hunks'>('unified');
+  const [keptHunkIds, setKeptHunkIds] = useState<Set<string>>(new Set());
+  const [hunkSavedToast, setHunkSavedToast] = useState(false);
   const [jsonStatus, setJsonStatus] = useState<{
     type: 'ok' | 'error';
     message: string;
@@ -172,8 +217,16 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   const versionMenuRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
 
-  const folderTree = useMemo(() => buildVirtualFolderTree(files), [files]);
-  const hasAnyFolders = folderTree.folders.size > 0;
+  const chatFolderTree = useMemo(
+    () => buildVirtualFolderTree(chatScopedFiles),
+    [chatScopedFiles]
+  );
+  const sharedFolderTree = useMemo(
+    () => buildVirtualFolderTree(sharedTeamFiles),
+    [sharedTeamFiles]
+  );
+  const hasAnyFolders =
+    chatFolderTree.folders.size > 0 || sharedFolderTree.folders.size > 0;
 
   // Auto-open folder tree if project actually uses subfolders
   useEffect(() => {
@@ -195,6 +248,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     setShowVersionMenu(false);
     setDiffBaseVersion(null);
     setForceVirtualMode(null);
+    setHunkSavedToast(false);
   }, [activeFile?.id]);
 
   useEffect(() => {
@@ -273,13 +327,27 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
 
     const oldText = baseVerObj.content;
     const newText = activeFile.content;
-    const diff = computeLineDiff(oldText, newText);
+    const hunked = computeDiffHunks(oldText, newText, 3);
     return {
       baseVersion: baseVerObj.version,
       baseSummary: baseVerObj.summary,
-      diff,
+      diff: hunked.diff,
+      hunks: hunked.hunks,
+      hunked,
     };
   }, [activeFile, diffBaseVersion, hasUnsavedManualChanges]);
+
+  // Reset kept hunks to "all kept" whenever active file or base version changes
+  const hunkSignature = diffComparison
+    ? `${activeFile?.id}:${diffComparison.baseVersion}:${diffComparison.hunks.length}:${diffComparison.diff.addedCount}:${diffComparison.diff.removedCount}`
+    : '';
+  useEffect(() => {
+    if (!diffComparison) {
+      setKeptHunkIds(new Set());
+      return;
+    }
+    setKeptHunkIds(new Set(diffComparison.hunks.map((h) => h.id)));
+  }, [hunkSignature]);
 
   const handleEditorScroll = () => {
     const ta = textareaRef.current;
@@ -356,15 +424,17 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     e.preventDefault();
     const trimmed = newFilename.trim();
     if (!trimmed) return;
-    onCreateFile(trimmed);
+    onCreateFile(trimmed, createScope);
     setNewFilename('');
     setIsCreatingFile(false);
   };
 
+  const defaultUploadScope: FileScopeTarget = scopeFilter === 'shared' ? 'shared' : 'chat';
+
   const handleUploadPicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const list = e.target.files;
     if (list && list.length > 0) {
-      Array.from(list).forEach((f) => onUploadFile(f));
+      Array.from(list).forEach((f) => onUploadFile(f, defaultUploadScope));
     }
     e.target.value = '';
   };
@@ -383,7 +453,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     e.preventDefault();
     setIsDraggingOver(false);
     const dropped = Array.from(e.dataTransfer.files || []);
-    dropped.forEach((f) => onUploadFile(f));
+    dropped.forEach((f) => onUploadFile(f, defaultUploadScope));
   };
 
   const handleDownloadActiveFile = () => {
@@ -552,13 +622,73 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
         </div>
       )}
 
+      {/* Per-Chat vs Shared Team Scope Header Bar */}
+      <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0A101E] px-2.5 py-1.5 text-[11px] shrink-0">
+        <div className="inline-flex items-center rounded-md border border-slate-800 bg-[#070B14] p-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setScopeFilter('all')}
+            className={`rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap tabular-nums ${
+              scopeFilter === 'all'
+                ? 'bg-slate-800 text-slate-100'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            ทั้งหมด ({files.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setScopeFilter('chat')}
+            title={`แสดงเฉพาะไฟล์ที่ผูกกับห้องแชท "${activeSessionTitle}"`}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap tabular-nums ${
+              scopeFilter === 'chat'
+                ? 'bg-sky-500/20 text-sky-200'
+                : 'text-slate-400 hover:text-sky-200'
+            }`}
+          >
+            <MessageSquare className="h-3 w-3 shrink-0" />
+            <span>เฉพาะแชท ({chatScopedFiles.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setScopeFilter('shared')}
+            title="แสดงเฉพาะไฟล์กลางทีมที่ใช้ร่วมกันได้ทุกประวัติแชท"
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap tabular-nums ${
+              scopeFilter === 'shared'
+                ? 'bg-amber-500/20 text-amber-200'
+                : 'text-slate-400 hover:text-amber-200'
+            }`}
+          >
+            <Users2 className="h-3 w-3 shrink-0" />
+            <span>กลางทีม ({sharedTeamFiles.length})</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 min-w-0">
+          {otherChatFiles.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowFolderTree(true);
+                setShowOtherChatsGroup(true);
+              }}
+              title="ดูหรือดึงไฟล์จากประวัติแชทอื่นในทีมนี้"
+              className="inline-flex items-center gap-1 rounded border border-slate-800 bg-slate-900/80 px-2 py-0.5 text-[10.5px] text-slate-400 hover:border-sky-500/40 hover:text-sky-300 transition-colors whitespace-nowrap shrink-0 tabular-nums"
+            >
+              <CopyPlus className="h-3 w-3 shrink-0" />
+              <span>แชทอื่น ({otherChatFiles.length})</span>
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* File Tabs & File Operations Strip */}
-      <div className="flex items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0D1424] px-2.5 h-13 shrink-0">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0D1424] px-2.5 h-12 shrink-0">
         <div className="flex items-center gap-1 overflow-x-auto min-w-0 py-1">
           <button
             type="button"
             onClick={() => setShowFolderTree((p) => !p)}
-            title="เปิด/ซ่อนแถบโฟลเดอร์โปรเจค (Virtual Folder Tree)"
+            title="เปิด/ซ่อนแถบโฟลเดอร์โปรเจค (แยกหมวด เฉพาะแชท / กลางทีม / แชทอื่น)"
             className={`rounded-md p-1.5 mr-0.5 shrink-0 transition-colors ${
               showFolderTree
                 ? 'bg-sky-500/20 text-sky-300'
@@ -568,10 +698,11 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
             <FolderTree className="h-4 w-4" />
           </button>
 
-          {files.map((file) => {
+          {displayedFiles.map((file) => {
             const isActive = activeFile?.id === file.id;
             const latest = file.versions[file.versions.length - 1];
             const isDirty = latest && file.content !== latest.content;
+            const isChatScoped = Boolean(file.sessionId);
             return (
               <div
                 key={file.id}
@@ -584,10 +715,20 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectFile(file.id)}
+                  title={
+                    isChatScoped
+                      ? `${file.filename} · เฉพาะแชทนี้`
+                      : `${file.filename} · ไฟล์กลางทีม (ใช้ร่วมกันทุกแชท)`
+                  }
                   className="flex items-center gap-1.5 focus-visible:outline-none whitespace-nowrap"
                 >
                   {getFileIcon(file.filename)}
                   <span className="font-mono max-w-[140px] truncate">{file.filename}</span>
+                  {isChatScoped ? (
+                    <MessageSquare className="h-2.5 w-2.5 text-sky-400/80 shrink-0" />
+                  ) : (
+                    <Users2 className="h-2.5 w-2.5 text-amber-400/80 shrink-0" />
+                  )}
                   {isDirty && (
                     <span
                       title="มีการแก้ไขด้วยมือที่ยังไม่บันทึกเวอร์ชัน"
@@ -685,20 +826,32 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
 
       {/* Inline Confirm Clear All Files Bar */}
       {confirmClearAll && files.length > 0 && (
-        <div className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs shrink-0">
           <span className="text-rose-200">
-            ลบไฟล์ทั้งหมด {files.length} ไฟล์ออกจาก Workbench?
+            เลือกขอบเขตการลบ (ไม่กระทบไฟล์ของแชทอื่นในทีม):
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
+            {chatScopedFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClearAllFiles('chat');
+                  setConfirmClearAll(false);
+                }}
+                className="rounded-md bg-rose-500/90 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-400 whitespace-nowrap"
+              >
+                ลบเฉพาะแชทนี้ ({chatScopedFiles.length})
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
-                onClearAllFiles();
+                onClearAllFiles('all-visible');
                 setConfirmClearAll(false);
               }}
-              className="rounded-md bg-rose-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-400 whitespace-nowrap"
+              className="rounded-md border border-rose-500/50 bg-rose-500/20 px-2.5 py-1 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 whitespace-nowrap"
             >
-              ลบทั้งหมด
+              ลบทั้งหมดในหน้านี้ ({files.length})
             </button>
             <button
               type="button"
@@ -711,20 +864,46 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
         </div>
       )}
 
-      {/* Inline New File Bar */}
+      {/* Inline New File Bar with Scope Picker */}
       {isCreatingFile && (
         <form
           onSubmit={handleCreateSubmit}
-          className="flex items-center gap-2 border-b border-slate-800 bg-[#111A2E] px-3.5 py-2 shrink-0"
+          className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-[#111A2E] px-3.5 py-2 shrink-0"
         >
           <input
             type="text"
             value={newFilename}
             onChange={(e) => setNewFilename(e.target.value)}
-            placeholder="ชื่อไฟล์หรือโฟลเดอร์ เช่น docs/GDD.md, src/engine.ts, data/cards.json"
+            placeholder="ชื่อไฟล์ เช่น docs/GDD.md, src/ui.html, data/cards.json"
             autoFocus
-            className="flex-1 rounded-md border border-slate-700 bg-[#0B1120] px-2.5 py-1 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+            className="flex-1 min-w-[160px] rounded-md border border-slate-700 bg-[#0B1120] px-2.5 py-1 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
           />
+          <div className="inline-flex items-center rounded-md border border-slate-700 bg-[#0B1120] p-0.5 text-[11px] shrink-0">
+            <button
+              type="button"
+              onClick={() => setCreateScope('chat')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                createScope === 'chat'
+                  ? 'bg-sky-500/20 text-sky-200'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <MessageSquare className="h-3 w-3" />
+              <span>เฉพาะแชทนี้</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateScope('shared')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                createScope === 'shared'
+                  ? 'bg-amber-500/20 text-amber-200'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Users2 className="h-3 w-3" />
+              <span>กลางทีม</span>
+            </button>
+          </div>
           <button
             type="submit"
             className="rounded-md bg-sky-500 px-3 py-1 text-xs font-semibold text-slate-950 hover:bg-sky-400 whitespace-nowrap"
@@ -790,7 +969,39 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {/* 1-Click Scope Switcher for Active File */}
+            {onChangeFileScope && (
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeFileScope(activeFile.id, activeFile.sessionId ? 'shared' : 'chat')
+                }
+                title={
+                  activeFile.sessionId
+                    ? 'ไฟล์นี้ผูกเฉพาะแชทปัจจุบัน — คลิกเพื่อเปลี่ยนเป็นไฟล์กลางทีม (ใช้ร่วมกันทุกประวัติแชท)'
+                    : 'ไฟล์นี้เป็นไฟล์กลางทีม — คลิกเพื่อแยกเป็นไฟล์เฉพาะแชทนี้เท่านั้น'
+                }
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  activeFile.sessionId
+                    ? 'border-sky-500/35 bg-sky-500/12 text-sky-200 hover:bg-sky-500/20'
+                    : 'border-amber-500/35 bg-amber-500/12 text-amber-200 hover:bg-amber-500/20'
+                }`}
+              >
+                {activeFile.sessionId ? (
+                  <>
+                    <MessageSquare className="h-3 w-3 shrink-0" />
+                    <span>เฉพาะแชทนี้</span>
+                  </>
+                ) : (
+                  <>
+                    <Users2 className="h-3 w-3 shrink-0" />
+                    <span>กลางทีม</span>
+                  </>
+                )}
+              </button>
+            )}
+
             {/* Toggle Virtualized Large-File Mode */}
             {viewMode === 'code' && (
               <button
@@ -1041,7 +1252,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
       {/* Main Split: Optional Virtual Folder Tree + Artifact Editor/Preview/Diff */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {showFolderTree && (
-          <aside className="w-48 sm:w-56 shrink-0 border-r border-slate-800 bg-[#0D1424] flex flex-col overflow-hidden">
+          <aside className="w-52 sm:w-60 shrink-0 border-r border-slate-800 bg-[#0D1424] flex flex-col overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-800 px-2.5 py-2 text-[11px] font-semibold text-slate-400">
               <span>EXPLORER ({files.length})</span>
               <button
@@ -1053,13 +1264,103 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                 <Plus className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
-              {files.length === 0 ? (
-                <div className="px-2 py-4 text-[11px] text-slate-500 text-center">
-                  ลากไฟล์มาวางได้เลย
+            <div className="flex-1 overflow-y-auto p-1.5 space-y-3">
+              {/* Group 1: Chat-scoped files */}
+              <div>
+                <div className="flex items-center justify-between px-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-sky-400/90">
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <MessageSquare className="h-3 w-3 shrink-0" />
+                    <span className="truncate">เฉพาะแชทนี้ ({chatScopedFiles.length})</span>
+                  </span>
                 </div>
-              ) : (
-                renderFolderNode(folderTree)
+                {chatScopedFiles.length === 0 ? (
+                  <div className="px-2 py-1.5 text-[11px] text-slate-500">
+                    ยังไม่มีไฟล์เฉพาะแชทนี้
+                  </div>
+                ) : (
+                  renderFolderNode(chatFolderTree)
+                )}
+              </div>
+
+              {/* Group 2: Shared team files */}
+              <div className="border-t border-slate-800/80 pt-2">
+                <div className="flex items-center justify-between px-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-400/90">
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <Users2 className="h-3 w-3 shrink-0" />
+                    <span className="truncate">ไฟล์กลางทีม ({sharedTeamFiles.length})</span>
+                  </span>
+                </div>
+                {sharedTeamFiles.length === 0 ? (
+                  <div className="px-2 py-1.5 text-[11px] text-slate-500">
+                    ยังไม่มีไฟล์กลางทีม
+                  </div>
+                ) : (
+                  renderFolderNode(sharedFolderTree)
+                )}
+              </div>
+
+              {/* Group 3: Files isolated in other chat sessions of the same team */}
+              {otherChatFiles.length > 0 && (
+                <div className="border-t border-slate-800/80 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowOtherChatsGroup((prev) => !prev)}
+                    className="flex w-full items-center justify-between px-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-200"
+                  >
+                    <span className="inline-flex items-center gap-1 truncate">
+                      {showOtherChatsGroup ? (
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      )}
+                      <span>แชทอื่นในทีม ({otherChatFiles.length})</span>
+                    </span>
+                  </button>
+                  {showOtherChatsGroup && (
+                    <div className="space-y-1 pt-1">
+                      {otherChatFiles.map(({ file, sessionTitle }) => (
+                        <div
+                          key={file.id}
+                          className="rounded-md border border-slate-800/90 bg-[#0A101E] px-2 py-1.5 space-y-1"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {getFileIcon(file.filename)}
+                            <span className="font-mono text-[11px] text-slate-200 truncate">
+                              {file.filename}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                            <span className="truncate">จาก: {sessionTitle}</span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {onCopyFileToCurrentChat && (
+                                <button
+                                  type="button"
+                                  onClick={() => onCopyFileToCurrentChat(file.id)}
+                                  title="คัดลอกไฟล์นี้มาใช้ในแชทปัจจุบัน (แยกชุด ไม่กระทบแชทเดิม)"
+                                  className="inline-flex items-center gap-0.5 rounded border border-sky-500/35 bg-sky-500/12 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-sky-500/25 whitespace-nowrap"
+                                >
+                                  <CopyPlus className="h-2.5 w-2.5" />
+                                  <span>ดึงมา</span>
+                                </button>
+                              )}
+                              {onChangeFileScope && (
+                                <button
+                                  type="button"
+                                  onClick={() => onChangeFileScope(file.id, 'shared')}
+                                  title="ย้ายเป็นไฟล์กลางทีมเพื่อให้ทุกแชทในทีมใช้งานร่วมกันได้"
+                                  className="inline-flex items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[10px] text-amber-300 hover:bg-amber-500/25 whitespace-nowrap"
+                                >
+                                  <Share2 className="h-2.5 w-2.5" />
+                                  <span>แชร์ทีม</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </aside>
@@ -1183,8 +1484,10 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                         code={activeFile.content}
                         kind={uiPreviewKind}
                         title={activeFile.filename}
+                        sourceFilename={activeFile.filename}
                         heightClass="flex-1 min-h-[380px]"
                         onExpand={() => setIsUiPreviewModalOpen(true)}
+                        onPickElementToChat={onSendSelectionToChat}
                       />
                       <UIPreviewModal
                         isOpen={isUiPreviewModalOpen}
@@ -1192,13 +1495,16 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                         kind={uiPreviewKind}
                         lang={activeFile.filename.split('.').pop() || uiPreviewKind}
                         title={`UI Preview Studio · ${activeFile.filename}`}
+                        sourceFilename={activeFile.filename}
                         onSaveToWorkbench={(editedCode) => {
                           onUpdateFileContent(activeFile.id, editedCode);
                           onSaveManualVersion(
                             activeFile.id,
-                            'แก้ไขโค้ดจาก UI Preview Studio'
+                            'แก้ไขโค้ดจาก UI Preview Studio',
+                            editedCode
                           );
                         }}
+                        onPickElementToChat={onSendSelectionToChat}
                         onClose={() => setIsUiPreviewModalOpen(false)}
                       />
                     </div>
@@ -1214,7 +1520,10 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                 if (isMarkdownFile) {
                   return (
                     <div className="mx-auto max-w-3xl w-full p-6">
-                      <MarkdownRenderer content={activeFile.content} />
+                      <MarkdownRenderer
+                        content={activeFile.content}
+                        onPickElementToChat={onSendSelectionToChat}
+                      />
                     </div>
                   );
                 }
@@ -1241,10 +1550,10 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
               })()}
             </div>
           ) : (
-            /* DIFF VIEW MODE */
+            /* DIFF VIEW MODE (Unified + Hunk-by-Hunk Review) */
             <div className="flex flex-1 flex-col min-h-0 overflow-hidden bg-[#080D1A]">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0D1424] px-4 py-2 text-xs shrink-0">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0D1424] px-3.5 py-2 text-xs shrink-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-slate-400">เทียบจาก:</span>
                   <select
                     value={diffComparison?.baseVersion ?? 1}
@@ -1266,9 +1575,38 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                 </div>
 
                 {diffComparison && (
-                  <div className="flex items-center gap-3 font-mono tabular-nums text-xs">
-                    <span className="text-emerald-400">+{diffComparison.diff.addedCount}</span>
-                    <span className="text-rose-400">-{diffComparison.diff.removedCount}</span>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    {diffComparison.hunks.length > 0 && (
+                      <div className="inline-flex items-center rounded-md border border-slate-800 bg-[#0B1120] p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setDiffDisplayMode('unified')}
+                          className={`rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                            diffDisplayMode === 'unified'
+                              ? 'bg-slate-800 text-slate-100'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Unified
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDiffDisplayMode('hunks')}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap tabular-nums ${
+                            diffDisplayMode === 'hunks'
+                              ? 'bg-sky-500/20 text-sky-200'
+                              : 'text-slate-400 hover:text-sky-200'
+                          }`}
+                        >
+                          <ListChecks className="h-3 w-3" />
+                          <span>ทีละท่อน ({diffComparison.hunks.length})</span>
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2 font-mono tabular-nums text-xs">
+                      <span className="text-emerald-400">+{diffComparison.diff.addedCount}</span>
+                      <span className="text-rose-400">-{diffComparison.diff.removedCount}</span>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1282,8 +1620,174 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                     ไม่พบความแตกต่างระหว่างสองเวอร์ชันนี้
                   </p>
                   <p className="mt-1 text-xs text-slate-500 max-w-sm">
-                    เมื่อคุณแก้ไขไฟล์ด้วยมือหรือให้ทีม AI ส่ง patch / overwrite ระบบจะแสดงแถบสีแดงและสีเขียวเปรียบเทียบทีละบรรทัดที่นี่
+                    เมื่อคุณแก้ไขไฟล์ด้วยมือหรือให้ทีม AI ส่ง patch / overwrite ระบบจะแสดงแถบสีแดงและสีเขียวเปรียบเทียบทีละบรรทัดหรือเลือกเก็บทีละท่อนที่นี่
                   </p>
+                </div>
+              ) : diffComparison && diffDisplayMode === 'hunks' ? (
+                <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+                  {/* Hunk Selection Action Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0B1120] px-3.5 py-2 text-xs shrink-0">
+                    <div className="flex items-center gap-2 text-slate-300 tabular-nums">
+                      <span>
+                        เลือกเก็บ{' '}
+                        <strong className="text-emerald-300">{keptHunkIds.size}</strong>/
+                        {diffComparison.hunks.length} ท่อน
+                      </span>
+                      <span className="text-slate-700" aria-hidden="true">
+                        ·
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setKeptHunkIds(new Set(diffComparison.hunks.map((h) => h.id)))
+                        }
+                        className="text-sky-400 hover:text-sky-300 whitespace-nowrap"
+                      >
+                        เก็บทั้งหมด
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setKeptHunkIds(new Set())}
+                        className="text-slate-400 hover:text-rose-300 whitespace-nowrap"
+                      >
+                        ย้อนทั้งหมด
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {hunkSavedToast && (
+                        <span className="text-[11px] text-emerald-300 font-medium">
+                          บันทึกเวอร์ชันเฉพาะท่อนที่เลือกแล้ว
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={keptHunkIds.size === diffComparison.hunks.length}
+                        onClick={() => {
+                          const merged = applySelectedHunks(
+                            diffComparison.hunked,
+                            keptHunkIds
+                          );
+                          onUpdateFileContent(activeFile.id, merged);
+                          onSaveManualVersion(
+                            activeFile.id,
+                            `เลือกเก็บ ${keptHunkIds.size}/${diffComparison.hunks.length} ท่อน (Hunk Review จาก v${diffComparison.baseVersion})`,
+                            merged
+                          );
+                          setHunkSavedToast(true);
+                          window.setTimeout(() => setHunkSavedToast(false), 2400);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>บันทึกเฉพาะท่อนที่เลือก</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Hunk Cards */}
+                  <div className="flex-1 overflow-auto p-3 space-y-3">
+                    {diffComparison.hunks.map((hunk) => {
+                      const isKept = keptHunkIds.has(hunk.id);
+                      return (
+                        <div
+                          key={hunk.id}
+                          className={`rounded-lg border overflow-hidden transition-colors ${
+                            isKept
+                              ? 'border-slate-800 bg-[#0A101E]'
+                              : 'border-rose-500/35 bg-rose-950/15 opacity-75'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0D1424] px-3 py-1.5 text-[11px]">
+                            <div className="flex items-center gap-2 font-mono tabular-nums text-slate-300">
+                              <span className="font-semibold text-sky-300">
+                                Hunk #{hunk.index + 1}
+                              </span>
+                              <span className="text-slate-600" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-slate-400">
+                                L{hunk.oldStartLine} → L{hunk.newStartLine}
+                              </span>
+                              <span className="text-emerald-400">+{hunk.addedCount}</span>
+                              <span className="text-rose-400">-{hunk.removedCount}</span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setKeptHunkIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(hunk.id)) next.delete(hunk.id);
+                                  else next.add(hunk.id);
+                                  return next;
+                                });
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                isKept
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                                  : 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                              }`}
+                            >
+                              {isKept ? (
+                                <>
+                                  <Check className="h-3 w-3" />
+                                  <span>เก็บท่อนนี้</span>
+                                </>
+                              ) : (
+                                <>
+                                  <RotateCcw className="h-3 w-3" />
+                                  <span>ย้อนกลับ (ไม่เอาท่อนนี้)</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+
+                          <div className="overflow-x-auto font-mono text-[12px] leading-[20px]">
+                            {hunk.lines.map((line, lIdx) => (
+                              <div
+                                key={lIdx}
+                                className={`flex min-w-max ${
+                                  line.type === 'added'
+                                    ? isKept
+                                      ? 'bg-emerald-500/15 text-emerald-200'
+                                      : 'bg-slate-900/60 text-slate-500 line-through'
+                                    : line.type === 'removed'
+                                    ? isKept
+                                      ? 'bg-rose-500/15 text-rose-200'
+                                      : 'bg-sky-500/12 text-sky-200'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                <span className="w-9 shrink-0 select-none border-r border-slate-800/70 px-1.5 text-right text-slate-600 tabular-nums">
+                                  {line.oldLineNo ?? ''}
+                                </span>
+                                <span className="w-9 shrink-0 select-none border-r border-slate-800/70 px-1.5 text-right text-slate-600 tabular-nums">
+                                  {line.newLineNo ?? ''}
+                                </span>
+                                <span
+                                  className={`w-5 shrink-0 select-none text-center font-semibold ${
+                                    line.type === 'added'
+                                      ? 'text-emerald-400'
+                                      : line.type === 'removed'
+                                      ? 'text-rose-400'
+                                      : 'text-slate-600'
+                                  }`}
+                                >
+                                  {line.type === 'added'
+                                    ? '+'
+                                    : line.type === 'removed'
+                                    ? '-'
+                                    : ' '}
+                                </span>
+                                <span className="pr-4 whitespace-pre">{line.text}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               ) : (
                 <div className="flex-1 overflow-auto font-mono text-[12.5px] leading-[21px]">

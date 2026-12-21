@@ -10,6 +10,7 @@ import {
   FilePlus2,
   Sparkles,
 } from 'lucide-react';
+import { SelectionSnippet } from '../types';
 import { buildSandboxedSrcDoc, UIPreviewKind } from '../utils/uiPreviewBuilder';
 import { UIPreviewFrame } from './UIPreviewFrame';
 
@@ -19,7 +20,9 @@ interface UIPreviewModalProps {
   kind: UIPreviewKind;
   lang: string;
   title?: string;
+  sourceFilename?: string;
   onSaveToWorkbench?: (code: string, lang: string) => void;
+  onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
   onClose: () => void;
 }
 
@@ -31,7 +34,9 @@ export const UIPreviewModal: React.FC<UIPreviewModalProps> = ({
   kind,
   lang,
   title = 'UI Preview Studio',
+  sourceFilename,
   onSaveToWorkbench,
+  onPickElementToChat,
   onClose,
 }) => {
   const [draftCode, setDraftCode] = useState(initialCode);
@@ -227,7 +232,16 @@ export const UIPreviewModal: React.FC<UIPreviewModalProps> = ({
                 code={liveCode}
                 kind={kind}
                 title={`Live Stage · ${lang || kind}`}
+                sourceFilename={sourceFilename || title}
                 heightClass="h-full"
+                onPickElementToChat={
+                  onPickElementToChat
+                    ? (snippet, instruction) => {
+                        onPickElementToChat(snippet, instruction);
+                        onClose();
+                      }
+                    : undefined
+                }
               />
             </div>
           )}

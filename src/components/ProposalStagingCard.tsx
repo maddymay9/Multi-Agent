@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileDiff,
   Check,
@@ -9,15 +9,21 @@ import {
   GitCompare,
   CheckCircle2,
   XCircle,
+  ListChecks,
 } from 'lucide-react';
 import { PendingFileProposal, ProjectFile } from '../types';
 import { previewProposalContent } from '../utils/fileEngine';
-import { computeLineDiff } from '../utils/diff';
+import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
 
 interface ProposalStagingCardProps {
   proposals: PendingFileProposal[];
   existingFiles: ProjectFile[];
-  onAcceptProposal: (proposalId: string) => void;
+  activeSessionId?: string;
+  onAcceptProposal: (
+    proposalId: string,
+    overrideContent?: string,
+    customSummary?: string
+  ) => void;
   onRejectProposal: (proposalId: string) => void;
   onAcceptAll: () => void;
   onOpenFile: (filename: string, openDiff?: boolean, fileId?: string) => void;
@@ -26,23 +32,46 @@ interface ProposalStagingCardProps {
 const SingleProposalRow: React.FC<{
   proposal: PendingFileProposal;
   existingFiles: ProjectFile[];
-  onAccept: () => void;
+  activeSessionId?: string;
+  onAccept: (overrideContent?: string, customSummary?: string) => void;
   onReject: () => void;
   onOpenFile: (filename: string, openDiff?: boolean, fileId?: string) => void;
-}> = ({ proposal, existingFiles, onAccept, onReject, onOpenFile }) => {
+}> = ({ proposal, existingFiles, activeSessionId, onAccept, onReject, onOpenFile }) => {
   const [expanded, setExpanded] = useState(proposal.status === 'pending');
+  const [reviewMode, setReviewMode] = useState<'unified' | 'hunks'>('unified');
+  const [selectedHunkIds, setSelectedHunkIds] = useState<Set<string>>(new Set());
 
   const diffData = useMemo(() => {
     if (!expanded) return null;
     const { oldContent, proposedContent, isNewFile } = previewProposalContent(
       existingFiles,
-      proposal
+      proposal,
+      activeSessionId
     );
+    const hunked = computeDiffHunks(oldContent, proposedContent, 3);
     return {
       isNewFile,
-      diff: computeLineDiff(oldContent, proposedContent),
+      diff: hunked.diff,
+      hunks: hunked.hunks,
+      hunked,
     };
-  }, [expanded, existingFiles, proposal]);
+  }, [expanded, existingFiles, proposal, activeSessionId]);
+
+  const hunkSig = diffData
+    ? `${proposal.id}:${diffData.hunks.length}:${diffData.diff.addedCount}:${diffData.diff.removedCount}`
+    : '';
+
+  useEffect(() => {
+    if (!diffData) {
+      setSelectedHunkIds(new Set());
+      return;
+    }
+    setSelectedHunkIds(new Set(diffData.hunks.map((h) => h.id)));
+  }, [hunkSig]);
+
+  const canCherryPickHunks = Boolean(
+    diffData && !diffData.isNewFile && diffData.hunks.length > 0
+  );
 
   const actionLabel =
     proposal.action === 'create'
@@ -79,7 +108,7 @@ const SingleProposalRow: React.FC<{
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
           {proposal.status === 'pending' ? (
             <>
               <button
@@ -104,7 +133,7 @@ const SingleProposalRow: React.FC<{
               </button>
               <button
                 type="button"
-                onClick={onAccept}
+                onClick={() => onAccept()}
                 className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400 transition-colors whitespace-nowrap"
               >
                 <Check className="h-3 w-3" />
@@ -150,38 +179,191 @@ const SingleProposalRow: React.FC<{
       )}
 
       {expanded && proposal.status === 'pending' && diffData && (
-        <div className="max-h-64 overflow-auto rounded-md border border-slate-800 bg-[#080D1A] font-mono text-[11.5px] leading-[19px]">
-          {diffData.diff.lines.slice(0, 160).map((line, idx) => (
-            <div
-              key={idx}
-              className={`flex min-w-max ${
-                line.type === 'added'
-                  ? 'bg-emerald-500/15 text-emerald-200'
-                  : line.type === 'removed'
-                  ? 'bg-rose-500/15 text-rose-200'
-                  : 'text-slate-400'
-              }`}
-            >
-              <span className="w-8 shrink-0 select-none border-r border-slate-800/70 px-1.5 text-right text-slate-600 tabular-nums">
-                {line.newLineNo ?? line.oldLineNo ?? ''}
-              </span>
-              <span
-                className={`w-5 shrink-0 select-none text-center font-semibold ${
-                  line.type === 'added'
-                    ? 'text-emerald-400'
-                    : line.type === 'removed'
-                    ? 'text-rose-400'
-                    : 'text-slate-600'
-                }`}
-              >
-                {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
-              </span>
-              <span className="pr-3 whitespace-pre">{line.text}</span>
+        <div className="space-y-2">
+          {/* Unified vs Hunk-by-Hunk Switcher */}
+          {canCherryPickHunks && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="inline-flex items-center rounded-md border border-slate-800 bg-[#080D1A] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setReviewMode('unified')}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                    reviewMode === 'unified'
+                      ? 'bg-slate-800 text-slate-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Unified Diff
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReviewMode('hunks')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap tabular-nums ${
+                    reviewMode === 'hunks'
+                      ? 'bg-sky-500/20 text-sky-200'
+                      : 'text-slate-400 hover:text-sky-200'
+                  }`}
+                >
+                  <ListChecks className="h-3 w-3" />
+                  <span>เลือกทีละท่อน ({diffData.hunks.length})</span>
+                </button>
+              </div>
+
+              {reviewMode === 'hunks' && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedHunkIds(new Set(diffData.hunks.map((h) => h.id)))
+                    }
+                    className="text-sky-400 hover:text-sky-300 whitespace-nowrap"
+                  >
+                    เลือกทั้งหมด
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedHunkIds(new Set())}
+                    className="text-slate-400 hover:text-rose-300 whitespace-nowrap"
+                  >
+                    ล้าง
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedHunkIds.size === 0}
+                    onClick={() => {
+                      const merged = applySelectedHunks(diffData.hunked, selectedHunkIds);
+                      onAccept(
+                        merged,
+                        `${proposal.summary || proposal.filename} (รับ ${selectedHunkIds.size}/${diffData.hunks.length} ท่อน)`
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-40 whitespace-nowrap tabular-nums"
+                  >
+                    <Check className="h-3 w-3" />
+                    <span>
+                      รับเฉพาะที่เลือก ({selectedHunkIds.size}/{diffData.hunks.length})
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
-          ))}
-          {diffData.diff.lines.length > 160 && (
-            <div className="px-3 py-1.5 text-[11px] text-slate-500 border-t border-slate-800">
-              ...แสดงตัวอย่าง 160 บรรทัดแรก (ทั้งหมด {diffData.diff.lines.length} บรรทัด)
+          )}
+
+          {reviewMode === 'hunks' && canCherryPickHunks ? (
+            <div className="max-h-72 overflow-y-auto space-y-2 pr-0.5">
+              {diffData.hunks.map((hunk) => {
+                const checked = selectedHunkIds.has(hunk.id);
+                return (
+                  <div
+                    key={hunk.id}
+                    className={`rounded-md border overflow-hidden ${
+                      checked
+                        ? 'border-slate-800 bg-[#080D1A]'
+                        : 'border-slate-800/70 bg-[#080D1A]/60 opacity-60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0D1424] px-2.5 py-1 text-[11px]">
+                      <label className="flex items-center gap-2 cursor-pointer font-mono tabular-nums text-slate-300 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            setSelectedHunkIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(hunk.id)) next.delete(hunk.id);
+                              else next.add(hunk.id);
+                              return next;
+                            });
+                          }}
+                          className="h-3.5 w-3.5 accent-emerald-500 cursor-pointer shrink-0"
+                        />
+                        <span className="font-semibold text-sky-300">
+                          Hunk #{hunk.index + 1}
+                        </span>
+                        <span className="text-slate-500">
+                          L{hunk.oldStartLine} → L{hunk.newStartLine}
+                        </span>
+                        <span className="text-emerald-400">+{hunk.addedCount}</span>
+                        <span className="text-rose-400">-{hunk.removedCount}</span>
+                      </label>
+                      <span
+                        className={`text-[10.5px] whitespace-nowrap ${
+                          checked ? 'text-emerald-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {checked ? 'จะนำเข้า' : 'ข้ามท่อนนี้'}
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto font-mono text-[11.5px] leading-[19px]">
+                      {hunk.lines.map((line, lIdx) => (
+                        <div
+                          key={lIdx}
+                          className={`flex min-w-max ${
+                            line.type === 'added'
+                              ? 'bg-emerald-500/15 text-emerald-200'
+                              : line.type === 'removed'
+                              ? 'bg-rose-500/15 text-rose-200'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          <span className="w-8 shrink-0 select-none border-r border-slate-800/70 px-1.5 text-right text-slate-600 tabular-nums">
+                            {line.newLineNo ?? line.oldLineNo ?? ''}
+                          </span>
+                          <span
+                            className={`w-5 shrink-0 select-none text-center font-semibold ${
+                              line.type === 'added'
+                                ? 'text-emerald-400'
+                                : line.type === 'removed'
+                                ? 'text-rose-400'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
+                          </span>
+                          <span className="pr-3 whitespace-pre">{line.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="max-h-64 overflow-auto rounded-md border border-slate-800 bg-[#080D1A] font-mono text-[11.5px] leading-[19px]">
+              {diffData.diff.lines.slice(0, 160).map((line, idx) => (
+                <div
+                  key={idx}
+                  className={`flex min-w-max ${
+                    line.type === 'added'
+                      ? 'bg-emerald-500/15 text-emerald-200'
+                      : line.type === 'removed'
+                      ? 'bg-rose-500/15 text-rose-200'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  <span className="w-8 shrink-0 select-none border-r border-slate-800/70 px-1.5 text-right text-slate-600 tabular-nums">
+                    {line.newLineNo ?? line.oldLineNo ?? ''}
+                  </span>
+                  <span
+                    className={`w-5 shrink-0 select-none text-center font-semibold ${
+                      line.type === 'added'
+                        ? 'text-emerald-400'
+                        : line.type === 'removed'
+                        ? 'text-rose-400'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
+                  </span>
+                  <span className="pr-3 whitespace-pre">{line.text}</span>
+                </div>
+              ))}
+              {diffData.diff.lines.length > 160 && (
+                <div className="px-3 py-1.5 text-[11px] text-slate-500 border-t border-slate-800">
+                  ...แสดงตัวอย่าง 160 บรรทัดแรก (ทั้งหมด {diffData.diff.lines.length} บรรทัด)
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -193,6 +375,7 @@ const SingleProposalRow: React.FC<{
 export const ProposalStagingCard: React.FC<ProposalStagingCardProps> = ({
   proposals,
   existingFiles,
+  activeSessionId,
   onAcceptProposal,
   onRejectProposal,
   onAcceptAll,
@@ -204,7 +387,7 @@ export const ProposalStagingCard: React.FC<ProposalStagingCardProps> = ({
     <div className="mt-3 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-semibold text-sky-300">
-          ข้อเสนอการสร้าง/แก้ไขไฟล์ ({proposals.length} รายการ) — ตรวจ Diff ก่อนอนุมัติ
+          ข้อเสนอการสร้าง/แก้ไขไฟล์ ({proposals.length} รายการ) — ตรวจ Diff หรือเลือกทีละท่อนก่อนอนุมัติ
         </span>
         {pendingCount > 1 && (
           <button
@@ -223,7 +406,10 @@ export const ProposalStagingCard: React.FC<ProposalStagingCardProps> = ({
           key={prop.id}
           proposal={prop}
           existingFiles={existingFiles}
-          onAccept={() => onAcceptProposal(prop.id)}
+          activeSessionId={activeSessionId}
+          onAccept={(overrideContent, customSummary) =>
+            onAcceptProposal(prop.id, overrideContent, customSummary)
+          }
           onReject={() => onRejectProposal(prop.id)}
           onOpenFile={onOpenFile}
         />
