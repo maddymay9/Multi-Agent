@@ -177,12 +177,80 @@ function setCors(res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
-function resolveCliCommand(model, clis, prompt) {
+let agyFlagsCache = null;
+
+function probeAgyFlags(agyCmd) {
+  if (!agyCmd) return null;
+  if (agyFlagsCache) return agyFlagsCache;
+  const fallback = {
+    probed: false,
+    promptFlag: '-p',
+    modelFlag: '--model',
+    hasOutputFormat: true,
+    hasEffort: false,
+    detectedFlags: [],
+  };
+  try {
+    const res = spawnSync(agyCmd, ['--help'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      env: { ...process.env, NO_COLOR: '1' },
+    });
+    const raw = `${res.stdout || ''}\n${res.stderr || ''}`.replace(
+      /\x1b\[[0-9;]*[a-zA-Z]/g,
+      ''
+    );
+    const flagMatches = raw.match(/(?:^|[\s,])(--?[a-zA-Z][a-zA-Z0-9-]*)/gm) || [];
+    const flagSet = new Set(
+      flagMatches.map((m) => m.replace(/^[\s,]+/, '').trim())
+    );
+    if (flagSet.size === 0) {
+      agyFlagsCache = fallback;
+      return fallback;
+    }
+
+    const promptFlag = flagSet.has('-p')
+      ? '-p'
+      : flagSet.has('--print')
+      ? '--print'
+      : flagSet.has('--prompt')
+      ? '--prompt'
+      : null;
+    const modelFlag = flagSet.has('--model')
+      ? '--model'
+      : flagSet.has('-m')
+      ? '-m'
+      : null;
+
+    agyFlagsCache = {
+      probed: true,
+      promptFlag,
+      modelFlag,
+      hasOutputFormat: flagSet.has('--output-format'),
+      hasEffort: flagSet.has('--effort'),
+      detectedFlags: Array.from(flagSet).sort(),
+    };
+    console.log('[Bridge] Probed agy --help flags:', {
+      promptFlag: agyFlagsCache.promptFlag,
+      modelFlag: agyFlagsCache.modelFlag,
+      hasOutputFormat: agyFlagsCache.hasOutputFormat,
+      hasEffort: agyFlagsCache.hasEffort,
+    });
+    return agyFlagsCache;
+  } catch {
+    agyFlagsCache = fallback;
+    return fallback;
+  }
+}
+
+function resolveCliCommand(model, clis, prompt, options = {}) {
   const cleanModel = String(model || '').trim();
   const lower = cleanModel.toLowerCase();
+  const effort = String(options.reasoningEffort || '').toLowerCase();
 
   if (lower.startsWith('claude') && clis.claude) {
     return {
+      provider: 'claude',
       cmd: clis.claude,
       args: ['-p', '--model', cleanModel, '--output-format', 'text'],
       useStdin: true,
@@ -190,45 +258,72 @@ function resolveCliCommand(model, clis, prompt) {
   }
   if ((lower.startsWith('gpt') || lower.startsWith('codex')) && clis.codex) {
     return {
+      provider: 'codex',
       cmd: clis.codex,
       args: ['exec', '--skip-git-repo-check', '-'],
       useStdin: true,
     };
   }
   if (clis.agy) {
-    const modelArgs =
-      cleanModel && lower !== 'auto' && lower !== 'default' ? ['-m', cleanModel] : [];
+    const flags = probeAgyFlags(clis.agy);
     const promptBytes = Buffer.byteLength(prompt, 'utf8');
-    // Linux/Android MAX_ARG_STRLEN is 128KB per argv entry — keep direct -p safely under 96KB
-    if (promptBytes <= 96 * 1024) {
-      return {
-        cmd: clis.agy,
-        args: [...modelArgs, '-p', prompt, '--output-format', 'text'],
-        env: { AGY_CLI_NONINTERACTIVE_HEADLESS: 'true' },
-        useStdin: false,
-      };
+    let promptArg = prompt;
+    let tempFile = null;
+
+    // Linux/Android MAX_ARG_STRLEN is 128KB per argv entry — keep direct arg safely under 96KB
+    if (promptBytes > 96 * 1024) {
+      tempFile = path.join(
+        os.tmpdir(),
+        `studio-bridge-prompt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`
+      );
+      fs.writeFileSync(tempFile, prompt, 'utf8');
+      promptArg = `Read the complete prompt and instructions inside the file "${tempFile}" and respond directly to the user following every instruction and output tag format inside it.`;
     }
-    const tempFile = path.join(
-      os.tmpdir(),
-      `studio-bridge-prompt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`
-    );
-    fs.writeFileSync(tempFile, prompt, 'utf8');
+
+    const args = [];
+    const useModel =
+      !options.minimalFlags &&
+      flags.modelFlag &&
+      cleanModel &&
+      lower !== 'auto' &&
+      lower !== 'default';
+    if (useModel) {
+      args.push(flags.modelFlag, cleanModel);
+    }
+
+    if (
+      !options.minimalFlags &&
+      flags.hasEffort &&
+      (effort === 'low' || effort === 'medium' || effort === 'high')
+    ) {
+      args.push('--effort', effort);
+    }
+
+    let useStdin = false;
+    if (flags.promptFlag) {
+      args.push(flags.promptFlag, promptArg);
+    } else {
+      // Ultimate fallback if a binary doesn't declare -p/--print/--prompt
+      useStdin = true;
+    }
+
+    if (!options.minimalFlags && flags.hasOutputFormat) {
+      args.push('--output-format', 'text');
+    }
+
     return {
+      provider: 'agy',
       cmd: clis.agy,
-      args: [
-        ...modelArgs,
-        '-p',
-        `Read the complete prompt and instructions inside the file "${tempFile}" and respond directly to the user following every instruction and output tag format inside it.`,
-        '--output-format',
-        'text',
-      ],
-      env: { AGY_CLI_NONINTERACTIVE_HEADLESS: 'true' },
-      useStdin: false,
+      args,
+      minimalArgs: flags.promptFlag ? [flags.promptFlag, promptArg] : [],
+      env: { AGY_CLI_NONINTERACTIVE_HEADLESS: 'true', NO_COLOR: '1' },
+      useStdin,
       tempFile,
     };
   }
   if (clis.gemini) {
     return {
+      provider: 'gemini',
       cmd: clis.gemini,
       args: cleanModel ? ['-m', cleanModel] : [],
       useStdin: true,
@@ -273,6 +368,19 @@ const server = http.createServer((req, res) => {
 
   const urlPath = (req.url || '').split('?')[0];
 
+  if (req.method === 'GET' && urlPath === '/health') {
+    const clis = detectCLIs();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        clis: summarizeDetected(clis),
+        agyFlags: clis.agy ? probeAgyFlags(clis.agy) : null,
+      })
+    );
+    return;
+  }
+
   if (req.method === 'GET' && (urlPath === '/v1/models' || urlPath === '/models')) {
     const clis = detectCLIs();
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -301,8 +409,9 @@ const server = http.createServer((req, res) => {
       const clis = detectCLIs();
       const model = String(body.model || 'gemini-4-neon');
       const stream = Boolean(body.stream);
+      const reasoningEffort = String(body.reasoning_effort || '').toLowerCase();
       const prompt = flattenMessages(body.messages);
-      const cli = resolveCliCommand(model, clis, prompt);
+      const cli = resolveCliCommand(model, clis, prompt, { reasoningEffort });
 
       if (!cli) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -326,93 +435,75 @@ const server = http.createServer((req, res) => {
         }
       };
 
-      console.log(
-        `[Bridge] -> ${path.basename(cli.cmd)} | model=${model} | stream=${stream} | chars=${prompt.length}${cli.tempFile ? ' (via temp file)' : ''}`
-      );
-      const child = spawn(cli.cmd, cli.args, {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, ...(cli.env || {}) },
-      });
       const created = Math.floor(Date.now() / 1000);
       const completionId = `chatcmpl-local-${Date.now()}`;
       let responseFinished = false;
+      let activeChild = null;
+      let sseHeadersSent = false;
 
       // IMPORTANT: In Node.js v16+, req 'close' fires immediately when the request body ends.
       // Only abort the child when the HTTP *response* closes prematurely before finishing!
       res.on('close', () => {
-        if (!responseFinished && !res.writableEnded && !child.killed) {
-          child.kill('SIGTERM');
+        if (!responseFinished && !res.writableEnded && activeChild && !activeChild.killed) {
+          activeChild.kill('SIGTERM');
           cleanupTempFile();
         }
       });
 
-      child.on('exit', () => {
-        cleanupTempFile();
-      });
+      const isUndefinedFlagError = (stderrText) =>
+        /flags provided but not defined|unknown flag|unknown shorthand flag/i.test(stderrText);
 
-      child.stdin.on('error', () => {
-        // Ignore EPIPE if child exits before consuming stdin
-      });
+      const runAttempt = (argsToRun, isRetry) => {
+        console.log(
+          `[Bridge] -> ${path.basename(cli.cmd)}${isRetry ? ' (minimal-flag retry)' : ''} | model=${model} | stream=${stream} | chars=${prompt.length}${cli.tempFile ? ' (via temp file)' : ''}`
+        );
 
-      if (stream) {
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache, no-transform',
-          Connection: 'keep-alive',
+        const child = spawn(cli.cmd, argsToRun, {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: { ...process.env, ...(cli.env || {}) },
+        });
+        activeChild = child;
+
+        child.stdin.on('error', () => {
+          // Ignore EPIPE if child exits before consuming stdin
         });
 
-        let stderrBuf = '';
-        child.stdout.on('data', (chunk) => {
-          if (responseFinished || res.writableEnded) return;
-          const text = chunk.toString('utf8');
-          if (!text) return;
-          const payload = {
-            id: completionId,
-            object: 'chat.completion.chunk',
-            created,
-            model,
-            choices: [{ index: 0, delta: { content: text }, finish_reason: null }],
-          };
-          res.write(`data: ${JSON.stringify(payload)}\n\n`);
-        });
-
-        child.stderr.on('data', (chunk) => {
-          stderrBuf += chunk.toString('utf8');
-        });
-
-        child.on('error', (err) => {
-          if (responseFinished || res.writableEnded) return;
-          responseFinished = true;
-          console.error(`[Bridge] spawn error (${cli.cmd}):`, err.message);
-          const errChunk = {
-            id: completionId,
-            object: 'chat.completion.chunk',
-            created,
-            model,
-            choices: [
-              {
-                index: 0,
-                delta: { content: `\n\n[CLI spawn error]: ${err.message}` },
-                finish_reason: 'stop',
-              },
-            ],
-          };
-          res.write(`data: ${JSON.stringify(errChunk)}\n\n`);
-          res.write('data: [DONE]\n\n');
-          res.end();
-        });
-
-        child.on('close', (code, signal) => {
-          if (responseFinished || res.writableEnded) return;
-          responseFinished = true;
-          if (code !== 0) {
-            console.error(
-              `[Bridge] <- ${path.basename(cli.cmd)} exited code=${code} signal=${signal} stderr=${stderrBuf.trim().slice(0, 240)}`
-            );
-          } else {
-            console.log(`[Bridge] <- ${path.basename(cli.cmd)} stream OK`);
+        if (stream) {
+          if (!sseHeadersSent) {
+            sseHeadersSent = true;
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              Connection: 'keep-alive',
+            });
           }
-          if (code !== 0 && stderrBuf.trim()) {
+
+          let stderrBuf = '';
+          let sentAnyStdout = false;
+          child.stdout.on('data', (chunk) => {
+            if (responseFinished || res.writableEnded) return;
+            const text = chunk.toString('utf8');
+            if (!text) return;
+            sentAnyStdout = true;
+            const payload = {
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [{ index: 0, delta: { content: text }, finish_reason: null }],
+            };
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          });
+
+          child.stderr.on('data', (chunk) => {
+            stderrBuf += chunk.toString('utf8');
+          });
+
+          child.on('error', (err) => {
+            if (responseFinished || res.writableEnded) return;
+            responseFinished = true;
+            cleanupTempFile();
+            console.error(`[Bridge] spawn error (${cli.cmd}):`, err.message);
             const errChunk = {
               id: completionId,
               object: 'chat.completion.chunk',
@@ -421,86 +512,153 @@ const server = http.createServer((req, res) => {
               choices: [
                 {
                   index: 0,
-                  delta: {
-                    content: `\n\n[CLI exited ${code}${signal ? `/${signal}` : ''}]: ${stderrBuf.trim().slice(0, 400)}`,
-                  },
+                  delta: { content: `\n\n[CLI spawn error]: ${err.message}` },
                   finish_reason: 'stop',
                 },
               ],
             };
             res.write(`data: ${JSON.stringify(errChunk)}\n\n`);
-          } else {
-            const doneChunk = {
-              id: completionId,
-              object: 'chat.completion.chunk',
-              created,
-              model,
-              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-            };
-            res.write(`data: ${JSON.stringify(doneChunk)}\n\n`);
-          }
-          res.write('data: [DONE]\n\n');
-          res.end();
-        });
-      } else {
-        let stdoutBuf = '';
-        let stderrBuf = '';
-        child.stdout.on('data', (chunk) => {
-          stdoutBuf += chunk.toString('utf8');
-        });
-        child.stderr.on('data', (chunk) => {
-          stderrBuf += chunk.toString('utf8');
-        });
-        child.on('error', (err) => {
-          if (responseFinished || res.writableEnded) return;
-          responseFinished = true;
-          console.error(`[Bridge] spawn error (${cli.cmd}):`, err.message);
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: { message: `CLI spawn error: ${err.message}` } }));
-        });
-        child.on('close', (code, signal) => {
-          if (responseFinished || res.writableEnded) return;
-          responseFinished = true;
-          if (code !== 0 && !stdoutBuf.trim()) {
-            console.error(
-              `[Bridge] <- ${path.basename(cli.cmd)} FAILED code=${code} signal=${signal} stderr=${stderrBuf.trim().slice(0, 240)}`
-            );
+            res.write('data: [DONE]\n\n');
+            res.end();
+          });
+
+          child.on('close', (code, signal) => {
+            if (responseFinished || res.writableEnded) return;
+
+            if (
+              !isRetry &&
+              !sentAnyStdout &&
+              code !== 0 &&
+              cli.provider === 'agy' &&
+              cli.minimalArgs &&
+              isUndefinedFlagError(stderrBuf)
+            ) {
+              console.warn(
+                `[Bridge] agy rejected optional flag; retrying with minimal flags...`
+              );
+              runAttempt(cli.minimalArgs, true);
+              return;
+            }
+
+            responseFinished = true;
+            cleanupTempFile();
+            if (code !== 0) {
+              console.error(
+                `[Bridge] <- ${path.basename(cli.cmd)} exited code=${code} signal=${signal} stderr=${stderrBuf.trim().slice(0, 240)}`
+              );
+            } else {
+              console.log(`[Bridge] <- ${path.basename(cli.cmd)} stream OK`);
+            }
+            if (code !== 0 && stderrBuf.trim()) {
+              const errChunk = {
+                id: completionId,
+                object: 'chat.completion.chunk',
+                created,
+                model,
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      content: `\n\n[CLI exited ${code}${signal ? `/${signal}` : ''}]: ${stderrBuf.trim().slice(0, 400)}`,
+                    },
+                    finish_reason: 'stop',
+                  },
+                ],
+              };
+              res.write(`data: ${JSON.stringify(errChunk)}\n\n`);
+            } else {
+              const doneChunk = {
+                id: completionId,
+                object: 'chat.completion.chunk',
+                created,
+                model,
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              };
+              res.write(`data: ${JSON.stringify(doneChunk)}\n\n`);
+            }
+            res.write('data: [DONE]\n\n');
+            res.end();
+          });
+        } else {
+          let stdoutBuf = '';
+          let stderrBuf = '';
+          child.stdout.on('data', (chunk) => {
+            stdoutBuf += chunk.toString('utf8');
+          });
+          child.stderr.on('data', (chunk) => {
+            stderrBuf += chunk.toString('utf8');
+          });
+          child.on('error', (err) => {
+            if (responseFinished || res.writableEnded) return;
+            responseFinished = true;
+            cleanupTempFile();
+            console.error(`[Bridge] spawn error (${cli.cmd}):`, err.message);
             res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: `CLI spawn error: ${err.message}` } }));
+          });
+          child.on('close', (code, signal) => {
+            if (responseFinished || res.writableEnded) return;
+
+            if (
+              !isRetry &&
+              !stdoutBuf.trim() &&
+              code !== 0 &&
+              cli.provider === 'agy' &&
+              cli.minimalArgs &&
+              isUndefinedFlagError(stderrBuf)
+            ) {
+              console.warn(
+                `[Bridge] agy rejected optional flag; retrying with minimal flags...`
+              );
+              runAttempt(cli.minimalArgs, true);
+              return;
+            }
+
+            responseFinished = true;
+            cleanupTempFile();
+            if (code !== 0 && !stdoutBuf.trim()) {
+              console.error(
+                `[Bridge] <- ${path.basename(cli.cmd)} FAILED code=${code} signal=${signal} stderr=${stderrBuf.trim().slice(0, 240)}`
+              );
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  error: {
+                    message:
+                      stderrBuf.trim().slice(0, 400) ||
+                      `CLI exited with code ${code}${signal ? ` (signal ${signal})` : ''}`,
+                  },
+                })
+              );
+              return;
+            }
+            console.log(`[Bridge] <- ${path.basename(cli.cmd)} OK (${stdoutBuf.trim().length} chars)`);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(
               JSON.stringify({
-                error: {
-                  message:
-                    stderrBuf.trim().slice(0, 400) ||
-                    `CLI exited with code ${code}${signal ? ` (signal ${signal})` : ''}`,
-                },
+                id: completionId,
+                object: 'chat.completion',
+                created,
+                model,
+                choices: [
+                  {
+                    index: 0,
+                    message: { role: 'assistant', content: stdoutBuf.trim() },
+                    finish_reason: 'stop',
+                  },
+                ],
               })
             );
-            return;
-          }
-          console.log(`[Bridge] <- ${path.basename(cli.cmd)} OK (${stdoutBuf.trim().length} chars)`);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              id: completionId,
-              object: 'chat.completion',
-              created,
-              model,
-              choices: [
-                {
-                  index: 0,
-                  message: { role: 'assistant', content: stdoutBuf.trim() },
-                  finish_reason: 'stop',
-                },
-              ],
-            })
-          );
-        });
-      }
+          });
+        }
 
-      if (cli.useStdin) {
-        child.stdin.write(prompt);
-      }
-      child.stdin.end();
+        if (cli.useStdin) {
+          child.stdin.write(prompt);
+        }
+        child.stdin.end();
+      };
+
+      runAttempt(cli.args, false);
     });
     return;
   }
@@ -514,11 +672,14 @@ server.listen(PORT, HOST, () => {
   const summary = summarizeDetected(clis);
   console.log(`\n🚀 Multi-Agent Studio Standalone CLI Bridge running on http://${HOST}:${PORT}/v1`);
   console.log(`   Detected CLIs:`, summary);
+  if (clis.agy) {
+    probeAgyFlags(clis.agy);
+  }
   if (!summary.gemini && !summary.claude && !summary.codex && !summary.agy) {
     console.log(`   ⚠️  No AI CLI installed yet! Install one first, e.g.:`);
-    console.log(`      npm install -g @google/gemini-cli    (then run: gemini)`);
     console.log(`      npm install -g @anthropic-ai/claude-code   (then run: claude)`);
   }
+  console.log(`   Health check: http://${HOST}:${PORT}/health`);
   console.log(`   Same Android phone (Chrome + Direct Stream ON): use http://${HOST}:${PORT}/v1 directly!`);
   console.log(`   Termux HTTPS Tunnel (2nd session): cloudflared tunnel --url http://${HOST}:${PORT}`);
   console.log(`   PC/Linux/Mac only (Tailscale CLI): tailscale serve --bg http://${HOST}:${PORT}\n`);
