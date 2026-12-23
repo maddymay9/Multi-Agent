@@ -36,6 +36,7 @@ import {
   BellRing,
   Brain,
 } from 'lucide-react';
+import { APP_VERSION } from '../data/changelog';
 
 interface HandbookModalProps {
   isOpen: boolean;
@@ -77,7 +78,7 @@ const TOPICS: TopicMeta[] = [
     shortLabel: 'โหมด',
     icon: <Sliders className="h-3.5 w-3.5" />,
     keywords:
-      'workshop phase brainstorm critique blueprint production xml stream roundtable auto-intent auto-debate mention direct stream thinking effort ย่อความจำ ต่อเนียน',
+      'workshop phase brainstorm critique blueprint production xml stream roundtable auto-intent auto-debate mention direct stream thinking effort ย่อความจำ auto-compact bible conflict ชนกัน pipeline checkpoint builder สร้างสูตร ส่งไม้ต่อ handoff activity log sub-batch playtest วางข้างแชท ต่อเนียน',
   },
   {
     id: 'cli-bridge',
@@ -100,7 +101,7 @@ const TOPICS: TopicMeta[] = [
     shortLabel: 'Skills',
     icon: <Sparkles className="h-3.5 w-3.5" />,
     keywords:
-      'skills slash web-search google search grounding mermaid svg diagram meeting minutes reply quote ui preview html react bible-curator เซ็ตสกิล ประจำแชท',
+      'skills slash web-search google search grounding mermaid svg diagram meeting minutes reply quote ui preview html react style inspector ปรับสไตล์ cross-chat diff เทียบ diff ข้ามแชท bible-curator เซ็ตสกิล ประจำแชท',
   },
   {
     id: 'cookbook',
@@ -115,7 +116,7 @@ const TOPICS: TopicMeta[] = [
     shortLabel: 'PWA',
     icon: <Smartphone className="h-3.5 w-3.5" />,
     keywords:
-      'pwa install แอป มือถือ android ios safari vercel github deploy gemini_api_key backup notification แจ้งเตือน เสียง',
+      'pwa install แอป มือถือ android ios safari vercel github deploy gemini_api_key backup notification แจ้งเตือน เสียงแยกเหตุการณ์ ราคา token cost 1m usage',
   },
 ];
 
@@ -137,19 +138,19 @@ const ZONE_DETAILS: Record<
     color: 'text-sky-300',
     highlights: [
       { label: 'Team Presets', desc: 'สลับทีมหรือกดดินสอเพื่อปรับตัวละคร/โมเดลรายคน' },
-      { label: 'ตลับ API ด่วน', desc: 'สลับ Flash / Pro / Proxy ได้ใน 1 คลิก + ตั้ง Auto-Fallback' },
-      { label: 'Backup & PWA', desc: 'สำรองข้อมูลเข้ารหัส AES-256 ย้ายเครื่อง และติดตั้งเป็นแอป' },
+      { label: 'ตลับ API & ตั้งค่าสตูดิโอ', desc: 'ศูนย์ตั้งค่า 6 หมวด (ธีม, AI, เสียง, ไฟล์, ระบบ) + สลับตลับ API ด่วน' },
+      { label: 'Update Log v3.3.0 & Backup', desc: 'เช็กประวัติอัปเดตแยก Phase + เช็กลิสต์วิธีเทส พร้อม Backup AES-256' },
     ],
     action: { label: 'เปิดตั้งค่าตลับ API', id: 'api' },
   },
   header: {
-    title: 'แถบบนแชท · ควบคุมบรรยากาศ & เฟสงาน',
-    subtitle: 'สลับเฟส Workshop, ธีม 6 แบบ, Focus Mode และ Project Bible',
+    title: 'แถบบนแชท · โฟกัสงาน & เฟสการประชุม',
+    subtitle: 'แถบหัวแชทโล่งขึ้น ย้ายตั้งค่าทั้งหมดไปศูนย์ตั้งค่า 6 หมวด เหลือเฉพาะปุ่มทำงานหลัก',
     color: 'text-violet-300',
     highlights: [
       { label: 'Focus Mode', desc: 'กดย่อแถบเสริมทั้งหมดให้เหลือพื้นที่อ่านแชทโล่งเต็มตา' },
-      { label: '6 ธีม & ฟอนต์', desc: 'Midnight / Paper Light / Nord / Tokyo / Espresso / Forest' },
-      { label: 'Project Bible', desc: 'ปักหมุดกฎเหล็กและข้อสรุปให้ทีมจำข้ามแชทและข้าม Branch' },
+      { label: 'Project Bible & History', desc: 'ปักหมุดกฎเหล็กข้ามแชท และสลับประวัติแชทแบบ Branch Tree' },
+      { label: 'เมนู ... เพิ่มเติม', desc: 'รวม Meeting Minutes, Export, คลังสกิล, ตั้งค่าสตูดิโอ และ Update Log' },
     ],
     action: { label: 'เปิด Project Bible', id: 'bible' },
   },
@@ -349,9 +350,14 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
               <BookOpen className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-semibold text-slate-100 truncate">
-                Studio Command Guide
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm sm:text-base font-semibold text-slate-100 truncate">
+                  Studio Command Guide
+                </h2>
+                <span className="font-mono text-[11px] font-semibold text-sky-300 tabular-nums shrink-0">
+                  {APP_VERSION}
+                </span>
+              </div>
               <p className="text-[11.5px] text-slate-400 truncate">
                 คู่มือแบบภาพกดโต้ตอบได้ · แตะส่วนที่สงสัยเพื่อดูวิธีใช้และเปิดใช้งานทันที
               </p>
@@ -1204,12 +1210,38 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
               <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-100">
-                    ตรวจแก้ทีละท่อน (Hunk Diff) &amp; ภารกิจ Auto
+                    ตรวจแก้ทีละท่อน + พรีวิว UI ก่อนรับ Patch &amp; ภารกิจ Auto
                   </span>
                   <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
                 </div>
                 <p className="text-[11.5px] text-slate-400 leading-snug">
-                  เลือก <strong className="text-emerald-300">ทีละท่อน</strong> ได้ทั้งในการ์ดข้อเสนอแก้ไฟล์และหน้า Diff ของ Workbench เพื่อรับเฉพาะส่วนที่ถูกใจ และกด <strong className="text-violet-300">ภารกิจ Auto</strong> ข้างช่องแชทเพื่อรันหลายขั้นต่อเนื่องพร้อม <strong className="text-amber-300">หยุดรออนุมัติทีละขั้น</strong>
+                  เลือก <strong className="text-emerald-300">ทีละท่อน</strong> และกด <strong className="text-emerald-300">พรีวิว UI ก่อนรับ</strong> (เทียบก่อน/หลังสด) ในการ์ดข้อเสนอแก้ไฟล์ได้ทันที พร้อมตัวจับ <strong className="text-rose-300">Runtime Error → ส่งให้ทีมแก้อัตโนมัติ</strong> ในหน้าพรีวิว
+                </p>
+              </div>
+
+              {/* Preview 9: Playtest Simulator Sandbox & Voice Director Mode */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-100">
+                    Playtest Sandbox &amp; Voice Director (สั่งด้วยเสียง / ฟัง Podcast)
+                  </span>
+                  <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                </div>
+                <p className="text-[11.5px] text-slate-400 leading-snug">
+                  กดปุ่ม <strong className="text-emerald-300">Playtest</strong> เพื่อจำลองลองเล่นการ์ด SillyTavern/กฎเกม/นิยายสด ติดแท็กจุดที่หลุดบทแล้วส่งให้ทีมแก้ทันที หรือกด <strong className="text-emerald-300">ไมค์</strong> พูดภาษาไทยสั่งงานและเปิด <strong className="text-violet-300">ฟัง Podcast</strong> ให้ทีมอ่านออกเสียงแยกโทนแต่ละตัวละคร
+                </p>
+              </div>
+
+              {/* Preview 10: Activity Timeline, Handoff, Custom Pipeline, Cross-Chat Diff & Style Inspector */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-100">
+                    Activity Timeline + ส่งไม้ต่อ, Custom Pipeline, เทียบ Diff ข้ามแชท &amp; Style Inspector
+                  </span>
+                  <Layers className="h-3.5 w-3.5 text-sky-400" />
+                </div>
+                <p className="text-[11.5px] text-slate-400 leading-snug">
+                  ดูแถบ <strong className="text-sky-300">อ่าน/แก้ไฟล์ X ไฟล์ &gt;</strong> แบบพับกางได้พร้อมการ์ด <strong className="text-amber-300">ส่งไม้ต่อให้คนถัดไป</strong>, สร้างสูตร <strong className="text-violet-300">ภารกิจ Auto</strong> เองพร้อมกำหนดคนนำ/สกิลประจำขั้น, กด <strong className="text-emerald-300">เทียบ Diff</strong> จากหมวดแชทอื่นในทีม และกด <strong className="text-sky-300">ปรับสไตล์</strong> สดๆ บน Element ที่จิ้มเลือกใน UI Preview
                 </p>
               </div>
             </div>
@@ -1250,11 +1282,20 @@ export const HandbookModal: React.FC<HandbookModalProps> = ({
                 },
                 {
                   id: 'recipe-4',
-                  title: 'สูตรที่ 4 · รันภารกิจ Auto + จิ้มแก้ UI สด + เลือกอนุมัติ Diff ทีละท่อน',
+                  title: 'สูตรที่ 4 · รันภารกิจ Auto + จิ้มแก้ UI สด + พรีวิว Patch ก่อนอนุมัติ',
                   steps: [
                     'กดปุ่ม "ภารกิจ Auto" เลือกสูตร UI Craft หรือ Build & Polish พร้อมเปิด "หยุดรออนุมัติทีละขั้น"',
-                    'เมื่อทีมสร้างโค้ดลงไฟล์เฉพาะแชทนี้แล้ว กดเปิด "พรีวิว UI" -> "เลือกจุด UI" แล้วคลิกส่วนที่อยากปรับ',
-                    'พิมพ์คำสั่งสั้นๆ กด "สั่งแก้จุดนี้" จากนั้นตรวจในการ์ด Proposal แบบ "เลือกทีละท่อน" แล้วรับเฉพาะท่อนที่ใช่',
+                    'เปิด "พรีวิว UI" -> ถ้ามีบั๊กกด "ส่ง Error ให้ทีมแก้อัตโนมัติ" หรือกด "เลือกจุด UI" จิ้มส่วนที่อยากปรับ',
+                    'ในการ์ด Proposal กด "พรีวิว UI ก่อนรับ" เทียบก่อน/หลัง หรือเลือก "ทีละท่อน" แล้วกด Accept เฉพาะส่วนที่ใช่',
+                  ],
+                },
+                {
+                  id: 'recipe-5',
+                  title: 'สูตรที่ 5 · ทดสอบการ์ด SillyTavern / กฎเกมสดใน Playtest แล้วให้ทีมปรับจูน',
+                  steps: [
+                    'กดปุ่ม "Playtest" เหนือช่องแชท -> เลือกไฟล์ JSON การ์ดหรือกดดึงการ์ด JSON อัตโนมัติ + ติ๊ก Project Bible',
+                    'ลองพิมพ์เล่น 2–4 เทิร์น แล้วกดติดแท็ก "หลุดบท/OOC" หรือ "กฎไม่ทำงาน" บนเทิร์นที่มีปัญหา',
+                    'พิมพ์โน้ตสั้นๆ แล้วกด "ส่งผลให้ทีมแก้สด" เพื่อส่งบันทึกการเล่นกลับเข้าห้องประชุมให้ทีมปรับแก้ไฟล์ทันที',
                   ],
                 },
               ].map((recipe) => (

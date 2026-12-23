@@ -1,17 +1,14 @@
-import { PipelinePresetId, PipelineStage } from '../types';
+import { CustomPipelinePreset, PipelinePresetId, PipelineStage } from '../types';
 
-export interface PipelinePresetTemplate {
-  id: PipelinePresetId;
-  name: string;
-  description: string;
-  stages: Array<Omit<PipelineStage, 'status'>>;
-}
+export type PipelinePresetTemplate = CustomPipelinePreset;
 
-export const PIPELINE_PRESETS: PipelinePresetTemplate[] = [
+export const PIPELINE_PRESETS: CustomPipelinePreset[] = [
   {
     id: 'build-polish',
     name: 'สร้างและขัดเกลา (3 ขั้น)',
     description: 'วางแผน Blueprint → ลงมือเขียนไฟล์/โค้ด → ตรวจจับจุดบกพร่องและปรับแก้',
+    isBuiltIn: true,
+    defaultPauseAfterEachStage: true,
     stages: [
       {
         id: 'bp-plan',
@@ -19,7 +16,7 @@ export const PIPELINE_PRESETS: PipelinePresetTemplate[] = [
         shortLabel: 'วางแผน',
         phase: 'blueprint',
         directive:
-          'ขั้นที่ 1/3 (วางแผน & Blueprint): สรุปโครงสร้างระบบ ไฟล์ที่ต้องสร้าง/แก้ไข และเกณฑ์ความสำเร็จให้ชัดกระชับก่อนลงมือทำ',
+          'ขั้นที่ 1/3 (วางแผน & Blueprint): สรุปโครงสร้างระบบ ไฟล์ที่ต้องสร้าง/แก้ไข แบ่ง Sub-batch งานย่อย และเกณฑ์ความสำเร็จให้ชัดกระชับก่อนลงมือทำ',
       },
       {
         id: 'bp-build',
@@ -43,6 +40,8 @@ export const PIPELINE_PRESETS: PipelinePresetTemplate[] = [
     id: 'full-workshop',
     name: 'Workshop เต็มระบบ (4 ขั้น)',
     description: 'แตกไอเดีย → จับผิด Stress-Test → ล็อก Blueprint → ลงมือผลิต',
+    isBuiltIn: true,
+    defaultPauseAfterEachStage: true,
     stages: [
       {
         id: 'fw-brainstorm',
@@ -66,7 +65,7 @@ export const PIPELINE_PRESETS: PipelinePresetTemplate[] = [
         shortLabel: 'Blueprint',
         phase: 'blueprint',
         directive:
-          'ขั้นที่ 3/4 (Blueprint): แปลงแนวทางที่คัดแล้วเป็นโครงสร้าง spec / architecture / รายการไฟล์ที่ชัดเจน',
+          'ขั้นที่ 3/4 (Blueprint): แปลงแนวทางที่คัดแล้วเป็นโครงสร้าง spec / architecture / รายการไฟล์และแบ่ง Sub-batch ให้ชัดเจน',
       },
       {
         id: 'fw-produce',
@@ -82,6 +81,8 @@ export const PIPELINE_PRESETS: PipelinePresetTemplate[] = [
     id: 'ui-craft',
     name: 'ออกแบบ UI & รีวิว (3 ขั้น)',
     description: 'ออกแบบ Layout & Hierarchy → สร้าง HTML/React Prototype → ตรวจความสวยงาม',
+    isBuiltIn: true,
+    defaultPauseAfterEachStage: true,
     stages: [
       {
         id: 'ui-arch',
@@ -111,8 +112,22 @@ export const PIPELINE_PRESETS: PipelinePresetTemplate[] = [
   },
 ];
 
-export function buildPipelineStages(presetId: PipelinePresetId): PipelineStage[] {
-  const preset =
-    PIPELINE_PRESETS.find((p) => p.id === presetId) || PIPELINE_PRESETS[0];
+export function getAllPipelinePresets(customPresets: CustomPipelinePreset[] = []): CustomPipelinePreset[] {
+  const byId = new Map<string, CustomPipelinePreset>();
+  for (const p of PIPELINE_PRESETS) byId.set(p.id, p);
+  for (const c of customPresets) {
+    if (c && c.id && c.name && Array.isArray(c.stages) && c.stages.length > 0) {
+      byId.set(c.id, c);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+export function buildPipelineStages(
+  presetId: PipelinePresetId,
+  customPresets: CustomPipelinePreset[] = []
+): PipelineStage[] {
+  const all = getAllPipelinePresets(customPresets);
+  const preset = all.find((p) => p.id === presetId) || PIPELINE_PRESETS[0];
   return preset.stages.map((s) => ({ ...s, status: 'pending' }));
 }

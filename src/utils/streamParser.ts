@@ -1,4 +1,6 @@
 import {
+  AgentSubBatchItem,
+  AgentWorkReport,
   AIBibleUpsert,
   AIFileOperation,
   AIMessageItem,
@@ -14,6 +16,7 @@ export interface ParsedStreamState {
   fileOps: AIFileOperation[];
   decisions: DecisionCardData[];
   bibleUpserts: AIBibleUpsert[];
+  workReport?: AgentWorkReport;
   hasStructuredTags: boolean;
 }
 
@@ -94,6 +97,7 @@ function stripNonChatStructuredBlocks(text: string, isComplete: boolean): string
     .replace(/<decision[\s\S]*?<\/decision>/gi, '')
     .replace(/<file_op[\s\S]*?<\/file_op>/gi, '')
     .replace(/<bible_upsert[\s\S]*?<\/bible_upsert>/gi, '')
+    .replace(/<work_status[\s\S]*?<\/work_status>/gi, '')
     .replace(/<\/?(?:message|speaker|agent|turn)[^>]*>/gi, '');
 
   if (!isComplete) {
@@ -101,9 +105,58 @@ function stripNonChatStructuredBlocks(text: string, isComplete: boolean): string
       .replace(/<file_op[\s\S]*$/i, '')
       .replace(/<decision[\s\S]*$/i, '')
       .replace(/<bible_upsert[\s\S]*$/i, '')
+      .replace(/<work_status[\s\S]*$/i, '')
       .replace(/<(?:\/?(?:message|speaker|agent|turn)?)?$/i, '');
   }
   return clean;
+}
+
+function parseWorkReportBlock(raw: string): AgentWorkReport | undefined {
+  const match = raw.match(/<work_status([^>]*)>([\s\S]*?)<\/work_status>/i);
+  if (!match) return undefined;
+  const attrs = parseAttributes(match[1] || '');
+  const inner = match[2] || '';
+
+  const batches: AgentSubBatchItem[] = [];
+  const batchRegex = /<batch([^>]*)>([\s\S]*?)<\/batch>/gi;
+  let bMatch: RegExpExecArray | null;
+  let idx = 0;
+  while ((bMatch = batchRegex.exec(inner)) !== null) {
+    const bAttrs = parseAttributes(bMatch[1] || '');
+    const title = (bMatch[2] || bAttrs.title || '').trim();
+    if (!title) continue;
+    const rawStatus = (bAttrs.status || 'pending').toLowerCase();
+    const status: 'done' | 'running' | 'pending' =
+      rawStatus === 'done' || rawStatus === 'completed'
+        ? 'done'
+        : rawStatus === 'running' || rawStatus === 'active' || rawStatus === 'in_progress'
+        ? 'running'
+        : 'pending';
+    batches.push({
+      id: `batch-${idx++}`,
+      title: title.slice(0, 140),
+      owner: bAttrs.owner || undefined,
+      status,
+      note: bAttrs.note || undefined,
+    });
+  }
+
+  const currentOwner = attrs.owner || attrs.current_owner || undefined;
+  const currentTask = attrs.current || attrs.task || undefined;
+  const nextOwner = attrs.next_owner || attrs.handoff_to || undefined;
+  const nextTask = attrs.next || attrs.next_task || undefined;
+
+  if (!currentOwner && !currentTask && !nextOwner && !nextTask && batches.length === 0) {
+    return undefined;
+  }
+
+  return {
+    currentOwner,
+    currentTask,
+    nextOwner,
+    nextTask,
+    batches: batches.length > 0 ? batches : undefined,
+  };
 }
 
 function normalizeBibleCategory(raw: string): BibleCategory {
@@ -445,6 +498,7 @@ export function parseStreamingOutput(
   const decisions = parseDecisionBlocks(rawText);
   const fileOps = parseFileOpBlocks(rawText);
   const bibleUpserts = parseBibleUpsertBlocks(rawText);
+  const workReport = parseWorkReportBlock(rawText);
 
   const tryExpandSingleMergedBubble = (
     msgs: Array<AIMessageItem & { isStreaming: boolean }>
@@ -556,6 +610,7 @@ export function parseStreamingOutput(
       fileOps,
       decisions,
       bibleUpserts,
+      workReport,
       hasStructuredTags: true,
     };
   }
@@ -564,7 +619,7 @@ export function parseStreamingOutput(
   if (isComplete) {
     const legacy = tryParseLegacyJson(rawText);
     if (legacy) {
-      return { ...legacy, bibleUpserts };
+      return { ...legacy, bibleUpserts, workReport };
     }
   }
 
@@ -586,6 +641,7 @@ export function parseStreamingOutput(
     fileOps,
     decisions,
     bibleUpserts,
+    workReport,
     hasStructuredTags: false,
   };
 }

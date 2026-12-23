@@ -3,6 +3,8 @@ import {
   ApiSettings,
   ApiUsageRecord,
   ChatMessage,
+  CustomPipelinePreset,
+  NotificationToneId,
   ReasoningEffort,
   SkillItem,
   SkillPreset,
@@ -26,6 +28,7 @@ const STORAGE_KEYS = {
   SKILL_PRESETS: 'ma_studio_skill_presets_v1',
   UI_PREFS: 'ma_studio_ui_prefs_v1',
   USAGE_RECORDS: 'ma_studio_usage_records_v1',
+  CUSTOM_PIPELINES: 'ma_studio_custom_pipelines_v1',
 };
 
 export const BUILTIN_SKILL_PRESETS: SkillPreset[] = [
@@ -459,6 +462,10 @@ export function loadUiPrefs(): UiPreferences {
             ? Math.min(Math.max(Math.round(parsed.notifyVolume), 0), 100)
             : 70,
         notifySoundWhenFocused: Boolean(parsed.notifySoundWhenFocused),
+        notifyBannerWhenFocused:
+          parsed.notifyBannerWhenFocused === undefined
+            ? true
+            : Boolean(parsed.notifyBannerWhenFocused),
         notifyEvents: {
           teamReply:
             parsed.notifyEvents?.teamReply === undefined
@@ -477,6 +484,51 @@ export function loadUiPrefs(): UiPreferences {
               ? true
               : Boolean(parsed.notifyEvents.meetingMinutes),
         },
+        notifyEventTones:
+          parsed.notifyEventTones && typeof parsed.notifyEventTones === 'object'
+            ? Object.fromEntries(
+                Object.entries(parsed.notifyEventTones).filter(
+                  ([, v]) =>
+                    typeof v === 'string' && (VALID_TONES as readonly string[]).includes(v)
+                )
+              ) as Partial<Record<'teamReply' | 'fileUpdate' | 'autoDebateDone' | 'meetingMinutes', NotificationToneId>>
+            : undefined,
+        defaultVoiceLang:
+          parsed.defaultVoiceLang === 'en-US' || parsed.defaultVoiceLang === 'th-TH'
+            ? parsed.defaultVoiceLang
+            : undefined,
+        defaultPodcastSpeed:
+          typeof parsed.defaultPodcastSpeed === 'number' && !Number.isNaN(parsed.defaultPodcastSpeed)
+            ? parsed.defaultPodcastSpeed
+            : undefined,
+        defaultPodcastAutoRead:
+          parsed.defaultPodcastAutoRead === undefined
+            ? undefined
+            : Boolean(parsed.defaultPodcastAutoRead),
+        defaultFileScope:
+          parsed.defaultFileScope === 'chat' || parsed.defaultFileScope === 'shared'
+            ? parsed.defaultFileScope
+            : undefined,
+        defaultEngineMode:
+          parsed.defaultEngineMode === 'xml-stream' || parsed.defaultEngineMode === 'roundtable'
+            ? parsed.defaultEngineMode
+            : undefined,
+        defaultFileIntentMode:
+          parsed.defaultFileIntentMode === 'auto' ||
+          parsed.defaultFileIntentMode === 'chat-only' ||
+          parsed.defaultFileIntentMode === 'auto-apply'
+            ? parsed.defaultFileIntentMode
+            : undefined,
+        autoCompactMemory:
+          parsed.autoCompactMemory === undefined ? undefined : Boolean(parsed.autoCompactMemory),
+        autoCompactThreshold:
+          typeof parsed.autoCompactThreshold === 'number' && parsed.autoCompactThreshold >= 10
+            ? parsed.autoCompactThreshold
+            : undefined,
+        autoCompactSyncBible:
+          parsed.autoCompactSyncBible === undefined
+            ? undefined
+            : Boolean(parsed.autoCompactSyncBible),
       };
     }
   } catch {
@@ -708,3 +760,65 @@ export function mergeBackupIntoCurrent(
     skills: Array.from(skillMap.values()),
   };
 }
+
+const UPDATE_LOG_SEEN_KEY = 'ma_studio_last_seen_version_v1';
+const UPDATE_LOG_QA_KEY = 'ma_studio_tested_qa_ids_v1';
+
+export function loadLastSeenAppVersion(): string | null {
+  try {
+    return localStorage.getItem(UPDATE_LOG_SEEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastSeenAppVersion(version: string): void {
+  try {
+    localStorage.setItem(UPDATE_LOG_SEEN_KEY, version);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadTestedQaIds(): string[] {
+  try {
+    const raw = localStorage.getItem(UPDATE_LOG_QA_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveTestedQaIds(ids: string[]): void {
+  try {
+    localStorage.setItem(UPDATE_LOG_QA_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCustomPipelines(): CustomPipelinePreset[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.CUSTOM_PIPELINES);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is CustomPipelinePreset =>
+        Boolean(p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.stages) && p.stages.length > 0)
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomPipelines(presets: CustomPipelinePreset[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.CUSTOM_PIPELINES, JSON.stringify(presets));
+  } catch {
+    // ignore
+  }
+}
+

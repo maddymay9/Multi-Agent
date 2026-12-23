@@ -11,7 +11,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { SelectionSnippet } from '../types';
-import { buildSandboxedSrcDoc, UIPreviewKind } from '../utils/uiPreviewBuilder';
+import {
+  buildSandboxedSrcDoc,
+  PreviewBundleFile,
+  UIPreviewKind,
+} from '../utils/uiPreviewBuilder';
 import { UIPreviewFrame } from './UIPreviewFrame';
 
 interface UIPreviewModalProps {
@@ -21,6 +25,7 @@ interface UIPreviewModalProps {
   lang: string;
   title?: string;
   sourceFilename?: string;
+  projectFiles?: PreviewBundleFile[];
   onSaveToWorkbench?: (code: string, lang: string) => void;
   onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
   onClose: () => void;
@@ -35,6 +40,7 @@ export const UIPreviewModal: React.FC<UIPreviewModalProps> = ({
   lang,
   title = 'UI Preview Studio',
   sourceFilename,
+  projectFiles,
   onSaveToWorkbench,
   onPickElementToChat,
   onClose,
@@ -71,7 +77,11 @@ export const UIPreviewModal: React.FC<UIPreviewModalProps> = ({
   };
 
   const handleDownloadHtml = () => {
-    const htmlContent = buildSandboxedSrcDoc(kind, draftCode, 'dark');
+    const htmlContent = buildSandboxedSrcDoc(kind, draftCode, 'dark', {
+      entryFilename: sourceFilename || title,
+      projectFiles,
+      enableBundling: true,
+    });
     const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -233,6 +243,7 @@ export const UIPreviewModal: React.FC<UIPreviewModalProps> = ({
                 kind={kind}
                 title={`Live Stage · ${lang || kind}`}
                 sourceFilename={sourceFilename || title}
+                projectFiles={projectFiles}
                 heightClass="h-full"
                 onPickElementToChat={
                   onPickElementToChat

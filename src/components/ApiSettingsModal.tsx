@@ -18,6 +18,7 @@ import {
   Globe,
   Brain,
   Terminal,
+  DollarSign,
 } from 'lucide-react';
 import {
   ApiPreset,
@@ -31,6 +32,7 @@ import {
   syncBackendModels,
   testBackendConnection,
 } from '../services/geminiService';
+import { QUICK_PRICING_TEMPLATES } from '../utils/pricing';
 
 interface ApiSettingsModalProps {
   isOpen: boolean;
@@ -72,6 +74,14 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
     settings.reasoningEffort || 'default'
   );
+  const [costInputStr, setCostInputStr] = useState<string>(() => {
+    const active = settings.presets?.find((p) => p.id === settings.activePresetId);
+    return typeof active?.costPer1MInput === 'number' ? String(active.costPer1MInput) : '';
+  });
+  const [costOutputStr, setCostOutputStr] = useState<string>(() => {
+    const active = settings.presets?.find((p) => p.id === settings.activePresetId);
+    return typeof active?.costPer1MOutput === 'number' ? String(active.costPer1MOutput) : '';
+  });
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<{
@@ -134,6 +144,12 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
         Boolean(settings.directBrowserStream ?? activeObj.directBrowserStream)
       );
       setReasoningEffort(settings.reasoningEffort || activeObj.reasoningEffort || 'default');
+      setCostInputStr(
+        typeof activeObj.costPer1MInput === 'number' ? String(activeObj.costPer1MInput) : ''
+      );
+      setCostOutputStr(
+        typeof activeObj.costPer1MOutput === 'number' ? String(activeObj.costPer1MOutput) : ''
+      );
       setSyncMessage(null);
       setTestResult(
         settings.lastTestStatus
@@ -154,6 +170,13 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       ? baseUrl.trim().length > 0
       : apiKey.trim().length > 0 || serverKeyConfigured || baseUrl.trim().length > 0;
 
+  const parseOptionalPrice = (raw: string): number | undefined => {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+
   const buildUpdatedPresets = (overrides?: Partial<ApiPreset>): ApiPreset[] => {
     const cleanModel =
       (overrides?.selectedModel ?? selectedModel).trim() ||
@@ -169,6 +192,14 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       syncedModels: overrides?.syncedModels ?? syncedModels,
       directBrowserStream: overrides?.directBrowserStream ?? directBrowserStream,
       reasoningEffort: overrides?.reasoningEffort ?? reasoningEffort,
+      costPer1MInput:
+        overrides && 'costPer1MInput' in overrides
+          ? overrides.costPer1MInput
+          : parseOptionalPrice(costInputStr),
+      costPer1MOutput:
+        overrides && 'costPer1MOutput' in overrides
+          ? overrides.costPer1MOutput
+          : parseOptionalPrice(costOutputStr),
       lastTestedAt: overrides?.lastTestedAt,
       lastTestStatus: overrides?.lastTestStatus,
       lastTestLatencyMs: overrides?.lastTestLatencyMs,
@@ -197,6 +228,12 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
     );
     setDirectBrowserStream(Boolean(preset.directBrowserStream));
     setReasoningEffort(preset.reasoningEffort || 'default');
+    setCostInputStr(
+      typeof preset.costPer1MInput === 'number' ? String(preset.costPer1MInput) : ''
+    );
+    setCostOutputStr(
+      typeof preset.costPer1MOutput === 'number' ? String(preset.costPer1MOutput) : ''
+    );
     setSyncMessage(null);
     setTestResult(
       preset.lastTestStatus
@@ -233,6 +270,8 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
     setSyncedModels(newPreset.syncedModels);
     setDirectBrowserStream(false);
     setReasoningEffort('default');
+    setCostInputStr('');
+    setCostOutputStr('');
     setSyncMessage(null);
     setTestResult(null);
   };
@@ -268,6 +307,8 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       syncedModels: cliModels,
       directBrowserStream: true,
       reasoningEffort: 'low',
+      costPer1MInput: 0,
+      costPer1MOutput: 0,
     };
     const nextList = [...saved, newPreset];
     setPresets(nextList);
@@ -280,6 +321,8 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
     setSyncedModels(cliModels);
     setDirectBrowserStream(true);
     setReasoningEffort('low');
+    setCostInputStr('0');
+    setCostOutputStr('0');
     setSyncMessage({
       type: 'ok',
       text: 'สร้างตลับ Local CLI Bridge พร้อมเปิด Direct Browser Stream แล้ว (ดูวิธีรัน Termux ในคู่มือหัวข้อ CLI Bridge)',
@@ -307,6 +350,12 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       );
       setDirectBrowserStream(Boolean(next.directBrowserStream));
       setReasoningEffort(next.reasoningEffort || 'default');
+      setCostInputStr(
+        typeof next.costPer1MInput === 'number' ? String(next.costPer1MInput) : ''
+      );
+      setCostOutputStr(
+        typeof next.costPer1MOutput === 'number' ? String(next.costPer1MOutput) : ''
+      );
       setTestResult(null);
     }
   };
@@ -794,6 +843,64 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                     }`}
                   >
                     {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Custom Cost per 1M Tokens */}
+            <div className="pt-2.5 border-t border-slate-800/80 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                  <DollarSign className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>ตั้งราคาต่อ 1M Tokens สำหรับตลับนี้ (USD)</span>
+                </span>
+                <span className="text-[10.5px] text-slate-400">
+                  เว้นว่าง = คำนวณตามเรตมาตรฐาน · ใส่ 0 = ฟรี / CLI
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10.5px] text-slate-400 mb-1">
+                    Input / 1M tok ($)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={costInputStr}
+                    onChange={(e) => setCostInputStr(e.target.value)}
+                    placeholder="อัตโนมัติ เช่น 0.15"
+                    className="w-full rounded-lg border border-slate-800 bg-[#0F172A] px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-200 placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-slate-400 mb-1">
+                    Output / 1M tok ($)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={costOutputStr}
+                    onChange={(e) => setCostOutputStr(e.target.value)}
+                    placeholder="อัตโนมัติ เช่น 0.60"
+                    className="w-full rounded-lg border border-slate-800 bg-[#0F172A] px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-200 placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {QUICK_PRICING_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    onClick={() => {
+                      setCostInputStr(String(tpl.inputPer1M));
+                      setCostOutputStr(String(tpl.outputPer1M));
+                    }}
+                    className="rounded-md border border-slate-800 bg-[#0F172A] px-2 py-0.5 text-[10.5px] text-slate-300 hover:border-emerald-500/40 hover:text-emerald-200 transition-colors whitespace-nowrap"
+                  >
+                    {tpl.label}
                   </button>
                 ))}
               </div>

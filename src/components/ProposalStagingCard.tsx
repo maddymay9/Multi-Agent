@@ -10,10 +10,19 @@ import {
   CheckCircle2,
   XCircle,
   ListChecks,
+  Eye,
+  Columns2,
 } from 'lucide-react';
 import { PendingFileProposal, ProjectFile } from '../types';
 import { previewProposalContent } from '../utils/fileEngine';
 import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
+import {
+  detectPreviewableUI,
+  detectPreviewableUIByFilename,
+  findLinkedHtmlEntryForAsset,
+  PreviewBundleFile,
+} from '../utils/uiPreviewBuilder';
+import { UIPreviewFrame } from './UIPreviewFrame';
 
 interface ProposalStagingCardProps {
   proposals: PendingFileProposal[];
@@ -38,7 +47,8 @@ const SingleProposalRow: React.FC<{
   onOpenFile: (filename: string, openDiff?: boolean, fileId?: string) => void;
 }> = ({ proposal, existingFiles, activeSessionId, onAccept, onReject, onOpenFile }) => {
   const [expanded, setExpanded] = useState(proposal.status === 'pending');
-  const [reviewMode, setReviewMode] = useState<'unified' | 'hunks'>('unified');
+  const [reviewMode, setReviewMode] = useState<'unified' | 'hunks' | 'preview'>('unified');
+  const [previewCompare, setPreviewCompare] = useState<'after' | 'split'>('after');
   const [selectedHunkIds, setSelectedHunkIds] = useState<Set<string>>(new Set());
 
   const diffData = useMemo(() => {
@@ -49,8 +59,19 @@ const SingleProposalRow: React.FC<{
       activeSessionId
     );
     const hunked = computeDiffHunks(oldContent, proposedContent, 3);
+    const directUiKind =
+      detectPreviewableUIByFilename(proposal.filename, proposedContent) ||
+      detectPreviewableUI('', proposedContent);
+    const linkedHtml = !directUiKind
+      ? findLinkedHtmlEntryForAsset(proposal.filename, existingFiles)
+      : null;
+    const uiKind = directUiKind || (linkedHtml ? ('html' as const) : null);
     return {
       isNewFile,
+      oldContent,
+      proposedContent,
+      uiKind,
+      linkedHtml,
       diff: hunked.diff,
       hunks: hunked.hunks,
       hunked,
@@ -72,6 +93,35 @@ const SingleProposalRow: React.FC<{
   const canCherryPickHunks = Boolean(
     diffData && !diffData.isNewFile && diffData.hunks.length > 0
   );
+
+  const previewPatchedCode = useMemo(() => {
+    if (!diffData) return '';
+    if (
+      canCherryPickHunks &&
+      selectedHunkIds.size > 0 &&
+      selectedHunkIds.size < diffData.hunks.length
+    ) {
+      return applySelectedHunks(diffData.hunked, selectedHunkIds);
+    }
+    return diffData.proposedContent;
+  }, [diffData, canCherryPickHunks, selectedHunkIds]);
+
+  const afterBundleFiles = useMemo<PreviewBundleFile[]>(() => {
+    const normTarget = proposal.filename.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    let replaced = false;
+    const mapped = existingFiles.map((f) => {
+      const norm = f.filename.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+      if (norm === normTarget) {
+        replaced = true;
+        return { filename: f.filename, content: previewPatchedCode };
+      }
+      return { filename: f.filename, content: f.content };
+    });
+    if (!replaced && previewPatchedCode) {
+      mapped.push({ filename: proposal.filename, content: previewPatchedCode });
+    }
+    return mapped;
+  }, [existingFiles, proposal.filename, previewPatchedCode]);
 
   const actionLabel =
     proposal.action === 'create'
@@ -180,8 +230,8 @@ const SingleProposalRow: React.FC<{
 
       {expanded && proposal.status === 'pending' && diffData && (
         <div className="space-y-2">
-          {/* Unified vs Hunk-by-Hunk Switcher */}
-          {canCherryPickHunks && (
+          {/* Unified vs Hunk-by-Hunk vs Live UI Patch Preview Switcher */}
+          {(canCherryPickHunks || diffData.uiKind) && (
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="inline-flex items-center rounded-md border border-slate-800 bg-[#080D1A] p-0.5">
                 <button
@@ -195,21 +245,37 @@ const SingleProposalRow: React.FC<{
                 >
                   Unified Diff
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setReviewMode('hunks')}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap tabular-nums ${
-                    reviewMode === 'hunks'
-                      ? 'bg-sky-500/20 text-sky-200'
-                      : 'text-slate-400 hover:text-sky-200'
-                  }`}
-                >
-                  <ListChecks className="h-3 w-3" />
-                  <span>เลือกทีละท่อน ({diffData.hunks.length})</span>
-                </button>
+                {canCherryPickHunks && (
+                  <button
+                    type="button"
+                    onClick={() => setReviewMode('hunks')}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap tabular-nums ${
+                      reviewMode === 'hunks'
+                        ? 'bg-sky-500/20 text-sky-200'
+                        : 'text-slate-400 hover:text-sky-200'
+                    }`}
+                  >
+                    <ListChecks className="h-3 w-3" />
+                    <span>เลือกทีละท่อน ({diffData.hunks.length})</span>
+                  </button>
+                )}
+                {diffData.uiKind && (
+                  <button
+                    type="button"
+                    onClick={() => setReviewMode('preview')}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                      reviewMode === 'preview'
+                        ? 'bg-emerald-500/20 text-emerald-200'
+                        : 'text-slate-400 hover:text-emerald-200'
+                    }`}
+                  >
+                    <Eye className="h-3 w-3" />
+                    <span>พรีวิว UI ก่อนรับ</span>
+                  </button>
+                )}
               </div>
 
-              {reviewMode === 'hunks' && (
+              {reviewMode === 'hunks' && canCherryPickHunks && (
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -246,10 +312,102 @@ const SingleProposalRow: React.FC<{
                   </button>
                 </div>
               )}
+
+              {reviewMode === 'preview' &&
+                diffData.uiKind &&
+                !diffData.isNewFile &&
+                diffData.oldContent.trim().length > 0 && (
+                  <div className="inline-flex items-center rounded-md border border-slate-800 bg-[#080D1A] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewCompare('after')}
+                      className={`rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                        previewCompare === 'after'
+                          ? 'bg-emerald-500/20 text-emerald-200'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      หลังแก้ (Patch)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewCompare('split')}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                        previewCompare === 'split'
+                          ? 'bg-sky-500/20 text-sky-200'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Columns2 className="h-3 w-3" />
+                      <span>เทียบก่อน / หลัง</span>
+                    </button>
+                  </div>
+                )}
             </div>
           )}
 
-          {reviewMode === 'hunks' && canCherryPickHunks ? (
+          {reviewMode === 'preview' && diffData.uiKind ? (
+            <div className="space-y-2">
+              {canCherryPickHunks &&
+                selectedHunkIds.size > 0 &&
+                selectedHunkIds.size < diffData.hunks.length && (
+                  <div className="text-[11px] text-sky-300/90 tabular-nums">
+                    กำลังพรีวิวผลลัพธ์เฉพาะ {selectedHunkIds.size}/{diffData.hunks.length} ท่อนที่ติ๊กเลือกไว้
+                  </div>
+                )}
+
+              {previewCompare === 'split' &&
+              !diffData.isNewFile &&
+              diffData.oldContent.trim().length > 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <div className="rounded-lg border border-slate-800 overflow-hidden">
+                    <div className="border-b border-slate-800 bg-[#0D1424] px-2.5 py-1 text-[11px] font-medium text-slate-400">
+                      ก่อนแก้ (เวอร์ชันปัจจุบัน)
+                    </div>
+                    <UIPreviewFrame
+                      code={diffData.linkedHtml ? diffData.linkedHtml.content : diffData.oldContent}
+                      kind={diffData.uiKind}
+                      title={`${diffData.linkedHtml ? diffData.linkedHtml.filename : proposal.filename} · Before`}
+                      sourceFilename={diffData.linkedHtml ? diffData.linkedHtml.filename : proposal.filename}
+                      projectFiles={existingFiles}
+                      heightClass="h-[300px]"
+                      showToolbar={false}
+                    />
+                  </div>
+                  <div className="rounded-lg border border-emerald-500/35 overflow-hidden">
+                    <div className="border-b border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1 text-[11px] font-medium text-emerald-200">
+                      หลังแก้ (Patch เสนอใหม่)
+                    </div>
+                    <UIPreviewFrame
+                      code={diffData.linkedHtml ? diffData.linkedHtml.content : previewPatchedCode}
+                      kind={diffData.uiKind}
+                      title={`${diffData.linkedHtml ? diffData.linkedHtml.filename : proposal.filename} · After`}
+                      sourceFilename={diffData.linkedHtml ? diffData.linkedHtml.filename : proposal.filename}
+                      projectFiles={afterBundleFiles}
+                      heightClass="h-[300px]"
+                      showToolbar={false}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-lg border border-emerald-500/35 overflow-hidden">
+                  <UIPreviewFrame
+                    code={diffData.linkedHtml ? diffData.linkedHtml.content : previewPatchedCode}
+                    kind={diffData.uiKind}
+                    title={`พรีวิวก่อนรับ · ${diffData.linkedHtml ? diffData.linkedHtml.filename : proposal.filename}`}
+                    sourceFilename={diffData.linkedHtml ? diffData.linkedHtml.filename : proposal.filename}
+                    projectFiles={afterBundleFiles}
+                    bundleNote={
+                      diffData.linkedHtml
+                        ? `พรีวิวผลแก้ ${proposal.filename} ผ่าน ${diffData.linkedHtml.filename}`
+                        : undefined
+                    }
+                    heightClass="h-[340px]"
+                  />
+                </div>
+              )}
+            </div>
+          ) : reviewMode === 'hunks' && canCherryPickHunks ? (
             <div className="max-h-72 overflow-y-auto space-y-2 pr-0.5">
               {diffData.hunks.map((hunk) => {
                 const checked = selectedHunkIds.has(hunk.id);

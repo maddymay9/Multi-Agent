@@ -1,0 +1,479 @@
+export type UpdateLogDeepLinkAction =
+  | 'settings-appearance'
+  | 'settings-ai'
+  | 'settings-voice'
+  | 'settings-workspace'
+  | 'api'
+  | 'playtest'
+  | 'pipeline-builder'
+  | 'bridge'
+  | 'skills'
+  | 'bible'
+  | 'usage'
+  | 'backup'
+  | 'bundle-share'
+  | 'workbench'
+  | 'handbook';
+
+export interface ReleaseTestItem {
+  id: string;
+  where: string;
+  howToTest: string;
+  action?: UpdateLogDeepLinkAction;
+  actionLabel?: string;
+}
+
+export interface ReleaseEntry {
+  version: string;
+  phaseNumber: number;
+  phaseLabel: string;
+  date: string;
+  title: string;
+  summary: string;
+  changes: string[];
+  testChecklist: ReleaseTestItem[];
+}
+
+export interface PlannedPhaseItem {
+  phaseNumber: number;
+  targetVersion: string;
+  title: string;
+  goal: string;
+  items: string[];
+}
+
+export const APP_VERSION = 'v3.6.0';
+export const APP_UPDATED_AT = '2026-12-22';
+
+export const RELEASE_CHANGELOG: ReleaseEntry[] = [
+  {
+    version: 'v3.6.0',
+    phaseNumber: 9,
+    phaseLabel: 'Phase 9',
+    date: '2026-12-22',
+    title: 'Multi-File Live Preview Bundle & แชร์ชุดทีม + Pipeline + สกิลในไฟล์เดียว (.json)',
+    summary:
+      'รันพรีวิว UI ที่แยกไฟล์ HTML / CSS / JS / React JSX หลายไฟล์เข้าด้วยกันอัตโนมัติทั้งใน Workbench และก่อนกดรับ Patch พร้อมระบบส่งออกและนำเข้าชุดทีม AI + สูตร Pipeline + Skills Library ในไฟล์ .json ชุดเดียว (ไม่ติด API Key หรือแชทส่วนตัว)',
+    changes: [
+      'Multi-File Live Preview Bundler: โหลดและรวมไฟล์ CSS (<link> + @import), Script (<script src>) และ Local Module Import ของ React JSX/TSX (./Component.tsx, ./styles.css, ./data.json) เข้าหน้าพรีวิว UI อัตโนมัติ พร้อมแถบ Bundle Status และปุ่มสลับดูไฟล์เดี่ยว/รวมไฟล์ 1 คลิก',
+      'Smart Asset Preview สำหรับไฟล์ CSS/JS: เมื่อกดดูโหมดพรีวิวที่ไฟล์ .css หรือ .js ใน Workbench หรือในการ์ดข้อเสนอแก้ไฟล์ (Proposal) ระบบจะจับคู่กับไฟล์ .html หลักที่เรียกใช้ให้อัตโนมัติ พร้อมพรีวิวเทียบก่อน/หลังแก้ CSS/JS สดๆ และส่งออกเป็นไฟล์ .html เดี่ยวที่รวม CSS/JS ครบพร้อมเปิดนอกแอป',
+      'Studio Bundle Share (.studio-bundle.json): ส่งออกและนำเข้า ชุดทีม AI + สูตรภารกิจ Auto (Pipeline) + สกิล + เซ็ตสกิล ในไฟล์เดียว ตัดข้อมูลละเอียดอ่อน (API Key / แชทส่วนตัว / ไฟล์โปรเจกต์) ออกอัตโนมัติ เหมาะสำหรับแชร์สูตรเวิร์กโฟลว์หรือย้ายข้ามโปรเจกต์',
+      'Cherry-Pick & Smart ID Remapping: เลือกติ๊กเฉพาะทีม/Pipeline/สกิลที่ต้องการส่งออก รองรับทั้งอัปโหลดไฟล์และวาง JSON จากคลิปบอร์ด เลือกโหมดนำเข้า "เก็บทั้งคู่" หรือ "ทับรายการชื่อ/ID เดียวกัน" พร้อมเชื่อมโยงรหัสสมาชิกนำ (ownerMemberId) และสกิลประจำขั้น (skillIds) ใน Pipeline ให้อัตโนมัติไม่หลุด',
+    ],
+    testChecklist: [
+      {
+        id: 'v360-multifile-preview',
+        where: 'Workbench -> สร้างหรือเปิด index.html + styles.css + app.js ในแชทเดียวกัน -> แท็บ "พรีวิว"',
+        howToTest:
+          'สร้างไฟล์ index.html ที่อ้าง <link rel="stylesheet" href="styles.css"> และ <script src="app.js"></script> พร้อมไฟล์ styles.css และ app.js จากนั้นกดแท็บพรีวิว ดูแถบ "รวมไฟล์แล้ว (2)" ลองกดปุ่ม "ดูไฟล์เดี่ยว" เทียบผล และลองสลับไปคลิกไฟล์ styles.css แล้วกดแท็บพรีวิวเพื่อดูระบบจับคู่ index.html ให้อัตโนมัติ',
+        action: 'workbench',
+        actionLabel: 'เปิด Workbench',
+      },
+      {
+        id: 'v360-proposal-css-preview',
+        where: 'การ์ดข้อเสนอแก้ไฟล์ (Proposal) ในแชท เมื่อ AI เสนอแก้ไฟล์ .css หรือ .js ที่เชื่อมกับ .html',
+        howToTest:
+          'ให้ทีม AI เสนอแก้ไฟล์ styles.css หรือ index.html แล้วกดแท็บ "พรีวิว UI ก่อนรับ" และสลับ "เทียบก่อน / หลัง" เพื่อดูผลลัพธ์ของไฟล์ที่รวม CSS/JS แล้วก่อนกด Accept',
+      },
+      {
+        id: 'v360-bundle-export',
+        where: 'แถบทีมซ้าย -> "แชร์ชุดทีม / Pipeline" หรือ ศูนย์ตั้งค่า -> ไฟล์ & พื้นที่จัดเก็บ -> "แชร์ชุดทีม / Pipeline / สกิล (.json)"',
+        howToTest:
+          'เปิดหน้าต่างแชร์ชุด ลองติ๊กเลือกทีม + สูตร Pipeline + สกิล ตั้งชื่อชุด แล้วกด "ดาวน์โหลด .json" หรือ "คัดลอก JSON" เพื่อเช็คว่าไฟล์สะอาด ไม่มี API Key ติดมาด้วย',
+        action: 'bundle-share',
+        actionLabel: 'เปิดหน้าแชร์ชุด',
+      },
+      {
+        id: 'v360-bundle-import',
+        where: 'หน้าต่างแชร์ชุด -> แท็บ "นำเข้าชุด (.json)"',
+        howToTest:
+          'วาง JSON ที่เพิ่งคัดลอกหรืออัปโหลดไฟล์ .studio-bundle.json ตรวจการ์ดพรีวิวจำนวนทีม/Pipeline/สกิล ลองโหมด "เก็บทั้งคู่" + ติ๊ก "สลับไปใช้งานทีมที่นำเข้าทันที" แล้วกดนำเข้า จากนั้นเช็กใน Pipeline Builder ว่ารหัสสมาชิกนำและสกิลประจำขั้นยังเชื่อมตรงครบ',
+        action: 'bundle-share',
+        actionLabel: 'ทดสอบนำเข้าชุด',
+      },
+    ],
+  },
+  {
+    version: 'v3.5.1',
+    phaseNumber: 8,
+    phaseLabel: 'Phase 8 · UI Polish',
+    date: '2026-12-22',
+    title: 'ยกเครื่อง UI/UX ทั้งแอปให้คลีนและโปร่งแบบ Claude (Mobile-First Declutter)',
+    summary:
+      'แก้ปัญหาแถบเครื่องมือล้นจอและปุ่มซ้อนหลายชั้นทั่วทั้งแอป ยุบแถบหัวแชท 3 ชั้นและปุ่มเหนือกล่องพิมพ์ 4 แถวให้เหลือแค่หัวแชท 1 แถว + กล่องพิมพ์สไตล์ Claude พร้อมปุ่ม "+" เปิดแผ่นเครื่องมือสตูดิโอแบบจัดหมวดหมู่ รวมถึงจัดระเบียบ Workbench, Sidebar และแถบเมนูด้านล่างบนมือถือใหม่ทั้งหมด โดยเก็บฟีเจอร์เดิมครบ 100%',
+    changes: [
+      'Chat Header 1 แถวโปร่งโล่ง: ยุบแถบรายชื่อสมาชิกและแถบเฟสการทำงาน (Workshop Phase) เข้าไปในแผงพับได้เมื่อแตะชื่อทีม + สถานะสมาชิก ทำให้พื้นที่อ่านแชทบนมือถือเพิ่มขึ้นกว่าเท่าตัว',
+      'กล่องพิมพ์แชทสไตล์ Claude + Studio Tools Sheet: รวมปุ่ม 11 ปุ่มที่เคยวางซ้อน 4 แถวไว้ในปุ่ม "+" (Bottom Sheet บนมือถือ / Popover บนเดสก์ท็อป) แบ่งเป็น 3 หมวดชัดเจน (สั่งทีม & ภารกิจ Auto / เครื่องมือ & ห้องทดสอบ / โหมดการทำงาน) พร้อมแถบสรุปโหมดสั้นๆ ที่แตะแก้ได้ทันที',
+      'หน้าต้อนรับแชทใหม่แบบเรียบหรู: เปลี่ยนกล่องข้อความเริ่มต้นให้เป็นหน้าต้อนรับกลางจอพร้อมอวตารทีมและ 3 ปุ่มลัดเริ่มงานทันที',
+      'Artifact Workbench 2 แถวเดี่ยวไม่ตัดบรรทัดซ้อน: ยุบแถบกรองขอบเขตและปุ่มจัดการไฟล์ 5 ปุ่มเข้าไปในเมนู "..." (Overflow Menu), ทำให้แถบ Code/Preview/Diff เรียงบรรทัดเดียวเสมอ และให้แถบ Folder Tree บนมือถือเปิดแบบ Drawer ลอยทับแทนการบีบโค้ด',
+      'Sidebar & แถบเมนูล่างมือถือคลีนขึ้น: เอาปุ่มคู่มือซ้ำซ้อนและวงเล็บตัวเลขรกๆ เช่น ไฟล์ (0) ออก เปลี่ยนเป็นตัวเลขและจุดแจ้งเตือนแบบเรียบสะอาดตาพร้อมเส้นขีดบอกแท็บที่เลือก',
+    ],
+    testChecklist: [
+      {
+        id: 'v351-chat-declutter',
+        where: 'หน้าห้องแชทหลัก (ทั้งบนมือถือและเดสก์ท็อป)',
+        howToTest:
+          'เช็คหัวแชทว่าเหลือแถวเดียว ลองแตะที่ชื่อทีมเพื่อกาง/พับรายชื่อสมาชิกและเฟสงาน จากนั้นแตะปุ่ม "+" ในกล่องพิมพ์แชทเพื่อเปิด Studio Tools Sheet และทดสอบเข้าถึง ภารกิจ Auto, Auto ถก, Bridge, Playtest และ Podcast',
+      },
+      {
+        id: 'v351-workbench-clean',
+        where: 'แท็บไฟล์ / Artifact Workbench -> ปุ่ม "..." มุมขวาบน และแถบ Code / Preview / Diff',
+        howToTest:
+          'เปิด Workbench บนหน้าจอมือถือ เช็คว่าแถบด้านบนและแถบ Code/Preview/Diff ไม่ตัดบรรทัดซ้อนกัน ลองกด "..." เพื่อกรองขอบเขตไฟล์ ย้ายไฟล์ หรือดาวน์โหลด .zip และลองเปิด Folder Tree ดูแบบ Drawer',
+        action: 'workbench',
+        actionLabel: 'เปิด Workbench',
+      },
+      {
+        id: 'v351-sidebar-nav',
+        where: 'แถบทีม (Sidebar) และแถบนำทางด้านล่างบนมือถือ',
+        howToTest:
+          'เช็คแถบทีมว่าไม่มีปุ่มซ้ำซ้อนและการ์ด API + ตั้งค่าด้านล่างดูเป็นระเบียบ และเช็คแถบเมนูด้านล่างบนมือถือ (ทีม / แชท / ไฟล์ / ตั้งค่า) ว่าอ่านง่าย ไม่มีวงเล็บ (0) รกตา',
+      },
+    ],
+  },
+  {
+    version: 'v3.5.0',
+    phaseNumber: 8,
+    phaseLabel: 'Phase 8',
+    date: '2026-12-22',
+    title: 'Activity Timeline แบบพับได้ + การ์ดส่งไม้ต่อ, Custom Pipeline Builder, เทียบ Diff ข้ามแชท & Style Inspector',
+    summary:
+      'ยกเครื่องการติดตามงานแบบโปร่งใสเหมือน Claude Code ด้วยแถบ "อ่าน/แก้ไฟล์ X ไฟล์ >" พับดูขั้นตอนได้ การ์ดรายงานใครทำอะไรอยู่/ส่งไม้ต่อให้ใคร พร้อม Phase 8 ครบชุด: สร้างสูตรภารกิจ Auto เอง กำหนดคนนำแต่ละขั้น เทียบ Diff ไฟล์ข้ามแชท และปรับสี/ระยะห่างสดบนตัวเลือกจุด UI',
+    changes: [
+      'Claude-Style Collapsible Activity Timeline: แถบสรุปขั้นตอนใต้หัวข้อความ AI (เช่น "อ่านไฟล์ 1 ไฟล์, แก้ไขไฟล์ 2 ไฟล์, ส่งไม้ต่อ 1 ขั้น >") พับเก็บอัตโนมัติ กดกางเพื่อดูไทม์ไลน์ทีละขั้นพร้อมเลขบรรทัด คำค้น และปุ่ม "เปิดไฟล์" ทันที',
+      'Structured Agent Handoff & Sub-Batch Progress Card: รองรับแท็ก <work_status> และ <batch> แสดงชัดเจนว่าใครกำลังทำอะไรอยู่ (Owner / Current), ความคืบหน้าแต่ละ Sub-batch (เสร็จแล้ว/กำลังทำ/รอคิว) และปุ่ม 1-Click "ส่งไม้ต่อให้ [คนถัดไป]"',
+      'Custom Pipeline Builder (สร้างสูตรภารกิจ Auto เอง): สร้าง คัดลอก แก้ไข ลำดับขั้น และลบสูตร Pipeline ของตัวเอง กำหนด "สมาชิกนำ (Lead Owner)" เฟสการทำงาน สกิลประจำขั้น และคำสั่งต่อขั้น พร้อมพรีวิวสายพานส่งไม้ต่อ (A → B → C) และปุ่ม "บันทึก & เริ่มรันเลย"',
+      'Cross-Chat File Diff ใน Workbench: เพิ่มปุ่ม "เทียบ Diff" ในหมวด "แชทอื่นในทีม" เพื่อเทียบโค้ดทีละท่อน (Hunk-by-Hunk) กับไฟล์ในแชทปัจจุบัน เลือกติ๊กเฉพาะท่อนที่ต้องการมารวมหรือคัดลอกเป็นไฟล์ใหม่ได้ทันที',
+      'Visual Style Inspector ในตัวเลือกจุด UI: อ่านสไตล์จริง (สีพื้นหลัง, สีตัวอักษร, ขนาดฟอนต์, Padding, มุมโค้ง) ของ Element ที่จิ้มเลือก ปรับลองดูผลสดในพรีวิวได้ทันที และส่งคำสั่งแก้ CSS/Tailwind อัตโนมัติเข้าแชท',
+      'ซ่อมการจำค่าตั้งค่า v3.3–v3.4 ข้ามรีโหลดใน storage.ts ให้ครบทุกฟิลด์ (เสียงแยกเหตุการณ์, Auto-Compact, Voice Director, ขอบเขตไฟล์เริ่มต้น)',
+    ],
+    testChecklist: [
+      {
+        id: 'v350-activity-handoff',
+        where: 'ข้อความตอบกลับจากทีม AI ในห้องแชท (หลังสั่งแก้ไฟล์หรือรันภารกิจ Auto)',
+        howToTest:
+          'ลองสั่งทีมอ่าน/แก้ไฟล์หรือรันภารกิจ Auto 1 รอบ แล้วสังเกตแถบ "อ่าน/แก้ไฟล์ X ไฟล์ >" กดกางดูไทม์ไลน์ กด "เปิดไฟล์" และตรวจการ์ดรายงานสถานะ + ปุ่ม "ส่งไม้ต่อให้ ..."',
+      },
+      {
+        id: 'v350-pipeline-builder',
+        where: 'ปุ่ม "ภารกิจ Auto" เหนือช่องพิมพ์แชท -> "+ สร้าง/แก้สูตร"',
+        howToTest:
+          'เปิด Pipeline Builder กดสร้างสูตรใหม่หรือคัดลอกจากสูตรเดิม ลองกำหนด "สมาชิกนำ" และ "สกิลประจำขั้น" ให้แต่ละขั้น ดูสายพานส่งไม้ต่อ (A → B → C) แล้วกด "บันทึก & เริ่มรันเลย"',
+        action: 'pipeline-builder',
+        actionLabel: 'เปิด Pipeline Builder',
+      },
+      {
+        id: 'v350-cross-chat-diff',
+        where: 'Workbench -> แท็บไฟล์ -> ส่วน "แชทอื่นในทีม" -> ปุ่ม "เทียบ Diff"',
+        howToTest:
+          'มีไฟล์ในแชทอื่นอย่างน้อย 1 ไฟล์ จากนั้นเปิดแชทปัจจุบันแล้วกด "เทียบ Diff" ที่ไฟล์จากแชทอื่น เลือกไฟล์เป้าหมายเพื่อดู Diff ทีละท่อน แล้วลองติ๊กเลือกท่อนและกด "รวมเฉพาะท่อนที่เลือก"',
+        action: 'workbench',
+        actionLabel: 'เปิด Workbench',
+      },
+      {
+        id: 'v350-style-inspector',
+        where: 'Workbench -> โหมดพรีวิว UI -> เปิด "เลือกจุด UI" -> จิ้ม Element -> กด "ปรับสไตล์"',
+        howToTest:
+          'เปิดไฟล์ HTML/React ในโหมดพรีวิว กดเลือกจุด UI จิ้มปุ่มหรือการ์ดใดก็ได้ กดปุ่ม "ปรับสไตล์" ลองเปลี่ยนสีพื้นหลัง/ขนาดฟอนต์/มุมโค้งดูผลสดในพรีวิว แล้วกดส่งคำสั่งเข้าแชท',
+        action: 'workbench',
+        actionLabel: 'ไปที่ UI Preview',
+      },
+    ],
+  },
+  {
+    version: 'v3.4.0',
+    phaseNumber: 7,
+    phaseLabel: 'Phase 7',
+    date: '2026-12-21',
+    title: 'Bible Auto-Conflict, ต้นทุน Token รายตลับ, เสียงแจ้งเตือนแยกเหตุการณ์, Auto-Compact & Playtest วางข้างแชท',
+    summary:
+      'ครบชุด Phase 7 และเก็บงานจูนที่ค้างทั้งหมด: ป้องกันกฎ Project Bible ขัดแย้งกันอัตโนมัติ คำนวณค่าใช้จ่ายรายตลับ API ตั้งโทนเสียงแจ้งเตือนแยกเหตุการณ์ ย่อความจำแชทอัตโนมัติพร้อมดูดกฎเข้า Bible สั่งปรับทิศทางกลาง Pipeline วาง Playtest ข้างแชทบนเดสก์ท็อป และหน้า Update Log แบบย่อขยายได้',
+    changes: [
+      'Project Bible Auto-Conflict Check & Audit: ตรวจจับอัตโนมัติเมื่อ AI ส่ง <bible_upsert> ที่ขัดแย้งหรือทับกฎเดิม พร้อมหน้าต่างเทียบซ้าย/ขวาให้เลือกเก็บกฎเดิม ผสาน หรือแทนที่ และปุ่ม "ตรวจกฎชนกัน" ภายใน Project Bible',
+      'Custom Cost per 1M Tokens & Cost Ledger: กำหนดราคา Input/Output USD ต่อ 1M Token แยกรายตลับ API (พร้อมสูตรสำเร็จรูปและค่า $0 สำหรับ Local CLI Bridge) และคำนวณยอด USD + ประมาณการเงินบาท (THB) ในหน้า API Usage',
+      'Per-Event Custom Notification Tone: ตั้งโทนเสียงแจ้งเตือนแยกคนละเสียงสำหรับ 4 เหตุการณ์ (ทีมตอบจบ / เสนอแก้ไฟล์ / Auto-Debate จบ / สรุปรายงานประชุม) พร้อมปุ่มทดลองฟังสดทีละเหตุการณ์',
+      'Auto-Memory Compaction & Auto-Bible Sync: ตั้งเกณฑ์ย่อความจำแชทอัตโนมัติ (16 / 24 / 36 / 50 ข้อความ) พร้อมตัวเลือกสกัดกฎสำคัญเข้า Project Bible อัตโนมัติระหว่างย่อความจำ',
+      'Pipeline Checkpoint Steering & Desktop Docked Playtest: ช่องพิมพ์โน้ตปรับทิศทางก่อนอนุมัติขั้นถัดไปในโหมดภารกิจ Auto และปุ่มวางหน้าต่าง Playtest ข้างแชท (Split-Pane) บนเดสก์ท็อปโดยไม่ปิดจอตอนส่งผลให้ทีมแก้',
+      'Collapsible Update Log: หน้าต่างประวัติอัปเดตย่อ/ขยายได้ทั้งระดับเวอร์ชัน ระดับหัวข้อ และระดับข้อทดสอบ พร้อมปุ่มขยาย/ย่อทั้งหมดเพื่อความสะอาดอ่านง่าย',
+    ],
+    testChecklist: [
+      {
+        id: 'v340-bible-conflict',
+        where: 'Project Bible -> ปุ่ม "ตรวจกฎชนกัน" หรือเมื่อ AI ส่ง <bible_upsert> ทับกฎเดิม',
+        howToTest:
+          'เปิด Project Bible ลองสร้างกฎ 2 ข้อที่ขัดแย้งกันแล้วกด "ตรวจกฎชนกัน" หรือใช้ /bible-curator ให้ AI เสนอกฎทับกฎเดิมเพื่อดูหน้าต่างเทียบซ้าย/ขวา (เก็บกฎเดิม / ผสาน / แทนที่)',
+        action: 'bible',
+        actionLabel: 'เปิด Project Bible',
+      },
+      {
+        id: 'v340-token-cost',
+        where: 'ศูนย์ตั้งค่า -> API Presets (หัวข้อราคาต่อ 1M Token)',
+        howToTest:
+          'เปิดหน้า API Presets เลือกตลับ API แล้วลองกดสูตรราคาสำเร็จรูปหรือใส่ราคา Input/Output USD เอง (ตลับ Local CLI Bridge จะตั้งเป็น $0 อัตโนมัติ)',
+        action: 'api',
+        actionLabel: 'ตั้งราคา API',
+      },
+      {
+        id: 'v340-usage-ledger',
+        where: 'แถบซ้าย -> API Usage & Latency',
+        howToTest:
+          'ส่งข้อความในแชท 1 รอบแล้วเปิด API Usage เพื่อดูการ์ดต้นทุนรวม (USD + ประมาณการ THB), คอลัมน์ต้นทุนรายตลับ และค่าใช้จ่ายต่อการเรียกแต่ละครั้ง',
+        action: 'usage',
+        actionLabel: 'ดูค่าใช้จ่าย',
+      },
+      {
+        id: 'v340-event-tones',
+        where: 'ศูนย์ตั้งค่า -> หมวด "เสียงพูด & แจ้งเตือน"',
+        howToTest:
+          'เลือกโทนเสียงแจ้งเตือนแยกสำหรับแต่ละเหตุการณ์ (ตอบแชท / แก้ไฟล์ / Auto-Debate / สรุปประชุม) แล้วกดปุ่ม Play ข้างช่องเพื่อฟังเสียงแยกทีละเหตุการณ์',
+        action: 'settings-voice',
+        actionLabel: 'ตั้งค่าเสียงแจ้งเตือน',
+      },
+      {
+        id: 'v340-auto-compact',
+        where: 'ศูนย์ตั้งค่า -> หมวด "AI & ห้องแชท" -> ย่อความจำแชทอัตโนมัติ',
+        howToTest:
+          'ลองเปิดสวิตช์ Auto-Memory Compaction เลือกเกณฑ์จำนวนข้อความ (16/24/36/50) และสวิตช์ Auto-Bible Sync จากนั้นรีเฟรชเพื่อยืนยันว่าค่าถูกจำไว้',
+        action: 'settings-ai',
+        actionLabel: 'ตั้งค่า Auto-Compact',
+      },
+      {
+        id: 'v340-pipeline-playtest',
+        where: 'ปุ่ม "ภารกิจ Auto" (ตอนติด Checkpoint Pause) และปุ่ม "Playtest" -> "วางข้างแชท"',
+        howToTest:
+          'รันภารกิจ Auto แบบเปิด Checkpoint Pause เพื่อลองพิมพ์โน้ตปรับทิศทางก่อนอนุมัติขั้นถัดไป และบนจอคอมลองเปิด Playtest แล้วกด "วางข้างแชท" เพื่อลองส่งรายงานแก้โดยไม่ปิดหน้า Playtest',
+        action: 'playtest',
+        actionLabel: 'เปิด Playtest',
+      },
+    ],
+  },
+  {
+    version: 'v3.3.0',
+    phaseNumber: 6,
+    phaseLabel: 'Phase 6',
+    date: '2026-12-21',
+    title: 'ศูนย์ตั้งค่าสตูดิโอจริงจัง (Settings Control Center) & ระบบ Update Log + คู่มือเทสในแอป',
+    summary:
+      'รวบรวมการตั้งค่าทั้งหมดออกจากหัวแชทมาอยู่ในศูนย์ตั้งค่า 6 หมวดจริงจัง พร้อมหน้าต่าง Update Log ที่มีเช็กลิสต์ "ควรเทสจากตรงไหน" และปุ่มพาไปเปิดฟีเจอร์นั้นทันที',
+    changes: [
+      'สร้างระบบ Update Log ในแอป แสดงเวอร์ชัน วันที่อัปเดต ประวัติแยก Phase 1–6 แบบตรงตามโค้ดจริง พร้อมเช็กลิสต์สำหรับกดติ๊กติดตามการเทสและปุ่มพาไปเปิดหน้านั้นทันที',
+      'อัปเกรด Studio Settings เป็นศูนย์ตั้งค่า 6 หมวดเต็มรูปแบบ (หน้าตา, AI & ห้องแชท, เสียงพูด & แจ้งเตือน, ไฟล์ & พื้นที่จัดเก็บ, การเชื่อมต่อ & เครื่องมือ, เวอร์ชัน & อัปเดต)',
+      'ตั้งค่าเริ่มต้นใหม่ที่จำข้ามรีโหลดได้จริง: ภาษาไมค์ (TH/EN), ความเร็ว Podcast TTS, โหมดอ่าน Podcast อัตโนมัติ, ขอบเขตไฟล์เริ่มต้น (เฉพาะแชทนี้/กลางทีม), โหมด Engine และโหมดไฟล์เริ่มต้น',
+      'ย้ายจุดเข้าตั้งค่าให้ชัดเจนที่แถบซ้ายและปุ่ม "ตั้งค่า" บนแถบล่างมือถือ พร้อมปุ่มดู Update Log และจุดแจ้งเตือนเมื่อมีเวอร์ชันใหม่',
+      'จัดระเบียบ Phase 1–6 ทั้งหมดจากโค้ดจริง และวางลำดับ Phase 7–8 ถัดไปลงใน PROJECT_STATUS.md และในหน้า Update Log',
+    ],
+    testChecklist: [
+      {
+        id: 'v330-settings-hub',
+        where: 'แถบซ้ายล่าง "ตั้งค่าสตูดิโอ" หรือแถบล่างมือถือปุ่ม "ตั้งค่า"',
+        howToTest:
+          'กดเปิดศูนย์ตั้งค่าแล้วลองสลับดูทั้ง 6 หมวด (หน้าตา, AI, เสียงพูด/แจ้งเตือน, ไฟล์/พื้นที่, การเชื่อมต่อ, เวอร์ชัน) ลองเปลี่ยนความเร็ว Podcast หรือขอบเขตไฟล์เริ่มต้นแล้วรีเฟรชหน้าเพื่อตรวจว่าค่าถูกจำไว้',
+        action: 'settings-ai',
+        actionLabel: 'เปิดศูนย์ตั้งค่า',
+      },
+      {
+        id: 'v330-storage-meter',
+        where: 'ศูนย์ตั้งค่า -> หมวด "ไฟล์ & พื้นที่จัดเก็บ"',
+        howToTest:
+          'ตรวจดูจำนวนทีม แชท ข้อความ ไฟล์เฉพาะแชท ไฟล์กลางทีม และขนาดข้อมูลจริงในเครื่อง พร้อมลองเปลี่ยนค่าเริ่มต้นการสร้างไฟล์ใหม่',
+        action: 'settings-workspace',
+        actionLabel: 'ดูพื้นที่จัดเก็บ',
+      },
+      {
+        id: 'v330-update-log',
+        where: 'แถบซ้ายปุ่ม "อัปเดต v3.3.0" หรือศูนย์ตั้งค่า -> หมวด "เวอร์ชัน & อัปเดต"',
+        howToTest:
+          'ลองกดติ๊กเช็กลิสต์เทสในหน้านี้และสลับไปดูแท็บ "Roadmap เฟสถัดไป" เพื่อตรวจสอบลำดับ Phase 7–8',
+      },
+    ],
+  },
+  {
+    version: 'v3.2.0',
+    phaseNumber: 5,
+    phaseLabel: 'Phase 5',
+    date: '2026-12-21',
+    title: 'Self-Healing UI Preview, พรีวิว Patch ก่อนรับ, Playtest Sandbox & Voice Director',
+    summary:
+      'ปิดลูปการสร้าง UI และทดสอบเกม/การ์ด SillyTavern ครบวงจร พร้อมโหมดสั่งงานด้วยเสียงภาษาไทยและฟังทีม AI ถกแบบ Podcast',
+    changes: [
+      'Live Error Catcher & 1-Click Auto-Fix ใน UI Preview: ดัก Runtime/Promise/Console/Babel Error สดจากพรีวิว พร้อมปุ่ม "ส่ง Error ให้ทีมแก้อัตโนมัติ"',
+      'พรีวิว UI ก่อนกดรับ Patch ในการ์ด Proposal: กดสลับแท็บ "พรีวิว UI ก่อนรับ" ดูแบบหลังแก้หรือเทียบก่อน/หลังสด (รองรับการพรีวิวเฉพาะท่อน Hunk ที่ติ๊กไว้ด้วย)',
+      'Playtest Simulator Sandbox: ห้องจำลองลองเล่นจริง (SillyTavern / Game Loop / Interactive Story / Prompt อิสระ) ดึงการ์ด JSON + Project Bible ได้อัตโนมัติ ติดแท็กจุดหลุดบทแล้วกด "ส่งผลให้ทีมแก้สด" กลับเข้าแชท',
+      'Voice Director Mode: ปุ่มไมค์สั่งงานด้วยเสียง (ไทย/อังกฤษ) ข้างช่องส่ง + โหมด Podcast TTS อ่านคำตอบทีม AI แยกโทนตามตัวละครพร้อมปุ่มลำโพงทุกข้อความและแถบควบคุม Play/Pause/Skip/ความเร็ว',
+    ],
+    testChecklist: [
+      {
+        id: 'v320-playtest',
+        where: 'แถบเครื่องมือเหนือช่องพิมพ์แชท -> ปุ่ม "Playtest"',
+        howToTest:
+          'เปิด Playtest เลือกโหมด Roleplay หรือ Game Loop ติ๊กแนบ Project Bible/ไฟล์ พิมพ์ลองเล่น 1–2 เทิร์น กดติดแท็กจุดตรวจ แล้วลองกด "ส่งผลให้ทีมแก้สด"',
+        action: 'playtest',
+        actionLabel: 'เปิด Playtest',
+      },
+      {
+        id: 'v320-voice',
+        where: 'ปุ่มไมค์ข้างปุ่ม "ส่ง" และปุ่ม "ฟัง Podcast" เหนือช่องแชท / ไอคอนลำโพงบนหัวข้อความ AI',
+        howToTest:
+          'กดปุ่มไมค์ลองพูดภาษาไทยเพื่อดูข้อความเข้าช่องพิมพ์ และกดไอคอนลำโพงบนข้อความ AI หรือเปิด "ฟัง Podcast" เพื่อฟังเสียงอ่านแยกโทน',
+        action: 'settings-voice',
+        actionLabel: 'ตั้งค่าเสียงพูด',
+      },
+      {
+        id: 'v320-proposal-preview',
+        where: 'การ์ดข้อเสนอแก้ไฟล์ (Proposal) ในแชท เมื่อ AI เสนอไฟล์ .html / .svg / .jsx',
+        howToTest:
+          'กดแท็บ "พรีวิว UI ก่อนรับ" และลองสลับ "เทียบก่อน / หลัง" ก่อนกด Accept หรือลองใส่โค้ดที่มี Error ในหน้าพรีวิวเพื่อดูแถบ "ส่ง Error ให้ทีมแก้อัตโนมัติ"',
+      },
+    ],
+  },
+  {
+    version: 'v3.1.0',
+    phaseNumber: 4,
+    phaseLabel: 'Phase 4',
+    date: '2026-12-20',
+    title: 'แยกไฟล์เฉพาะแชท vs กลางทีม, เลือกจุด UI สด, ตรวจ Diff ทีละท่อน & ภารกิจ Auto',
+    summary:
+      'จัดระเบียบไฟล์แยกตามประวัติแชทไม่ให้ตีกัน พร้อมเครื่องมือชี้เป้าแก้ UI ด้วยตา อนุมัติ Diff ทีละท่อน และรันภารกิจหลายขั้นอัตโนมัติ',
+    changes: [
+      'Per-Chat Scoped Files: แยก "เฉพาะแชทนี้" กับ "ไฟล์กลางทีม" พร้อมแถบกรองด้านบน Workbench, สารบัญ 3 หมวด (เฉพาะแชทนี้ / ไฟล์กลางทีม / แชทอื่นในทีม), ปุ่มดึงมา/แชร์ทีม และจำไฟล์ที่เปิดแยกตามแชท',
+      'Visual UI Element Picker ("เลือกจุด UI"): กดชี้ปุ่มหรือการ์ดในหน้าพรีวิวสด ระบบดึง Selector + ขนาด + โค้ด/บรรทัด พร้อมช่องพิมพ์คำสั่ง "สั่งแก้จุดนี้" ส่งตรงเข้าแชท',
+      'Hunk-by-Hunk Diff Review ("เลือกทีละท่อน"): ติ๊กเลือกอนุมัติหรือย้อนกลับเฉพาะท่อนที่ต้องการได้ทั้งในหน้า Diff ของ Workbench และในการ์ด Proposal ในแชท',
+      'Autonomous Multi-Step Mission Pipeline ("ภารกิจ Auto"): 3 สูตรสำเร็จ (สร้าง & ขัดเกลา / Workshop เต็มระบบ / ปั้น UI ระดับโปร) พร้อมแถบขั้นสดและ Checkpoint Pause พักรออนุมัติทีละขั้น',
+    ],
+    testChecklist: [
+      {
+        id: 'v310-scoped-files',
+        where: 'แถบไฟล์ Workbench (ฝั่งขวา หรือแท็บ "ไฟล์" บนมือถือ)',
+        howToTest:
+          'ลองสร้างไฟล์ใหม่แบบ "เฉพาะแชทนี้" แล้วกดสร้างแชทใหม่ในทีมเดิม ตรวจว่าไฟล์ไม่ปนกัน และลองเปิดดูหมวด "แชทอื่นในทีม" ในสารบัญไฟล์เพื่อกด "ดึงมา" หรือ "แชร์ทีม"',
+        action: 'workbench',
+        actionLabel: 'เปิดหน้าไฟล์',
+      },
+      {
+        id: 'v310-ui-picker',
+        where: 'หน้าพรีวิวโค้ด HTML / SVG / JSX (ในแชทหรือใน Workbench) -> ปุ่ม "เลือกจุด UI"',
+        howToTest:
+          'เปิดพรีวิว UI แล้วกดปุ่ม "เลือกจุด UI" จากนั้นคลิกองค์ประกอบใดก็ได้บนจอ พิมพ์คำสั่งสั้นๆ แล้วกด "สั่งแก้จุดนี้"',
+      },
+      {
+        id: 'v310-pipeline',
+        where: 'แถบเครื่องมือเหนือช่องพิมพ์แชท -> ปุ่ม "ภารกิจ Auto"',
+        howToTest:
+          'เลือก 1 สูตร พิมพ์เป้าหมาย ติ๊กเปิด Checkpoint Pause แล้วกดเริ่มภารกิจ ตรวจแถบขั้นสดและปุ่มอนุมัติ/ข้าม/หยุด',
+      },
+    ],
+  },
+  {
+    version: 'v3.0.0',
+    phaseNumber: 3,
+    phaseLabel: 'Phase 3',
+    date: '2026-12-19',
+    title: 'Direct Stream, Local CLI Bridge (:8901), Thinking Effort, External Bridge & แจ้งเตือน Android',
+    summary:
+      'ทะลุขีดจำกัด Timeout 60 วิของ Vercel รองรับเชื่อมต่อ Termux CLI บน Android, ปรับระดับการคิด, ย่อความจำแชท และแจ้งเตือนเมื่อ AI เสร็จ',
+    changes: [
+      'Direct Browser Stream & Seamless In-Place Continue: สตรีมตรงไม่ติด 60s Vercel timeout พร้อมแยกสาเหตุ Timeout vs Max Tokens และกดต่อท้ายบับเบิลเดิมเนียนๆ',
+      'Standalone Local CLI Bridge (scripts/local-bridge.mjs พอร์ต 8901): เชื่อมต่อ agy / claude / codex จาก Termux หรือ PC โดยไม่ต้องผ่าน SillyTavern พร้อม Self-Healing probe และชุดโมเดล Gemini 4/3.x/2.5',
+      'Reasoning / Thinking Effort (default/off/low/medium/high) + กล่องพับ "ความคิดเบื้องหลัง" และ 1-Click External Bridge สำหรับ Gemini Pro & Claude Pro/Max',
+      'Smart Memory Compaction (ย่อความจำแชท), เซ็ตสกิลจำแยกตามแชท + /bible-curator, Re-parse แยกบับเบิลฟรี 0 Token พร้อม Undo และ Usage & Token Ledger',
+      'ระบบแจ้งเตือน Android/PWA 5 โทนเสียง ปรับความดัง แยกเหตุการณ์ แบนเนอร์ในแอป และ Wake Lock + คู่มือ Studio Handbook',
+    ],
+    testChecklist: [
+      {
+        id: 'v300-cli-api',
+        where: 'ศูนย์ตั้งค่า -> API Presets & Backend',
+        howToTest:
+          'ตรวจตลับ API / CLI Bridge (:8901), ทดสอบกด Sync Models และ Test Connection รวมถึงเช็ก Direct Browser Stream',
+        action: 'api',
+        actionLabel: 'เปิด API Presets',
+      },
+      {
+        id: 'v300-bridge',
+        where: 'เหนือช่องแชท -> ปุ่ม "Bridge (Gemini/Claude)"',
+        howToTest:
+          'เปิดหน้าต่าง Bridge ลองสลับแท็บ Gemini Pro / Claude Pro กดคัดลอก Prompt Pack และทดสอบวางคำตอบกลับเข้าห้องแชท',
+        action: 'bridge',
+        actionLabel: 'เปิด Bridge',
+      },
+      {
+        id: 'v300-usage',
+        where: 'แถบซ้าย -> API Usage & Latency หรือศูนย์ตั้งค่า',
+        howToTest:
+          'ตรวจสอบสถิติ Latency / TTFT / Token แยกตามแชทปัจจุบันหรือทั้งหมด',
+        action: 'usage',
+        actionLabel: 'เปิด Usage Ledger',
+      },
+    ],
+  },
+  {
+    version: 'v2.0.0',
+    phaseNumber: 2,
+    phaseLabel: 'Phase 2',
+    date: '2026-12-17',
+    title: 'Artifact Workbench, Large-File Engine (IndexedDB), Skills Library & PWA',
+    summary:
+      'ยกระดับเป็นสตูดิโอทำงานจริงกับไฟล์ขนาดใหญ่หลักล้านตัวอักษร พร้อมคลังสกิล /skills, Google Search, Backup เข้ารหัส และติดตั้งเป็นแอป PWA',
+    changes: [
+      'Artifact Workbench: โฟลเดอร์เสมือน, ลากไฟล์วาง, ย้อนเวอร์ชัน, เทียบ Diff, เรนเดอร์ Mermaid SVG สด และส่งออก .zip',
+      'Large-File Engine: เก็บไฟล์ใหญ่ลง IndexedDB, โหมด Smart Outline, 2-Pass Agentic Read/Search และ Virtualized Editor 60fps',
+      'Skills Library (/skills): 14 สกิลสำเร็จรูป + สร้าง/นำเข้า/ส่งออกสกิลเอง + Google Search Grounding',
+      'Encrypted Backup (AES-GCM 256) สำหรับย้ายเครื่อง, External AI Handoff Pack, 6 ธีมสี และ PWA Auto-Update บน Vercel',
+    ],
+    testChecklist: [
+      {
+        id: 'v200-skills',
+        where: 'พิมพ์ / ในช่องแชท หรือเปิดคลัง Skills Library',
+        howToTest:
+          'ลองเปิด/ปิดสกิล บันทึกเซ็ตสกิลโปรด และตรวจว่าแต่ละแชทจำสกิลแยกกัน',
+        action: 'skills',
+        actionLabel: 'เปิด Skills',
+      },
+      {
+        id: 'v200-backup',
+        where: 'ศูนย์ตั้งค่า -> Backup / ย้ายเครื่อง',
+        howToTest:
+          'ทดสอบส่งออกไฟล์สำรอง .json (พร้อมลองตัวเลือกเข้ารหัส AES-256) เพื่อมั่นใจว่าย้ายเครื่องได้ปลอดภัย',
+        action: 'backup',
+        actionLabel: 'เปิด Backup',
+      },
+    ],
+  },
+  {
+    version: 'v1.0.0',
+    phaseNumber: 1,
+    phaseLabel: 'Phase 1',
+    date: '2026-12-15',
+    title: 'Core Multi-Agent Group Chat, Auto-Debate, Branch Tree & Project Bible',
+    summary:
+      'วางรากฐานห้องประชุม Multi-Agent AI ภาษาไทยที่ถกเถียงกันเองได้ แตกแขนงแชทได้ และจำกฎโปรเจกต์ข้ามแชทผ่าน Project Bible',
+    changes: [
+      'ห้องแชททีม Multi-Agent รองรับ XML Stream และ Deep Roundtable พร้อม @Mention, Direct Summon, Mute สมาชิก และ Auto-Debate 2–5 รอบ',
+      'Reply / ลากคลุมข้อความเพื่ออ้างอิงเฉพาะท่อน, แก้ไขและ Swipe สลับเวอร์ชันคำตอบ และแตกแขนงแชทเป็น Branch Tree',
+      'การ์ดโหวตแนวทาง (Decision Vote Card), สรุปรายงานประชุม (Meeting Minutes) และ Project Bible ความจำหลักข้ามแชท',
+    ],
+    testChecklist: [
+      {
+        id: 'v100-bible',
+        where: 'ปุ่ม "Bible" บนหัวห้องแชท',
+        howToTest:
+          'ลองเพิ่มหรือปักหมุดกฎเหล็กเข้า Project Bible แล้วเปิดแชทใหม่เพื่อยืนยันว่าทีมยังจำกฎเดิมได้',
+        action: 'bible',
+        actionLabel: 'เปิด Project Bible',
+      },
+    ],
+  },
+];
+
+export const PLANNED_NEXT_PHASES: PlannedPhaseItem[] = [
+  {
+    phaseNumber: 10,
+    targetVersion: 'v3.7.0',
+    title: 'Visual Project Bible, Memory Map & Cross-Project Intelligence',
+    goal: 'มองเห็นความเชื่อมโยงของความรู้ทั้งโปรเจกต์แบบแผนภาพ พร้อมค้นหาความจำและไฟล์ข้ามแขนงแชทได้ทันที',
+    items: [
+      'Visual Project Bible & Memory Map: หน้าแผนภาพอินเทอร์แอกทีฟแสดงความเชื่อมโยงระหว่างกฎ Project Bible, แขนงแชท (Branch Tree), ไฟล์ใน Workbench และสกิลที่ใช้',
+      'Global Instant Search (Cmd/Ctrl+K): ค้นหาข้อความ ข้อตกลง Bible โค้ดในไฟล์ และสูตร Pipeline ข้ามทุกแชทในทีมเดียวจากจุดเดียว',
+      'Playtest Scenario Library & Scorecards: บันทึกฉากทดสอบ Playtest ซ้ำได้พร้อมเกณฑ์ให้คะแนนอัตโนมัติ (หลุดบท / กฎ Bible / จังหวะเกม) เพื่อเทียบผลก่อน-หลังแก้',
+    ],
+  },
+];

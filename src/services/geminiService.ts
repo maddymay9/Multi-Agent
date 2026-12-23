@@ -1,7 +1,9 @@
 import {
+  AgentActivityStep,
+  AgentMember,
+  AgentWorkReport,
   AIBibleUpsert,
   AIFileOperation,
-  AgentMember,
   ApiPreset,
   ApiUsageRecord,
   BackendProvider,
@@ -533,6 +535,13 @@ const BIBLE_UPSERT_TAG_GUIDE = `อัปเดต Project Bible อัตโน
 สรุปสาระสำคัญ กฎเหล็ก หรือสเปกที่ทีมตกลงร่วมกันและต้องยึดถือข้ามแชท
 </bible_upsert>`;
 
+const WORK_REPORT_TAG_GUIDE = `รายงานคืบหน้า Sub-batch & ส่งไม้ต่อ (<work_status> — ใส่เฉพาะเมื่องานมีหลายขั้น/แบ่ง Batch/ส่งไม้ต่อให้สมาชิกคนถัดไป):
+<work_status owner="ชื่อผู้ทำหลักรอบนี้" current="สรุปสั้นๆ ว่าทำอะไรเสร็จในรอบนี้" next_owner="ชื่อคนรับไม้ต่อ (ถ้ามี)" next="งานขั้นถัดไปที่ควรทำต่อ">
+  <batch status="done" owner="ชื่อ">Sub-batch ที่เสร็จแล้ว</batch>
+  <batch status="running" owner="ชื่อ">Sub-batch ที่กำลังทำอยู่</batch>
+  <batch status="pending" owner="ชื่อ">Sub-batch ที่รอคิวทำต่อ</batch>
+</work_status>`;
+
 function buildSkillsDirectiveSection(activeSkills?: SkillItem[]): string {
   if (!activeSkills || activeSkills.length === 0) return '';
   return `\n\n=== ACTIVE STUDIO SKILLS (คำสั่งพิเศษที่ผู้ใช้เปิดใช้งานในรอบนี้ — ต้องปฏิบัติตามอย่างเคร่งครัด) ===\n${activeSkills
@@ -593,6 +602,8 @@ ${DECISION_TAG_GUIDE}
 
 ${BIBLE_UPSERT_TAG_GUIDE}
 
+${WORK_REPORT_TAG_GUIDE}
+
 === รูปแบบเอาต์พุตบังคับ (XML Tag Stream — กฎเหล็กเด็ดขาด!) ===
 - **ห้ามรวมคำพูดของหลายคนไว้ใน \`<message>\` เดียวเด็ดขาด!**
 - ทุกครั้งที่เปลี่ยนตัวละคร **ต้อง** ปิด \`</message>\` ของคนก่อนหน้า และเปิด \`<message speaker="ชื่อสมาชิก" role="ตำแหน่ง">\` ใหม่เสมอ (ต้องมีอย่างน้อย 2 แท็ก \`<message>\` เมื่อมีสมาชิก Active มากกว่า 1 คน)
@@ -609,7 +620,7 @@ ${BIBLE_UPSERT_TAG_GUIDE}
 เนื้อหาโต้ตอบ แย้ง หรือขยายความจาก ${activeMembers[1]?.name || 'สมาชิกคนที่ 2'}...
 </message>
 
-(ทำซ้ำ \`<message speaker="..." role="...">...</message>\` ต่อไปเรื่อยๆ ตามจังหวะการถกเถียง แล้วค่อยต่อท้ายด้วย \`<decision>\`, \`<bible_upsert>\` และ/หรือ \`<file_op>\` ท้ายสุดเฉพาะเมื่อเหมาะสม)`;
+(ทำซ้ำ \`<message speaker="..." role="...">...</message>\` ต่อไปเรื่อยๆ ตามจังหวะการถกเถียง แล้วค่อยต่อท้ายด้วย \`<work_status>\`, \`<decision>\`, \`<bible_upsert>\` และ/หรือ \`<file_op>\` ท้ายสุดเฉพาะเมื่อเหมาะสม)`;
 }
 
 function buildRoundtableAgentSystemInstruction(
@@ -644,7 +655,7 @@ ${phaseMeta.directive}${buildSkillsDirectiveSection(activeSkills)}
 4. ใช้ภาษาเดียวกับผู้ใช้
 ${
   isLastSpeaker
-    ? `\nเนื่องจากคุณเป็นผู้พูดคนสุดท้ายของรอบนี้ (หรือถูกเรียกพูดแทรกโดยตรง):\n${getFileOpsInstruction(fileIntentMode)}\n\n${DECISION_TAG_GUIDE}\n\n${BIBLE_UPSERT_TAG_GUIDE}\n(เขียนบทวิเคราะห์ของคุณเป็น Markdown ปกติก่อน แล้วค่อยต่อท้ายด้วย <decision>, <bible_upsert> หรือ <file_op> เฉพาะเมื่อเหมาะสม)`
+    ? `\nเนื่องจากคุณเป็นผู้พูดคนสุดท้ายของรอบนี้ (หรือถูกเรียกพูดแทรกโดยตรง):\n${getFileOpsInstruction(fileIntentMode)}\n\n${DECISION_TAG_GUIDE}\n\n${BIBLE_UPSERT_TAG_GUIDE}\n\n${WORK_REPORT_TAG_GUIDE}\n(เขียนบทวิเคราะห์ของคุณเป็น Markdown ปกติก่อน แล้วค่อยต่อท้ายด้วย <work_status>, <decision>, <bible_upsert> หรือ <file_op> เฉพาะเมื่อเหมาะสม)`
     : `\nรอบนี้โฟกัสที่บทวิเคราะห์และการถกเถียงเชิงลึกของคุณในรูปแบบ Markdown เต็มรูปแบบ (ไม่ต้องใส่แท็ก <message> หรือ <file_op>)`
 }`;
 }
@@ -1594,6 +1605,8 @@ export interface RunTeamStreamResult {
   fileOps: AIFileOperation[];
   decisions: DecisionCardData[];
   bibleUpserts: AIBibleUpsert[];
+  activityLog?: AgentActivityStep[];
+  workReport?: AgentWorkReport;
   sources?: WebSourceCitation[];
   cancelled?: boolean;
 }
@@ -1920,11 +1933,40 @@ export async function runTeamStreamTurn(
       });
 
     let streamRes = await runXmlPass(built.promptText);
+    const activityLog: AgentActivityStep[] = [];
 
     // 2-Pass Agentic Large-File Read/Search Loop
     if (built.hasLargeFiles && !signal?.aborted) {
       const inspectReqs = extractAgentFileInspectRequests(streamRes.text);
       if (inspectReqs.length > 0) {
+        inspectReqs.forEach((req, idx) => {
+          if (req.type === 'read_range') {
+            activityLog.push({
+              id: `act-read-${Date.now()}-${idx}`,
+              kind: 'read_file',
+              label: `อ่านไฟล์ ${req.file}`,
+              filename: req.file,
+              lineRange:
+                typeof req.start === 'number' && typeof req.end === 'number'
+                  ? `L${req.start}–L${req.end}`
+                  : undefined,
+              detail:
+                typeof req.start === 'number' && typeof req.end === 'number'
+                  ? `ดึงช่วงบรรทัด ${req.start}–${req.end} จากไฟล์ขนาดใหญ่`
+                  : 'อ่านช่วงโค้ดจากไฟล์ขนาดใหญ่',
+              status: 'done',
+            });
+          } else {
+            activityLog.push({
+              id: `act-search-${Date.now()}-${idx}`,
+              kind: 'search_file',
+              label: `ค้นหาใน ${req.file}`,
+              filename: req.file,
+              detail: req.query ? `คำค้น: "${req.query}"` : 'ค้นหาตำแหน่งในไฟล์',
+              status: 'done',
+            });
+          }
+        });
         const fulfilled = fulfillAgentFileInspectRequests(inspectReqs, files);
         if (fulfilled) {
           const pass2Built = buildSharedContextPrompt({
@@ -1974,6 +2016,8 @@ export async function runTeamStreamTurn(
       fileOps: fileIntentMode === 'chat-only' ? [] : finalParsed.fileOps,
       decisions: finalParsed.decisions,
       bibleUpserts: finalParsed.bibleUpserts,
+      activityLog,
+      workReport: finalParsed.workReport,
       sources: streamRes.sources,
     };
   }
@@ -1992,6 +2036,7 @@ export async function runTeamStreamTurn(
   let collectedFileOps: AIFileOperation[] = [];
   let collectedDecisions: DecisionCardData[] = [];
   let collectedBibleUpserts: AIBibleUpsert[] = [];
+  let latestWorkReport: AgentWorkReport | undefined;
   const allSources: WebSourceCitation[] = [];
 
   for (let i = 0; i < speakersToRun.length; i++) {
@@ -2153,6 +2198,9 @@ export async function runTeamStreamTurn(
     if (parsedFinal.bibleUpserts.length > 0) {
       collectedBibleUpserts = [...collectedBibleUpserts, ...parsedFinal.bibleUpserts];
     }
+    if (parsedFinal.workReport) {
+      latestWorkReport = parsedFinal.workReport;
+    }
 
     onProgress({
       messages: accumulatedMessages.map((m) => ({ ...m, isStreaming: false })),
@@ -2165,6 +2213,7 @@ export async function runTeamStreamTurn(
     fileOps: fileIntentMode === 'chat-only' ? [] : collectedFileOps,
     decisions: collectedDecisions,
     bibleUpserts: collectedBibleUpserts,
+    workReport: latestWorkReport,
     sources: allSources,
   };
 }
@@ -2413,9 +2462,39 @@ export function buildExternalBridgePrompt(params: {
   ].join('\n');
 }
 
+export interface CompactSessionResult {
+  summary: string;
+  bibleUpserts: AIBibleUpsert[];
+}
+
+function parseCompactionBibleUpserts(raw: string): {
+  cleanText: string;
+  bibleUpserts: AIBibleUpsert[];
+} {
+  const bibleUpserts: AIBibleUpsert[] = [];
+  const validCategories = new Set(['core', 'decision', 'rule', 'character', 'note']);
+  const regex =
+    /<bible_upsert\s+[^>]*category=["']([^"']+)["'][^>]*title=["']([^"']+)["'][^>]*>([\s\S]*?)<\/bible_upsert>/gi;
+
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(raw)) !== null) {
+    const rawCat = (match[1] || 'core').trim().toLowerCase();
+    const category = (validCategories.has(rawCat) ? rawCat : 'core') as AIBibleUpsert['category'];
+    const title = (match[2] || '').trim();
+    const content = (match[3] || '').trim();
+    if (title && content) {
+      bibleUpserts.push({ category, title, content });
+    }
+  }
+
+  const cleanText = raw.replace(regex, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { cleanText, bibleUpserts };
+}
+
 /**
  * Generates a rolling Smart Memory Compaction summary for long chats so subsequent
  * turns send [COMPACTED MEMORY] + recent turns instead of bloated full history.
+ * Optionally extracts confirmed durable rules/decisions for Project Bible sync.
  */
 export async function compactSessionHistory(params: {
   provider: BackendProvider;
@@ -2426,10 +2505,13 @@ export async function compactSessionHistory(params: {
   teamName: string;
   messages: ChatMessage[];
   existingMemory?: string;
+  extractBibleRules?: boolean;
   onUsageRecord?: (record: ApiUsageRecord) => void;
-}): Promise<string> {
+}): Promise<CompactSessionResult> {
   const relevant = params.messages.filter((m) => m.senderType !== 'system' && !m.isError);
-  if (relevant.length === 0) return params.existingMemory || '';
+  if (relevant.length === 0) {
+    return { summary: params.existingMemory || '', bibleUpserts: [] };
+  }
 
   const buildLocalFallback = (): string => {
     const lines: string[] = [];
@@ -2457,13 +2539,18 @@ export async function compactSessionHistory(params: {
     .map((m) => `[${m.speaker}${m.role ? ` (${m.role})` : ''}]: ${m.content.slice(0, 1100)}`)
     .join('\n\n');
 
+  const bibleRuleAddon = params.extractBibleRules
+    ? `\n\nนอกจากสรุปด้านบน หากพบ "กฎเหล็ก / ข้อสรุปถาวร / สเปกหลัก" ที่ทีมตกลงตรงกันชัดเจน (สูงสุด 3 ข้อ ไม่ต้องใส่ถ้าไม่มี) ให้แนบต่อท้ายด้วยแท็ก:
+<bible_upsert category="core|decision|rule|character|note" title="หัวข้อสั้นชัด">รายละเอียดกฎหรือข้อสรุป</bible_upsert>`
+    : '';
+
   const systemInstruction = `คุณคือ Memory Compactor สำหรับห้องประชุม Multi-Agent AI
 หน้าที่ของคุณคือบีบอัดประวัติแชทเก่าให้เหลือเฉพาะแก่นสำคัญที่จำเป็นต่อการคุยต่ออย่างต่อเนื่อง (ความยาวไม่เกิน 450 คำ ภาษาไทย กระชับเป็นหัวข้อ):
 1) เป้าหมายและบริบทหลักของโปรเจกต์
 2) ข้อสรุป/มติที่ตกลงกันแล้ว
 3) ประเด็นที่ยังค้างหรือข้อควรระวังสำคัญ
 4) ชื่อไฟล์/ระบบ/ตัวแปรสำคัญที่พูดถึง
-ห้ามใส่ข้อความเกริ่นนำ ตอบเป็น Markdown Bullet กระชับพร้อมใช้งานทันที`;
+ห้ามใส่ข้อความเกริ่นนำ ตอบเป็น Markdown Bullet กระชับพร้อมใช้งานทันที${bibleRuleAddon}`;
 
   const promptText = [
     `ทีม: ${params.teamName}`,
@@ -2509,12 +2596,108 @@ export async function compactSessionHistory(params: {
         estOutputTokens: estimateTokens(text),
         status: 'ok',
       });
-      return text;
+      if (params.extractBibleRules) {
+        const parsed = parseCompactionBibleUpserts(text);
+        return {
+          summary: parsed.cleanText || buildLocalFallback(),
+          bibleUpserts: parsed.bibleUpserts,
+        };
+      }
+      return { summary: text, bibleUpserts: [] };
     }
   } catch {
     // Fall back to deterministic local compaction so the user always gets instant compression
   }
 
-  return buildLocalFallback();
+  return { summary: buildLocalFallback(), bibleUpserts: [] };
 }
+
+export interface PlaytestHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/**
+ * Executes a single live Playtest Sandbox turn using the exact same Direct Stream /
+ * Local CLI Bridge / Proxy / Official Gemini + Auto-Fallback pipeline as the main Studio.
+ */
+export async function runPlaytestTurn(params: {
+  provider: BackendProvider;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  presetName?: string;
+  fallbackPreset?: ApiPreset;
+  directBrowserStream?: boolean;
+  reasoningEffort?: ReasoningEffort;
+  temperature?: number;
+  sessionId?: string;
+  teamId?: string;
+  systemPrompt: string;
+  history: PlaytestHistoryItem[];
+  userInput: string;
+  signal?: AbortSignal;
+  onDelta?: (textSoFar: string, thoughtsSoFar?: string) => void;
+  onUsageRecord?: (record: ApiUsageRecord) => void;
+}): Promise<{
+  text: string;
+  thoughts?: string;
+  latencyMs: number;
+  ttftMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  usedDirect?: boolean;
+}> {
+  const cleanModel = params.model.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
+  const startMs = performance.now();
+
+  const historyBlock = params.history
+    .slice(-20)
+    .map((m) => `${m.role === 'user' ? 'Player/User' : 'AI/Character'}: ${m.content}`)
+    .join('\n\n');
+
+  const promptText = [
+    historyBlock ? `=== PLAYTEST CONVERSATION HISTORY ===\n${historyBlock}` : '',
+    `=== CURRENT PLAYER INPUT ===\n${params.userInput.trim()}`,
+    `Respond directly in-character / as the simulated system according to the System Rules. Do NOT break character or wrap output in XML studio tags.`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const result = await fetchSseWithFallback({
+    provider: params.provider,
+    baseUrl: params.baseUrl,
+    apiKey: params.apiKey,
+    model: cleanModel,
+    presetName: params.presetName || 'Playtest',
+    sessionId: params.sessionId,
+    teamId: params.teamId,
+    fallbackPreset: params.fallbackPreset,
+    temperature: params.temperature,
+    directBrowserStream: params.directBrowserStream,
+    reasoningEffort: params.reasoningEffort,
+    enableGoogleSearch: false,
+    systemInstruction:
+      params.systemPrompt.trim() ||
+      'You are an interactive playtest simulator. Follow the user prompt naturally and stay consistent.',
+    promptText,
+    signal: params.signal,
+    onRawText: (fullText, _sources, thoughtsSoFar) => {
+      params.onDelta?.(fullText, thoughtsSoFar);
+    },
+    onUsageRecord: params.onUsageRecord,
+  });
+
+  const latencyMs = Math.round(performance.now() - startMs);
+  return {
+    text: result.text.trim(),
+    thoughts: result.thoughts?.trim() || undefined,
+    latencyMs,
+    ttftMs: result.metrics.firstTokenMs,
+    inputTokens: result.metrics.inputTokens,
+    outputTokens: result.metrics.outputTokens,
+    usedDirect: result.metrics.usedDirectStream,
+  };
+}
+
 

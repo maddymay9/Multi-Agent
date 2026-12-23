@@ -9,16 +9,25 @@ import {
   AlertCircle,
   Gauge,
   Calculator,
+  DollarSign,
 } from 'lucide-react';
-import { ApiUsageRecord } from '../types';
+import { ApiPreset, ApiUsageRecord } from '../types';
+import {
+  calculateUsageCostUsd,
+  formatThbApprox,
+  formatUsd,
+  resolvePresetPricing,
+} from '../utils/pricing';
 
 type UsageScopeFilter = 'session' | 'today' | 'all';
 
 interface UsageStatsModalProps {
   isOpen: boolean;
   records: ApiUsageRecord[];
+  presets?: ApiPreset[];
   activeSessionId?: string;
   activeSessionTitle?: string;
+  onOpenApiSettings?: () => void;
   onClear: () => void;
   onClose: () => void;
 }
@@ -31,12 +40,39 @@ function formatMs(ms: number): string {
 export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
   isOpen,
   records,
+  presets = [],
   activeSessionId,
   activeSessionTitle,
+  onOpenApiSettings,
   onClear,
   onClose,
 }) => {
   const [scope, setScope] = useState<UsageScopeFilter>('all');
+
+  const presetMap = useMemo(() => {
+    const byId = new Map<string, ApiPreset>();
+    const byName = new Map<string, ApiPreset>();
+    for (const p of presets) {
+      byId.set(p.id, p);
+      byName.set(p.name, p);
+    }
+    return { byId, byName };
+  }, [presets]);
+
+  const computeRecordCost = (r: ApiUsageRecord): number => {
+    const matchedPreset =
+      (r.presetId ? presetMap.byId.get(r.presetId) : undefined) ||
+      presetMap.byName.get(r.presetName);
+    if (matchedPreset && (typeof matchedPreset.costPer1MInput === 'number' || typeof matchedPreset.costPer1MOutput === 'number')) {
+      const pricing = resolvePresetPricing(matchedPreset, r.model);
+      return calculateUsageCostUsd(r.estInputTokens, r.estOutputTokens, pricing);
+    }
+    if (typeof r.estimatedCostUsd === 'number' && Number.isFinite(r.estimatedCostUsd)) {
+      return r.estimatedCostUsd;
+    }
+    const pricing = resolvePresetPricing(matchedPreset, r.model);
+    return calculateUsageCostUsd(r.estInputTokens, r.estOutputTokens, pricing);
+  };
 
   const filteredRecords = useMemo(() => {
     if (scope === 'session' && activeSessionId) {
@@ -58,6 +94,7 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
     const totalOut = filteredRecords.reduce((s, r) => s + r.estOutputTokens, 0);
     const totalCombined = totalIn + totalOut;
     const exactCount = filteredRecords.filter((r) => r.isExactTokens).length;
+    const totalCostUsd = filteredRecords.reduce((s, r) => s + computeRecordCost(r), 0);
     const avgLatency =
       total > 0 ? Math.round(filteredRecords.reduce((s, r) => s + r.latencyMs, 0) / total) : 0;
 
@@ -86,11 +123,21 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
         ttftCount: number;
         inTokens: number;
         outTokens: number;
+        costUsd: number;
+        rateLabel: string;
       }
     >();
 
     for (const r of filteredRecords) {
       const key = `${r.presetName}__${r.model}`;
+      const matchedPreset =
+        (r.presetId ? presetMap.byId.get(r.presetId) : undefined) ||
+        presetMap.byName.get(r.presetName);
+      const pricing = resolvePresetPricing(matchedPreset, r.model);
+      const rateLabel = pricing.isFreeLocal
+        ? '$0 / 1M (Free/CLI)'
+        : `$${pricing.inputPer1M} / $${pricing.outputPer1M} per 1M${pricing.isCustom ? ' ★' : ''}`;
+
       const prev = grouped.get(key) || {
         key,
         presetName: r.presetName,
@@ -102,6 +149,8 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
         ttftCount: 0,
         inTokens: 0,
         outTokens: 0,
+        costUsd: 0,
+        rateLabel,
       };
       prev.calls += 1;
       if (r.status === 'ok') prev.okCalls += 1;
@@ -112,6 +161,7 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
       }
       prev.inTokens += r.estInputTokens;
       prev.outTokens += r.estOutputTokens;
+      prev.costUsd += computeRecordCost(r);
       grouped.set(key, prev);
     }
 
@@ -123,12 +173,13 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
       totalIn,
       totalOut,
       totalCombined,
+      totalCostUsd,
       avgLatency,
       avgTtft,
       avgTokensPerCall,
       groups: Array.from(grouped.values()).sort((a, b) => b.calls - a.calls),
     };
-  }, [filteredRecords]);
+  }, [filteredRecords, presetMap]);
 
   if (!isOpen) return null;
 
@@ -145,14 +196,27 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
             <Activity className="h-5 w-5 text-sky-400 shrink-0" />
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-semibold text-slate-100 truncate">
-                Usage & Token Ledger
+                Usage, Cost & Token Ledger
               </h2>
               <p className="text-[11px] sm:text-xs text-slate-400 truncate">
-                บัญชีเวลาตอบ (Total / TTFT), โทเคน Input + Output และตัวช่วยคำนวณโควต้าแยกตามโมเดล
+                บัญชีเวลาตอบ (Total / TTFT), โทเคน Input + Output และประมาณการค่าใช้จ่ายตามเรตต่อ 1M Tokens
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenApiSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenApiSettings();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+              >
+                <DollarSign className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">ตั้งราคา / 1M tok</span>
+              </button>
+            )}
             {records.length > 0 && (
               <button
                 type="button"
@@ -224,12 +288,25 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
         <div className="overflow-y-auto p-4 sm:p-5 space-y-5">
           {/* KPI Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="rounded-xl border border-emerald-500/30 bg-[#0B1120] p-3">
+              <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                <DollarSign className="h-3 w-3 text-emerald-400" />
+                <span>ค่าใช้จ่ายประมาณการ</span>
+              </div>
+              <div className="mt-1 text-lg sm:text-xl font-bold font-mono text-emerald-300 tabular-nums">
+                {formatUsd(summary.totalCostUsd)}
+              </div>
+              <div className="text-[10px] font-mono text-slate-400 mt-0.5 tabular-nums">
+                {formatThbApprox(summary.totalCostUsd)} · {summary.total.toLocaleString()} คอล ({summary.successRate}%)
+              </div>
+            </div>
+
             <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3">
               <div className="text-[11px] text-slate-400">ยอดโทเคนรวม (In + Out)</div>
               <div className="mt-1 text-lg sm:text-xl font-bold font-mono text-amber-300 tabular-nums">
                 {summary.totalCombined.toLocaleString()}
               </div>
-              <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+              <div className="text-[10px] font-mono text-slate-500 mt-0.5 tabular-nums">
                 ↑{summary.totalIn.toLocaleString()} · ↓{summary.totalOut.toLocaleString()}
               </div>
             </div>
@@ -242,7 +319,7 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
               <div className="mt-1 text-lg sm:text-xl font-bold font-mono text-sky-300 tabular-nums">
                 {formatMs(summary.avgLatency)}
               </div>
-              <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+              <div className="text-[10px] font-mono text-slate-500 mt-0.5 tabular-nums">
                 {summary.avgTtft > 0 ? `First Token ~${formatMs(summary.avgTtft)}` : `${summary.avgLatency.toLocaleString()} ms`}
               </div>
             </div>
@@ -257,16 +334,6 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
               </div>
               <div className="text-[10px] text-slate-500 mt-0.5">tokens / request</div>
             </div>
-
-            <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3">
-              <div className="text-[11px] text-slate-400">จำนวนคอล / สำเร็จ</div>
-              <div className="mt-1 text-lg sm:text-xl font-bold font-mono text-emerald-300 tabular-nums">
-                {summary.total.toLocaleString()}
-              </div>
-              <div className="text-[10px] text-emerald-400 mt-0.5">
-                ผ่าน {summary.successRate}% ({summary.okCount}/{summary.total})
-              </div>
-            </div>
           </div>
 
           {/* Quota Budget Estimator */}
@@ -279,19 +346,19 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
               <div className="grid grid-cols-3 gap-2 text-center">
                 <div className="rounded-lg border border-slate-800/80 bg-[#0B1120]/80 px-2 py-1.5">
                   <div className="text-[10px] text-slate-400">โควต้า 250K TPM</div>
-                  <div className="text-xs font-bold font-mono text-slate-100 mt-0.5">
+                  <div className="text-xs font-bold font-mono text-slate-100 mt-0.5 tabular-nums">
                     ~{Math.max(1, Math.floor(250000 / summary.avgTokensPerCall))} คอล/นาที
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-800/80 bg-[#0B1120]/80 px-2 py-1.5">
                   <div className="text-[10px] text-slate-400">งบ 1M Tokens</div>
-                  <div className="text-xs font-bold font-mono text-emerald-300 mt-0.5">
+                  <div className="text-xs font-bold font-mono text-emerald-300 mt-0.5 tabular-nums">
                     ~{Math.max(1, Math.floor(1000000 / summary.avgTokensPerCall))} คอล
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-800/80 bg-[#0B1120]/80 px-2 py-1.5">
                   <div className="text-[10px] text-slate-400">สัดส่วน In / Out</div>
-                  <div className="text-xs font-bold font-mono text-indigo-300 mt-0.5">
+                  <div className="text-xs font-bold font-mono text-indigo-300 mt-0.5 tabular-nums">
                     {summary.totalCombined > 0
                       ? `${Math.round((summary.totalIn / summary.totalCombined) * 100)}% / ${Math.round(
                           (summary.totalOut / summary.totalCombined) * 100
@@ -305,9 +372,12 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
 
           {/* Breakdown by Preset & Model */}
           <div className="space-y-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-              <Cpu className="h-3.5 w-3.5 text-sky-400" />
-              <span>เปรียบเทียบตามตลับ API และโมเดล</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                <Cpu className="h-3.5 w-3.5 text-sky-400" />
+                <span>เปรียบเทียบตามตลับ API และโมเดล</span>
+              </div>
+              <span className="text-[10.5px] text-slate-500">★ = ราคาที่ตั้งเองในตลับ API</span>
             </div>
 
             {summary.groups.length === 0 ? (
@@ -322,8 +392,8 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
                       <th className="px-3 py-2 font-medium">ตลับ / โมเดล</th>
                       <th className="px-3 py-2 font-medium text-right">คอล</th>
                       <th className="px-3 py-2 font-medium text-right">เวลา / TTFT</th>
-                      <th className="px-3 py-2 font-medium text-right">In / Out (รวม)</th>
-                      <th className="px-3 py-2 font-medium text-right">สำเร็จ</th>
+                      <th className="px-3 py-2 font-medium text-right">In / Out</th>
+                      <th className="px-3 py-2 font-medium text-right">ค่าใช้จ่าย</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
@@ -332,11 +402,15 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
                         <td className="px-3 py-2">
                           <div className="font-medium text-slate-200">{g.presetName}</div>
                           <div className="text-[11px] font-mono text-slate-400">{g.model}</div>
+                          <div className="text-[10px] font-mono text-slate-500">{g.rateLabel}</div>
                         </td>
-                        <td className="px-3 py-2 text-right font-mono text-slate-200">
-                          {g.calls}
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-200">
+                          <div>{g.calls}</div>
+                          <div className="text-[10px] text-emerald-400">
+                            {Math.round((g.okCalls / g.calls) * 100)}%
+                          </div>
                         </td>
-                        <td className="px-3 py-2 text-right font-mono text-sky-300">
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-sky-300">
                           <div>{formatMs(Math.round(g.totalLatency / g.calls))}</div>
                           {g.ttftCount > 0 && (
                             <div className="text-[10px] text-slate-500">
@@ -344,7 +418,7 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono text-slate-300">
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-300">
                           <div>
                             {g.inTokens.toLocaleString()} / {g.outTokens.toLocaleString()}
                           </div>
@@ -352,8 +426,13 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
                             รวม {(g.inTokens + g.outTokens).toLocaleString()}
                           </div>
                         </td>
-                        <td className="px-3 py-2 text-right font-mono text-emerald-400">
-                          {Math.round((g.okCalls / g.calls) * 100)}%
+                        <td className="px-3 py-2 text-right font-mono tabular-nums">
+                          <div className="font-semibold text-emerald-300">
+                            {formatUsd(g.costUsd)}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {formatThbApprox(g.costUsd)}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -370,47 +449,51 @@ export const UsageStatsModal: React.FC<UsageStatsModalProps> = ({
                 บันทึกการเรียกล่าสุด ({Math.min(filteredRecords.length, 30)} รายการ)
               </div>
               <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                {filteredRecords.slice(0, 30).map((r) => (
-                  <div
-                    key={r.id}
-                    className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#0B1120]/70 px-3 py-1.5 text-[11px]"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {r.status === 'ok' ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                      ) : (
-                        <AlertCircle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
-                      )}
-                      <span className="font-medium text-slate-200 truncate">{r.presetName}</span>
-                      <span className="font-mono text-slate-400 truncate">{r.model}</span>
-                      {r.usedFallback && (
-                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] text-amber-300 shrink-0">
-                          Fallback
+                {filteredRecords.slice(0, 30).map((r) => {
+                  const rowCost = computeRecordCost(r);
+                  return (
+                    <div
+                      key={r.id}
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#0B1120]/70 px-3 py-1.5 text-[11px]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {r.status === 'ok' ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                        ) : (
+                          <AlertCircle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                        )}
+                        <span className="font-medium text-slate-200 truncate">{r.presetName}</span>
+                        <span className="font-mono text-slate-400 truncate">{r.model}</span>
+                        {r.usedFallback && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] text-amber-300 shrink-0">
+                            Fallback
+                          </span>
+                        )}
+                        {r.isExactTokens && (
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] text-emerald-300 shrink-0">
+                            exact
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0 font-mono tabular-nums text-slate-400">
+                        <span className="text-emerald-300">{formatUsd(rowCost)}</span>
+                        <span className="text-sky-300">
+                          {formatMs(r.latencyMs)}
+                          {r.firstTokenMs ? ` (${formatMs(r.firstTokenMs)})` : ''}
                         </span>
-                      )}
-                      {r.isExactTokens && (
-                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] text-emerald-300 shrink-0">
-                          exact
+                        <span className="text-slate-300">
+                          ↑{r.estInputTokens.toLocaleString()} ↓{r.estOutputTokens.toLocaleString()}
                         </span>
-                      )}
+                        <span className="text-[10px] text-slate-500">
+                          {new Date(r.timestamp).toLocaleTimeString('th-TH', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2.5 shrink-0 font-mono text-slate-400">
-                      <span className="text-sky-300">
-                        {formatMs(r.latencyMs)}
-                        {r.firstTokenMs ? ` (${formatMs(r.firstTokenMs)})` : ''}
-                      </span>
-                      <span className="text-slate-300">
-                        ↑{r.estInputTokens.toLocaleString()} ↓{r.estOutputTokens.toLocaleString()}
-                      </span>
-                      <span className="text-[10px] text-slate-500">
-                        {new Date(r.timestamp).toLocaleTimeString('th-TH', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

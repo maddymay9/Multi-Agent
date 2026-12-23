@@ -49,7 +49,8 @@ export interface AutoDebateState {
   totalRounds: number;
 }
 
-export type PipelinePresetId = 'build-polish' | 'full-workshop' | 'ui-craft';
+export type BuiltInPipelinePresetId = 'build-polish' | 'full-workshop' | 'ui-craft';
+export type PipelinePresetId = BuiltInPipelinePresetId | (string & {});
 
 export type PipelineStageStatus =
   | 'pending'
@@ -65,12 +66,27 @@ export interface PipelineStage {
   phase: WorkshopPhase;
   directive: string;
   status: PipelineStageStatus;
+  /** Optional assigned lead agent member ID / name who holds the baton in this stage */
+  ownerMemberId?: string;
+  ownerName?: string;
+  /** Optional skill IDs temporarily enabled for this stage */
+  skillIds?: string[];
+}
+
+export interface CustomPipelinePreset {
+  id: string;
+  name: string;
+  description: string;
+  isBuiltIn?: boolean;
+  defaultPauseAfterEachStage?: boolean;
+  stages: Array<Omit<PipelineStage, 'status'>>;
 }
 
 export interface AutonomousPipelineState {
   active: boolean;
   paused: boolean;
   presetId: PipelinePresetId;
+  presetName?: string;
   goal: string;
   pauseAfterEachStage: boolean;
   currentStageIndex: number;
@@ -107,6 +123,19 @@ export interface UiPreferences {
   notifySoundWhenFocused?: boolean;
   notifyBannerWhenFocused?: boolean;
   notifyEvents?: NotificationEventPrefs;
+  /** Optional custom tone override per notification event */
+  notifyEventTones?: Partial<Record<keyof NotificationEventPrefs, NotificationToneId>>;
+  // Studio Control Center persisted defaults
+  defaultVoiceLang?: 'th-TH' | 'en-US';
+  defaultPodcastSpeed?: number;
+  defaultPodcastAutoRead?: boolean;
+  defaultFileScope?: 'chat' | 'shared';
+  defaultEngineMode?: EngineMode;
+  defaultFileIntentMode?: FileIntentMode;
+  /** Auto-Memory Compaction settings */
+  autoCompactMemory?: boolean;
+  autoCompactThreshold?: number;
+  autoCompactSyncBible?: boolean;
 }
 
 export interface WebSourceCitation {
@@ -258,6 +287,15 @@ export interface SelectionSnippet {
   uiSelector?: string;
 }
 
+export interface PickedElementComputedStyle {
+  color: string;
+  backgroundColor: string;
+  fontSizePx: number;
+  paddingPx: number;
+  borderRadiusPx: number;
+  fontWeight: string;
+}
+
 export interface PickedUIElement {
   tagName: string;
   selector: string;
@@ -267,6 +305,45 @@ export interface PickedUIElement {
   outerHtml: string;
   width: number;
   height: number;
+  computedStyle?: PickedElementComputedStyle;
+}
+
+export type AgentActivityKind =
+  | 'read_file'
+  | 'search_file'
+  | 'create_file'
+  | 'edit_file'
+  | 'bible_update'
+  | 'web_search'
+  | 'handoff'
+  | 'stage';
+
+export interface AgentActivityStep {
+  id: string;
+  kind: AgentActivityKind;
+  label: string;
+  detail?: string;
+  filename?: string;
+  lineRange?: string;
+  actor?: string;
+  targetActor?: string;
+  status?: 'done' | 'running' | 'failed';
+}
+
+export interface AgentSubBatchItem {
+  id: string;
+  title: string;
+  owner?: string;
+  status: 'done' | 'running' | 'pending';
+  note?: string;
+}
+
+export interface AgentWorkReport {
+  currentOwner?: string;
+  currentTask?: string;
+  nextOwner?: string;
+  nextTask?: string;
+  batches?: AgentSubBatchItem[];
 }
 
 export interface AIBibleUpsert {
@@ -280,6 +357,14 @@ export interface AppliedBibleUpdate {
   title: string;
   category: BibleCategory;
   isUpdate: boolean;
+}
+
+export interface BibleConflictItem {
+  id: string;
+  existingItem: ProjectBibleItem;
+  incoming: AIBibleUpsert;
+  reason: string;
+  severity: 'high' | 'medium';
 }
 
 export interface MessageMetrics {
@@ -319,6 +404,10 @@ export interface ChatMessage {
   proposals?: PendingFileProposal[];
   decisions?: DecisionCardData[];
   bibleUpdates?: AppliedBibleUpdate[];
+  /** Claude-style collapsible tool/file/handoff activity log for this turn */
+  activityLog?: AgentActivityStep[];
+  /** Structured owner/handoff/sub-batch progress report */
+  workReport?: AgentWorkReport;
   isError?: boolean;
   isStreaming?: boolean;
 }
@@ -413,6 +502,9 @@ export interface ApiPreset {
   directBrowserStream?: boolean;
   /** Reasoning / Thinking budget control to reduce TTFT on reasoning models */
   reasoningEffort?: ReasoningEffort;
+  /** Custom pricing per 1,000,000 tokens in USD (undefined = use smart default; 0 = free/local CLI) */
+  costPer1MInput?: number;
+  costPer1MOutput?: number;
   lastTestedAt?: number;
   lastTestStatus?: 'ok' | 'error';
   lastTestLatencyMs?: number;
@@ -441,6 +533,7 @@ export interface ApiSettings {
 export interface ApiUsageRecord {
   id: string;
   timestamp: number;
+  presetId?: string;
   presetName: string;
   provider: BackendProvider;
   model: string;
@@ -449,6 +542,7 @@ export interface ApiUsageRecord {
   estInputTokens: number;
   estOutputTokens: number;
   isExactTokens?: boolean;
+  estimatedCostUsd?: number;
   sessionId?: string;
   teamId?: string;
   status: 'ok' | 'error';

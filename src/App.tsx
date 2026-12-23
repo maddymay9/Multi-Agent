@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Users, MessageSquare, FileCode2, Settings, BellRing } from 'lucide-react';
 import {
+  AgentActivityStep,
   AgentMember,
+  AgentSubBatchItem,
+  AgentWorkReport,
+  AIBibleUpsert,
   AIFileOperation,
   ApiSettings,
   ApiUsageRecord,
@@ -9,8 +13,10 @@ import {
   AutoDebateState,
   AutonomousPipelineState,
   BibleCategory,
+  BibleConflictItem,
   ChatMessage,
   ChatSession,
+  CustomPipelinePreset,
   DecisionCardData,
   DecisionOption,
   EngineMode,
@@ -38,23 +44,29 @@ import {
   createNewChatSession,
   DEFAULT_TEAMS,
 } from './data/presets';
-import { buildPipelineStages } from './data/pipelinePresets';
+import { buildPipelineStages, getAllPipelinePresets } from './data/pipelinePresets';
 import { applyStudioThemeToDom } from './data/themes';
 import {
   loadActiveTeamId,
   loadApiSettings,
+  loadCustomPipelines,
+  loadLastSeenAppVersion,
   loadSkillPresets,
   loadSkills,
   loadTeams,
+  loadTestedQaIds,
   loadUiPrefs,
   loadUsageRecords,
   loadWorkspaces,
   mergeBackupIntoCurrent,
   saveActiveTeamId,
   saveApiSettings,
+  saveCustomPipelines,
+  saveLastSeenAppVersion,
   saveSkillPresets,
   saveSkills,
   saveTeams,
+  saveTestedQaIds,
   saveUiPrefs,
   saveUsageRecords,
   saveWorkspaces,
@@ -70,20 +82,36 @@ import {
 import { applyAIFileOperations } from './utils/fileEngine';
 import { parseStreamingOutput, reparseMergedAgentMessage } from './utils/streamParser';
 import { estimateWorkspaceContextTokens } from './utils/tokens';
+import { detectBibleUpsertConflicts } from './utils/bibleConflict';
+import { calculateUsageCostUsd, resolvePresetPricing } from './utils/pricing';
 import { Sidebar } from './components/Sidebar';
 import { ChatPane } from './components/ChatPane';
 import { ArtifactWorkbench, FileScopeTarget } from './components/ArtifactWorkbench';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { TeamEditorModal } from './components/TeamEditorModal';
 import { ProjectBibleModal } from './components/ProjectBibleModal';
+import {
+  BibleConflictModal,
+  BibleConflictResolution,
+} from './components/BibleConflictModal';
 import { SkillsModal } from './components/SkillsModal';
 import { UsageStatsModal } from './components/UsageStatsModal';
 import { MeetingMinutesModal } from './components/MeetingMinutesModal';
 import { ChatExportModal } from './components/ChatExportModal';
 import { BackupModal } from './components/BackupModal';
+import { StudioBundleModal } from './components/StudioBundleModal';
+import { MergeBundleResult } from './utils/studioBundle';
 import { HandbookModal } from './components/HandbookModal';
-import { StudioSettingsModal } from './components/StudioSettingsModal';
+import {
+  StudioSettingsModal,
+  StudioSettingsTabInput,
+  StudioStorageStats,
+} from './components/StudioSettingsModal';
+import { UpdateLogModal } from './components/UpdateLogModal';
+import { APP_VERSION, UpdateLogDeepLinkAction } from './data/changelog';
 import { ExternalBridgeModal, ExternalBridgeTarget } from './components/ExternalBridgeModal';
+import { PlaytestModal } from './components/PlaytestModal';
+import { PipelineBuilderModal } from './components/PipelineBuilderModal';
 import { OfflineIndicator, PWAUpdateToast } from './components/PWAInstallButton';
 import {
   acquireGenerationWakeLock,
@@ -243,14 +271,32 @@ export default function App() {
   const [isUsageModalOpen, setIsUsageModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [isBundleModalOpen, setIsBundleModalOpen] = useState(false);
   const [bridgeModalState, setBridgeModalState] = useState<{ open: boolean; draftPrompt: string }>({
     open: false,
     draftPrompt: '',
   });
+  const [isPlaytestModalOpen, setIsPlaytestModalOpen] = useState(false);
+  const [isPlaytestDocked, setIsPlaytestDocked] = useState(false);
+  const [isPipelineBuilderOpen, setIsPipelineBuilderOpen] = useState(false);
+  const [customPipelinePresets, setCustomPipelinePresets] = useState<CustomPipelinePreset[]>(() =>
+    loadCustomPipelines()
+  );
+  const [pendingBibleConflicts, setPendingBibleConflicts] = useState<{
+    teamId: string;
+    sourceSpeaker: string;
+    items: BibleConflictItem[];
+  } | null>(null);
+  const [isUpdateLogOpen, setIsUpdateLogOpen] = useState(false);
+  const [lastSeenVersion, setLastSeenVersion] = useState<string | null>(() =>
+    loadLastSeenAppVersion()
+  );
+  const [testedQaIds, setTestedQaIds] = useState<string[]>(() => loadTestedQaIds());
+  const hasUnreadUpdate = lastSeenVersion !== APP_VERSION;
   const [studioSettingsModal, setStudioSettingsModal] = useState<{
     open: boolean;
-    tab: 'display' | 'notifications' | 'system';
-  }>({ open: false, tab: 'display' });
+    tab: StudioSettingsTabInput;
+  }>({ open: false, tab: 'appearance' });
   const [reparseToast, setReparseToast] = useState<{
     message: string;
     undo?: () => void;
@@ -274,12 +320,76 @@ export default function App() {
   const [minutesError, setMinutesError] = useState<string | null>(null);
   const [minutesData, setMinutesData] = useState<MeetingMinutesData | null>(null);
 
-  // Studio Modes & Controls
+  // Studio Modes & Controls (initialized from persisted user defaults)
   const [workbenchViewMode, setWorkbenchViewMode] = useState<WorkbenchViewMode>('code');
-  const [engineMode, setEngineMode] = useState<EngineMode>('xml-stream');
-  const [fileIntentMode, setFileIntentMode] = useState<FileIntentMode>('auto');
+  const [engineMode, setEngineMode] = useState<EngineMode>(
+    () => uiPrefs.defaultEngineMode || 'xml-stream'
+  );
+  const [fileIntentMode, setFileIntentMode] = useState<FileIntentMode>(
+    () => uiPrefs.defaultFileIntentMode || 'auto'
+  );
   const [attachedSnippet, setAttachedSnippet] = useState<SelectionSnippet | null>(null);
   const [chatFocusCounter, setChatFocusCounter] = useState(0);
+
+  useEffect(() => {
+    saveTestedQaIds(testedQaIds);
+  }, [testedQaIds]);
+
+  const handleSaveCustomPipelines = useCallback((nextPresets: CustomPipelinePreset[]) => {
+    setCustomPipelinePresets(nextPresets);
+    saveCustomPipelines(nextPresets);
+  }, []);
+
+  const handleOpenUpdateLog = useCallback(() => {
+    setLastSeenVersion(APP_VERSION);
+    saveLastSeenAppVersion(APP_VERSION);
+    setIsUpdateLogOpen(true);
+  }, []);
+
+  const handleToggleQaItem = useCallback((id: string) => {
+    setTestedQaIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }, []);
+
+  const handleResetQaProgress = useCallback(() => {
+    setTestedQaIds([]);
+  }, []);
+
+  const storageStats = useMemo<StudioStorageStats>(() => {
+    let sessionsCount = 0;
+    let messagesCount = 0;
+    let chatFilesCount = 0;
+    let sharedFilesCount = 0;
+    let bibleCount = 0;
+    let totalBytes = 0;
+
+    for (const ws of Object.values(workspaces)) {
+      sessionsCount += ws.sessions.length;
+      for (const s of ws.sessions) {
+        messagesCount += s.messages.length;
+        for (const m of s.messages) {
+          totalBytes += (m.content?.length || 0) * 2;
+        }
+      }
+      for (const f of ws.files) {
+        if (f.sessionId) chatFilesCount += 1;
+        else sharedFilesCount += 1;
+        totalBytes += (f.content?.length || 0) * 2;
+      }
+      bibleCount += (ws.bible || []).length;
+    }
+
+    return {
+      teamsCount: teams.length,
+      sessionsCount,
+      messagesCount,
+      chatFilesCount,
+      sharedFilesCount,
+      bibleCount,
+      totalBytes,
+    };
+  }, [teams.length, workspaces]);
 
   // Live Streaming & Compaction States
   const [isGenerating, setIsGenerating] = useState(false);
@@ -379,8 +489,28 @@ export default function App() {
     saveUsageRecords(usageRecords);
   }, [usageRecords]);
 
+  const apiSettingsRef = useRef(apiSettings);
+  apiSettingsRef.current = apiSettings;
+  const pipelineDirectionNoteRef = useRef<string | undefined>(undefined);
+  const autoCompactInFlightRef = useRef(false);
+
   const handleRecordUsage = useCallback((rec: ApiUsageRecord) => {
-    setUsageRecords((prev) => [rec, ...prev].slice(0, 300));
+    const currentSettings = apiSettingsRef.current;
+    const presets = currentSettings.presets || [];
+    const matchedPreset =
+      (rec.presetId ? presets.find((p) => p.id === rec.presetId) : undefined) ||
+      presets.find((p) => p.name === rec.presetName) ||
+      presets.find((p) => p.id === currentSettings.activePresetId);
+    const pricing = resolvePresetPricing(matchedPreset, rec.model);
+    const enriched: ApiUsageRecord = {
+      ...rec,
+      presetId: rec.presetId || matchedPreset?.id,
+      estimatedCostUsd:
+        typeof rec.estimatedCostUsd === 'number'
+          ? rec.estimatedCostUsd
+          : calculateUsageCostUsd(rec.estInputTokens, rec.estOutputTokens, pricing),
+    };
+    setUsageRecords((prev) => [enriched, ...prev].slice(0, 300));
   }, []);
 
   const resetAutoDebateState = useCallback(() => {
@@ -821,6 +951,57 @@ export default function App() {
       }
       saveAllTeamFilesToIdb(filesByTeam);
     }
+  };
+
+  // Portable Studio Bundle Import (Teams + Pipelines + Skills + Skill Presets)
+  const allPipelinePresets = useMemo(
+    () => getAllPipelinePresets(customPipelinePresets),
+    [customPipelinePresets]
+  );
+
+  const handleApplyImportedBundle = (
+    result: MergeBundleResult,
+    switchToImportedTeam: boolean
+  ) => {
+    setTeams(result.nextTeams);
+    handleSaveCustomPipelines(result.nextCustomPipelines);
+    setSkills(result.nextSkills);
+    setSkillPresets(result.nextSkillPresets);
+
+    // Ensure every imported team has an initialized workspace
+    setWorkspaces((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const t of result.nextTeams) {
+        if (!next[t.id]) {
+          next[t.id] = createInitialWorkspace(t.id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    if (switchToImportedTeam && result.firstImportedTeamId) {
+      setActiveTeamId(result.firstImportedTeamId);
+      setMobilePane('chat');
+    }
+
+    const parts: string[] = [];
+    const teamsChanged = result.counts.teamsAdded + result.counts.teamsUpdated;
+    const pipesChanged = result.counts.pipelinesAdded + result.counts.pipelinesUpdated;
+    const skillsChanged = result.counts.skillsAdded + result.counts.skillsUpdated;
+    const presetsChanged = result.counts.skillPresetsAdded + result.counts.skillPresetsUpdated;
+    if (teamsChanged > 0) parts.push(`${teamsChanged} ทีม`);
+    if (pipesChanged > 0) parts.push(`${pipesChanged} Pipeline`);
+    if (skillsChanged > 0) parts.push(`${skillsChanged} สกิล`);
+    if (presetsChanged > 0) parts.push(`${presetsChanged} เซ็ตสกิล`);
+    const summaryText =
+      parts.length > 0
+        ? `นำเข้าชุดสำเร็จ: ${parts.join(' · ')}`
+        : 'นำเข้าชุดเรียบร้อยแล้ว';
+    setReparseToast({ message: summaryText });
+    if (reparseToastTimerRef.current) window.clearTimeout(reparseToastTimerRef.current);
+    reparseToastTimerRef.current = window.setTimeout(() => setReparseToast(null), 5000);
   };
 
   // Project Bible CRUD
@@ -1861,9 +2042,16 @@ export default function App() {
     const isInBackground =
       typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
 
-    // Play chime + gentle Android haptic vibrate
+    // Play per-event custom tone (falls back to master tone) + gentle Android haptic vibrate
     if (prefs.notifySound !== false && (isInBackground || prefs.notifySoundWhenFocused !== false)) {
-      playNotificationChime(prefs.notifyTone || 'soft-chime', prefs.notifyVolume ?? 70);
+      const resolvedTone =
+        prefs.notifyEventTones?.[params.eventType] ||
+        (params.secondaryEventType
+          ? prefs.notifyEventTones?.[params.secondaryEventType]
+          : undefined) ||
+        prefs.notifyTone ||
+        'soft-chime';
+      playNotificationChime(resolvedTone, prefs.notifyVolume ?? 70);
     }
 
     // Show reliable in-app completion banner whenever focused (or when user returns)
@@ -1924,6 +2112,14 @@ export default function App() {
     debateRoundInfo?: { current: number; total: number };
     suppressAbortError?: boolean;
     ensureTrailingMessage?: ChatMessage;
+    stageMeta?: {
+      stageLabel?: string;
+      ownerName?: string;
+      nextOwnerName?: string;
+      nextStageLabel?: string;
+      extraSkillIds?: string[];
+      batchItems?: AgentSubBatchItem[];
+    };
   }): Promise<'completed' | 'interjected' | 'aborted' | 'error'> => {
     // Unlock Web Audio synchronously within user click gesture so completion sound works reliably
     unlockNotificationAudio();
@@ -1966,7 +2162,10 @@ export default function App() {
     }
 
     const sessionSkillIds = latestSessBefore.activeSkillIds ?? [];
-    const activeSkillsList = skills.filter((s) => sessionSkillIds.includes(s.id));
+    const mergedSkillIds = options.stageMeta?.extraSkillIds?.length
+      ? Array.from(new Set([...sessionSkillIds, ...options.stageMeta.extraSkillIds]))
+      : sessionSkillIds;
+    const activeSkillsList = skills.filter((s) => mergedSkillIds.includes(s.id));
 
     if (!options.isContinueDebate && !options.skipAppendUserMessage && options.userText) {
       const userMsg: ChatMessage = {
@@ -2134,64 +2333,125 @@ export default function App() {
         }));
       }
 
-      // Auto-apply <bible_upsert> items into Project Bible (deduped by normalized title)
-      const appliedBibleUpdates: AppliedBibleUpdate[] = [];
-      if (result.bibleUpserts && result.bibleUpserts.length > 0) {
-        const existingBible = [...(workspacesRef.current[targetTeamId]?.bible || [])];
-        const nextBible = [...existingBible];
-        const tsBase = Date.now();
+      // Auto-apply non-conflicting <bible_upsert> items and queue conflicts for Director review
+      const appliedBibleUpdates: AppliedBibleUpdate[] =
+        result.bibleUpserts && result.bibleUpserts.length > 0
+          ? processIncomingBibleUpserts(targetTeamId, result.bibleUpserts, aiAuthor)
+          : [];
 
-        for (let bIdx = 0; bIdx < result.bibleUpserts.length; bIdx++) {
-          const upsert = result.bibleUpserts[bIdx];
-          const normTitle = upsert.title.trim().toLowerCase();
-          if (!normTitle || !upsert.content.trim()) continue;
+      // Assemble Claude-style collapsible activity timeline for this turn
+      const turnActivityLog: AgentActivityStep[] = [];
+      let stepSeq = 0;
+      const makeStepId = (prefix: string) => `act-${Date.now()}-${prefix}-${++stepSeq}`;
 
-          const existingIdx = nextBible.findIndex(
-            (b) => b.title.trim().toLowerCase() === normTitle
-          );
-          if (existingIdx >= 0) {
-            const target = nextBible[existingIdx];
-            nextBible[existingIdx] = {
-              ...target,
-              category: upsert.category || target.category,
-              content: upsert.content.trim(),
-              sourceSpeaker: aiAuthor,
-              enabled: true,
-            };
-            appliedBibleUpdates.push({
-              id: target.id,
-              title: target.title,
-              category: upsert.category || target.category,
-              isUpdate: true,
-            });
-          } else {
-            const newId = `bible-${tsBase}-${bIdx}-${Math.random().toString(36).slice(2, 6)}`;
-            const newItem: ProjectBibleItem = {
-              id: newId,
-              title: upsert.title.trim(),
-              content: upsert.content.trim(),
-              category: upsert.category || 'core',
-              sourceSpeaker: aiAuthor,
-              enabled: true,
-              createdAt: tsBase + bIdx,
-            };
-            nextBible.unshift(newItem);
-            appliedBibleUpdates.push({
-              id: newId,
-              title: newItem.title,
-              category: newItem.category,
-              isUpdate: false,
-            });
-          }
-        }
+      // 1. User-attached code snippet / picked UI selection read by the team
+      if (options.snippet) {
+        turnActivityLog.push({
+          id: makeStepId('snippet'),
+          kind: 'read_file',
+          label: `อ่านโค้ดที่แนบจาก ${options.snippet.filename}`,
+          filename: options.snippet.filename,
+          lineRange: `L${options.snippet.startLine}–L${options.snippet.endLine}`,
+          status: 'done',
+        });
+      }
 
-        if (appliedBibleUpdates.length > 0) {
-          updateWorkspace(targetTeamId, (ws) => ({
-            ...ws,
-            bible: nextBible,
-          }));
+      // 2. 2-Pass agentic file reads & searches captured by geminiService
+      if (result.activityLog && result.activityLog.length > 0) {
+        for (const step of result.activityLog) {
+          turnActivityLog.push({
+            ...step,
+            id: step.id || makeStepId('pass'),
+          });
         }
       }
+
+      // 3. Direct applied file operations
+      for (const op of engineResult.appliedOps) {
+        const isCreate = op.action === 'create';
+        turnActivityLog.push({
+          id: makeStepId('apply'),
+          kind: isCreate ? 'create_file' : 'edit_file',
+          label: isCreate ? `สร้างไฟล์ ${op.filename}` : `แก้ไขไฟล์ ${op.filename}`,
+          detail: op.summary || undefined,
+          filename: op.filename,
+          status: op.status === 'failed' ? 'failed' : 'done',
+        });
+      }
+
+      // 4. Staged proposals (pending review)
+      for (const prop of stagedProposals) {
+        const isCreate = prop.action === 'create';
+        turnActivityLog.push({
+          id: makeStepId('prop'),
+          kind: isCreate ? 'create_file' : 'edit_file',
+          label: isCreate
+            ? `เสนอสร้างไฟล์ ${prop.filename}`
+            : `เสนอแก้ไขไฟล์ ${prop.filename}`,
+          detail: prop.summary || undefined,
+          filename: prop.filename,
+          status: 'done',
+        });
+      }
+
+      // 5. Auto-Bible updates
+      for (const b of appliedBibleUpdates) {
+        turnActivityLog.push({
+          id: makeStepId('bible'),
+          kind: 'bible_update',
+          label: `${b.isUpdate ? 'อัปเดตกฎ' : 'เพิ่มกฎใหม่'} ใน Project Bible: ${b.title}`,
+          status: 'done',
+        });
+      }
+
+      // 6. Web Search grounding sources
+      const totalSources = result.messages.reduce(
+        (acc, m) => acc + (m.sources?.length || 0),
+        0
+      );
+      if (totalSources > 0) {
+        turnActivityLog.push({
+          id: makeStepId('web'),
+          kind: 'web_search',
+          label: `ค้นข้อมูลเว็บสด ${totalSources} แหล่ง`,
+          status: 'done',
+        });
+      }
+
+      // 7. Pipeline / Agent Handoff step
+      const effectiveOwner =
+        result.workReport?.currentOwner ||
+        options.stageMeta?.ownerName ||
+        result.messages[result.messages.length - 1]?.speaker;
+      const effectiveNextOwner =
+        result.workReport?.nextOwner || options.stageMeta?.nextOwnerName;
+
+      if (effectiveNextOwner) {
+        turnActivityLog.push({
+          id: makeStepId('handoff'),
+          kind: 'handoff',
+          label:
+            result.workReport?.nextTask ||
+            options.stageMeta?.nextStageLabel ||
+            `ส่งไม้ต่อให้ ${effectiveNextOwner}`,
+          actor: effectiveOwner,
+          targetActor: effectiveNextOwner,
+          status: 'done',
+        });
+      }
+
+      // Synthesize structured workReport when running a Pipeline stage if model omitted <work_status>
+      const resolvedWorkReport: AgentWorkReport | undefined =
+        result.workReport ||
+        (options.stageMeta
+          ? {
+              currentOwner: effectiveOwner,
+              currentTask: options.stageMeta.stageLabel,
+              nextOwner: options.stageMeta.nextOwnerName,
+              nextTask: options.stageMeta.nextStageLabel,
+              batches: options.stageMeta.batchItems,
+            }
+          : undefined);
 
       const finalAgentMsgs: ChatMessage[] = result.messages.map((item, idx) => {
         const matchedMember = targetTeam.members.find(
@@ -2217,6 +2477,8 @@ export default function App() {
             isLast && engineResult.appliedOps.length > 0 ? engineResult.appliedOps : undefined,
           bibleUpdates:
             isLast && appliedBibleUpdates.length > 0 ? appliedBibleUpdates : undefined,
+          activityLog: isLast && turnActivityLog.length > 0 ? turnActivityLog : undefined,
+          workReport: isLast ? resolvedWorkReport : undefined,
         };
       });
 
@@ -2269,6 +2531,27 @@ export default function App() {
 
       if (!autoDebateActiveRef.current) {
         void releaseGenerationWakeLock();
+      }
+
+      // Auto-Memory Compaction background trigger when chat grows past threshold
+      if (
+        !autoDebateActiveRef.current &&
+        !pipelineActiveRef.current &&
+        uiPrefsRef.current.autoCompactMemory &&
+        !autoCompactInFlightRef.current
+      ) {
+        const latestSessAfter = workspacesRef.current[targetTeamId]?.sessions.find(
+          (s) => s.id === targetSessionId
+        );
+        const totalMsgCount =
+          (latestSessAfter?.messages.length || 0) + finalAgentMsgs.length;
+        const alreadyCompacted = latestSessAfter?.compactedUpToCount || 0;
+        const threshold = uiPrefsRef.current.autoCompactThreshold ?? 24;
+        if (totalMsgCount >= 12 && totalMsgCount - alreadyCompacted >= threshold) {
+          window.setTimeout(() => {
+            void runMemoryCompaction(targetTeamId, targetSessionId, true);
+          }, 400);
+        }
       }
 
       return 'completed';
@@ -2505,7 +2788,8 @@ export default function App() {
 
     const targetTeamId = activeTeam.id;
     const targetSessionId = activeSession.id;
-    const stages = buildPipelineStages(presetId);
+    const presetObj = getAllPipelinePresets(customPipelinePresets).find((p) => p.id === presetId);
+    const stages = buildPipelineStages(presetId, customPipelinePresets);
     const cleanGoal = goal.trim();
 
     pipelineActiveRef.current = true;
@@ -2514,6 +2798,7 @@ export default function App() {
       active: true,
       paused: false,
       presetId,
+      presetName: presetObj?.name,
       goal: cleanGoal,
       pauseAfterEachStage,
       currentStageIndex: 0,
@@ -2536,10 +2821,14 @@ export default function App() {
         await waitIfPipelinePaused();
         if (!pipelineActiveRef.current) break;
 
-        // If Checkpoint Pause is enabled, pause before stages 1..N-1 for user approval/skip
+        // If Checkpoint Pause is enabled, pause before stages 1..N-1 for user approval/skip/steering note
+        let checkpointDirectionNote: string | undefined;
         if (i > 0 && pauseAfterEachStage) {
+          pipelineDirectionNoteRef.current = undefined;
           updateStageStatus(i, 'waiting_approval');
           const decision = await waitForPipelineApproval();
+          checkpointDirectionNote = pipelineDirectionNoteRef.current;
+          pipelineDirectionNoteRef.current = undefined;
           if (!pipelineActiveRef.current || decision === 'stop') break;
           if (decision === 'skip') {
             updateStageStatus(i, 'skipped');
@@ -2548,6 +2837,7 @@ export default function App() {
         }
 
         const stage = stages[i];
+        const nextStage = stages[i + 1];
         updateStageStatus(i, 'running');
 
         // Align workshop phase with the stage automatically
@@ -2556,13 +2846,48 @@ export default function App() {
           workshopPhase: stage.phase,
         }));
 
+        // Resolve assigned Lead Owner for this stage (and next stage for explicit handoff)
+        const ownerMember = stage.ownerMemberId
+          ? activeTeam.members.find((m) => m.id === stage.ownerMemberId && !m.muted)
+          : stage.ownerName
+          ? activeTeam.members.find(
+              (m) => m.name.toLowerCase() === stage.ownerName!.toLowerCase() && !m.muted
+            )
+          : undefined;
+        const resolvedOwnerName = ownerMember?.name || stage.ownerName;
+
+        const nextOwnerMember = nextStage?.ownerMemberId
+          ? activeTeam.members.find((m) => m.id === nextStage.ownerMemberId && !m.muted)
+          : nextStage?.ownerName
+          ? activeTeam.members.find(
+              (m) => m.name.toLowerCase() === nextStage.ownerName!.toLowerCase() && !m.muted
+            )
+          : undefined;
+        const resolvedNextOwnerName = nextOwnerMember?.name || nextStage?.ownerName;
+
         const directive = [
-          `[AUTONOMOUS PIPELINE · ${stage.label}]`,
+          `[AUTONOMOUS PIPELINE · ${presetObj?.name || presetId} · ${stage.label}]`,
           cleanGoal ? `เป้าหมายหลักของภารกิจ: ${cleanGoal}` : '',
+          resolvedOwnerName
+            ? `ผู้รับผิดชอบหลักในขั้นนี้ (Lead Owner): ${resolvedOwnerName} — ให้ ${resolvedOwnerName} เป็นแกนนำสรุปผลและลงมือในขั้นนี้`
+            : '',
           stage.directive,
+          nextStage
+            ? `เมื่อจบขั้นนี้ให้ระบุการส่งไม้ต่อให้ "${resolvedNextOwnerName || nextStage.shortLabel}" สำหรับขั้นถัดไป (${nextStage.label}) ในแท็ก <work_status owner="${resolvedOwnerName || 'ทีม'}" current="${stage.label}" next_owner="${resolvedNextOwnerName || ''}" next="${nextStage.label}">`
+            : `นี่คือขั้นสุดท้ายของภารกิจ ให้สรุปสถานะครบทุกขั้นในแท็ก <work_status owner="${resolvedOwnerName || 'ทีม'}" current="${stage.label}">`,
+          checkpointDirectionNote
+            ? `คำสั่งปรับทิศทางเพิ่มเติมจาก Director ก่อนเริ่มขั้นนี้: ${checkpointDirectionNote}`
+            : '',
         ]
           .filter(Boolean)
           .join('\n');
+
+        const batchItems: AgentSubBatchItem[] = stages.map((st, idx) => ({
+          id: st.id || `stage-${idx}`,
+          title: st.label,
+          owner: st.ownerName,
+          status: (idx <= i ? 'done' : 'pending') as 'done' | 'running' | 'pending',
+        }));
 
         const isFirstWithGoal = i === 0 && Boolean(cleanGoal);
         const status = await executeTeamTurn({
@@ -2570,7 +2895,16 @@ export default function App() {
           userText: isFirstWithGoal ? cleanGoal : undefined,
           isContinueDebate: !isFirstWithGoal,
           customDirective: directive,
+          mentionedNames: resolvedOwnerName ? [resolvedOwnerName] : undefined,
           suppressAbortError: true,
+          stageMeta: {
+            stageLabel: stage.label,
+            ownerName: resolvedOwnerName,
+            nextOwnerName: resolvedNextOwnerName,
+            nextStageLabel: nextStage?.label,
+            extraSkillIds: stage.skillIds,
+            batchItems,
+          },
         });
 
         if (!pipelineActiveRef.current) break;
@@ -2631,7 +2965,8 @@ export default function App() {
     }
   };
 
-  const handleApprovePipelineStage = () => {
+  const handleApprovePipelineStage = (directionNote?: string) => {
+    pipelineDirectionNoteRef.current = directionNote?.trim() || undefined;
     if (pipelineApprovalResolverRef.current) {
       const resolve = pipelineApprovalResolverRef.current;
       pipelineApprovalResolverRef.current = null;
@@ -3084,56 +3419,11 @@ export default function App() {
       }));
     }
 
-    // Auto-apply <bible_upsert>
-    const appliedBibleUpdates: AppliedBibleUpdate[] = [];
-    if (parsed.bibleUpserts.length > 0) {
-      const nextBible = [...(workspacesRef.current[targetTeamId]?.bible || [])];
-      for (let bIdx = 0; bIdx < parsed.bibleUpserts.length; bIdx++) {
-        const upsert = parsed.bibleUpserts[bIdx];
-        const normTitle = upsert.title.trim().toLowerCase();
-        if (!normTitle || !upsert.content.trim()) continue;
-        const existingIdx = nextBible.findIndex(
-          (b) => b.title.trim().toLowerCase() === normTitle
-        );
-        if (existingIdx >= 0) {
-          const item = nextBible[existingIdx];
-          nextBible[existingIdx] = {
-            ...item,
-            category: upsert.category || item.category,
-            content: upsert.content.trim(),
-            sourceSpeaker: aiAuthor,
-            enabled: true,
-          };
-          appliedBibleUpdates.push({
-            id: item.id,
-            title: item.title,
-            category: upsert.category || item.category,
-            isUpdate: true,
-          });
-        } else {
-          const newId = `bible-bridge-${now}-${bIdx}`;
-          const newItem: ProjectBibleItem = {
-            id: newId,
-            title: upsert.title.trim(),
-            content: upsert.content.trim(),
-            category: upsert.category || 'core',
-            sourceSpeaker: aiAuthor,
-            enabled: true,
-            createdAt: now + bIdx,
-          };
-          nextBible.unshift(newItem);
-          appliedBibleUpdates.push({
-            id: newId,
-            title: newItem.title,
-            category: newItem.category,
-            isUpdate: false,
-          });
-        }
-      }
-      if (appliedBibleUpdates.length > 0) {
-        updateWorkspace(targetTeamId, (ws) => ({ ...ws, bible: nextBible }));
-      }
-    }
+    // Auto-apply non-conflicting <bible_upsert> and queue conflicts for review
+    const appliedBibleUpdates: AppliedBibleUpdate[] =
+      parsed.bibleUpserts.length > 0
+        ? processIncomingBibleUpserts(targetTeamId, parsed.bibleUpserts, aiAuthor)
+        : [];
 
     const newMessages: ChatMessage[] = [];
     if (userPromptUsed.trim()) {
@@ -3191,40 +3481,220 @@ export default function App() {
     );
   };
 
-  // Smart Memory Compaction for Long Chats
-  const handleCompactMemory = async () => {
-    if (isCompactingMemory || isGenerating) return;
-    const targetTeamId = activeTeam.id;
-    const targetSessionId = activeSession.id;
-    const msgs = activeSession.messages.filter((m) => m.senderType !== 'system' && !m.isError);
+  // Unified Project Bible Upsert with Auto-Conflict Detection
+  const processIncomingBibleUpserts = (
+    targetTeamId: string,
+    upserts: AIBibleUpsert[],
+    sourceSpeaker: string
+  ): AppliedBibleUpdate[] => {
+    const existingBible = [...(workspacesRef.current[targetTeamId]?.bible || [])];
+    const { safeUpserts, conflicts } = detectBibleUpsertConflicts(existingBible, upserts);
+    const applied: AppliedBibleUpdate[] = [];
+
+    if (safeUpserts.length > 0) {
+      const nextBible = [...existingBible];
+      const tsBase = Date.now();
+      for (let bIdx = 0; bIdx < safeUpserts.length; bIdx++) {
+        const upsert = safeUpserts[bIdx];
+        const newId = `bible-${tsBase}-${bIdx}-${Math.random().toString(36).slice(2, 6)}`;
+        const newItem: ProjectBibleItem = {
+          id: newId,
+          title: upsert.title.trim(),
+          content: upsert.content.trim(),
+          category: upsert.category || 'core',
+          sourceSpeaker,
+          enabled: true,
+          createdAt: tsBase + bIdx,
+        };
+        nextBible.unshift(newItem);
+        applied.push({
+          id: newId,
+          title: newItem.title,
+          category: newItem.category,
+          isUpdate: false,
+        });
+      }
+      updateWorkspace(targetTeamId, (ws) => ({
+        ...ws,
+        bible: nextBible,
+      }));
+    }
+
+    if (conflicts.length > 0) {
+      setPendingBibleConflicts((prev) => {
+        if (prev && prev.teamId === targetTeamId) {
+          return { ...prev, items: [...prev.items, ...conflicts] };
+        }
+        return { teamId: targetTeamId, sourceSpeaker, items: conflicts };
+      });
+    }
+
+    return applied;
+  };
+
+  const applySingleConflictResolution = (
+    teamId: string,
+    sourceSpeaker: string,
+    conflict: BibleConflictItem,
+    resolution: BibleConflictResolution
+  ) => {
+    if (resolution === 'keep-old') return;
+    updateWorkspace(teamId, (ws) => {
+      const currentBible = ws.bible || [];
+      if (resolution === 'replace') {
+        const found = currentBible.some((b) => b.id === conflict.existingItem.id);
+        if (found) {
+          return {
+            ...ws,
+            bible: currentBible.map((b) =>
+              b.id === conflict.existingItem.id
+                ? {
+                    ...b,
+                    title: conflict.incoming.title,
+                    content: conflict.incoming.content,
+                    category: conflict.incoming.category || b.category,
+                    sourceSpeaker,
+                    enabled: true,
+                  }
+                : b
+            ),
+          };
+        }
+      }
+      if (resolution === 'merge') {
+        const found = currentBible.some((b) => b.id === conflict.existingItem.id);
+        if (found) {
+          return {
+            ...ws,
+            bible: currentBible.map((b) =>
+              b.id === conflict.existingItem.id
+                ? {
+                    ...b,
+                    content: `${b.content.trim()}\n\n[เพิ่มเติม]: ${conflict.incoming.content.trim()}`,
+                    enabled: true,
+                  }
+                : b
+            ),
+          };
+        }
+      }
+      return ws;
+    });
+  };
+
+  const handleResolveBibleConflict = (
+    conflictId: string,
+    resolution: BibleConflictResolution
+  ) => {
+    if (!pendingBibleConflicts) return;
+    const target = pendingBibleConflicts.items.find((c) => c.id === conflictId);
+    if (target) {
+      applySingleConflictResolution(
+        pendingBibleConflicts.teamId,
+        pendingBibleConflicts.sourceSpeaker,
+        target,
+        resolution
+      );
+    }
+    setPendingBibleConflicts((prev) => {
+      if (!prev) return null;
+      const remaining = prev.items.filter((c) => c.id !== conflictId);
+      return remaining.length > 0 ? { ...prev, items: remaining } : null;
+    });
+  };
+
+  const handleResolveAllBibleConflicts = (resolution: BibleConflictResolution) => {
+    if (!pendingBibleConflicts) return;
+    for (const conflict of pendingBibleConflicts.items) {
+      applySingleConflictResolution(
+        pendingBibleConflicts.teamId,
+        pendingBibleConflicts.sourceSpeaker,
+        conflict,
+        resolution
+      );
+    }
+    setPendingBibleConflicts(null);
+    showReparseFeedback(
+      resolution === 'keep-old'
+        ? 'เก็บกฎ Project Bible เดิมทั้งหมดไว้เรียบร้อย'
+        : resolution === 'replace'
+        ? 'แทนที่ด้วยกฎใหม่ทั้งหมดใน Project Bible แล้ว'
+        : 'รวมรายละเอียดกฎทั้งสองข้อเข้าด้วยกันเรียบร้อย'
+    );
+  };
+
+  // Smart Memory Compaction for Long Chats (supports manual + auto trigger + optional Bible sync)
+  const runMemoryCompaction = async (
+    targetTeamId: string,
+    targetSessionId: string,
+    isAuto = false
+  ) => {
+    if (autoCompactInFlightRef.current) return;
+    const ws = workspacesRef.current[targetTeamId];
+    const sess = ws?.sessions.find((s) => s.id === targetSessionId);
+    const targetTeamObj = teams.find((t) => t.id === targetTeamId) || activeTeam;
+    if (!sess) return;
+
+    const msgs = sess.messages.filter((m) => m.senderType !== 'system' && !m.isError);
     if (msgs.length < 4) {
-      showReparseFeedback('แชทนี้ยังสั้นอยู่ ยังไม่จำเป็นต้องย่อความจำ');
+      if (!isAuto) showReparseFeedback('แชทนี้ยังสั้นอยู่ ยังไม่จำเป็นต้องย่อความจำ');
       return;
     }
 
+    autoCompactInFlightRef.current = true;
     setIsCompactingMemory(true);
     try {
-      const summary = await compactSessionHistory({
-        provider: apiSettings.provider,
-        baseUrl: apiSettings.baseUrl,
-        apiKey: apiSettings.apiKey,
-        model: apiSettings.selectedModel,
-        presetName: activeApiPreset?.name || 'Primary',
-        teamName: activeTeam.name,
-        messages: activeSession.messages,
-        existingMemory: activeSession.compactedMemory,
+      const currentSettings = apiSettingsRef.current;
+      const activePresetObj =
+        (currentSettings.presets || []).find(
+          (p) => p.id === currentSettings.activePresetId
+        ) || (currentSettings.presets || [])[0];
+      const syncBible = uiPrefsRef.current.autoCompactSyncBible !== false;
+
+      const compacted = await compactSessionHistory({
+        provider: currentSettings.provider,
+        baseUrl: currentSettings.baseUrl,
+        apiKey: currentSettings.apiKey,
+        model: currentSettings.selectedModel,
+        presetName: activePresetObj?.name || 'Primary',
+        teamName: targetTeamObj.name,
+        messages: sess.messages,
+        existingMemory: sess.compactedMemory,
+        extractBibleRules: syncBible,
         onUsageRecord: handleRecordUsage,
       });
-      const compactedCount = Math.max(activeSession.messages.length - 8, 1);
-      updateSession(targetTeamId, targetSessionId, (sess) => ({
-        ...sess,
-        compactedMemory: summary,
+
+      const compactedCount = Math.max(sess.messages.length - 8, 1);
+      updateSession(targetTeamId, targetSessionId, (prevSess) => ({
+        ...prevSess,
+        compactedMemory: compacted.summary,
         compactedUpToCount: compactedCount,
       }));
-      showReparseFeedback(`ย่อความจำแชทเรียบร้อย (${compactedCount} ข้อความแรก) ช่วยลด Token และตอบไวขึ้น!`);
+
+      let bibleNote = '';
+      if (syncBible && compacted.bibleUpserts.length > 0) {
+        const applied = processIncomingBibleUpserts(
+          targetTeamId,
+          compacted.bibleUpserts,
+          'Memory Compactor'
+        );
+        if (applied.length > 0) {
+          bibleNote = ` + อัปเดต Bible ${applied.length} ข้อ`;
+        }
+      }
+
+      showReparseFeedback(
+        `${isAuto ? 'ย่อความจำอัตโนมัติแล้ว' : 'ย่อความจำแชทเรียบร้อย'} (${compactedCount} ข้อความแรก${bibleNote})`
+      );
     } finally {
+      autoCompactInFlightRef.current = false;
       setIsCompactingMemory(false);
     }
+  };
+
+  const handleCompactMemory = async () => {
+    if (isCompactingMemory || isGenerating) return;
+    await runMemoryCompaction(activeTeam.id, activeSession.id, false);
   };
 
   const handleClearCompactedMemory = () => {
@@ -3286,6 +3756,7 @@ export default function App() {
       serverKeyConfigured={serverKeyConfigured}
       activeSkillsCount={activeSkillIds.length}
       usageCallsCount={usageRecords.length}
+      hasUnreadUpdate={hasUnreadUpdate}
       onSelectTeam={handleSelectTeam}
       onCreateTeam={() => {
         setEditingTeam(null);
@@ -3300,10 +3771,67 @@ export default function App() {
       onOpenBackupModal={() => setIsBackupModalOpen(true)}
       onOpenUsageStats={() => setIsUsageModalOpen(true)}
       onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
-      onOpenStudioSettings={(tab = 'display') => setStudioSettingsModal({ open: true, tab })}
+      onOpenBundleShare={() => setIsBundleModalOpen(true)}
+      onOpenStudioSettings={(tab = 'appearance') =>
+        setStudioSettingsModal({ open: true, tab })
+      }
+      onOpenUpdateLog={handleOpenUpdateLog}
       onOpenHandbook={(topic) => setHandbookState({ open: true, topic })}
     />
   );
+
+  const handleNavigateUpdateAction = (action: UpdateLogDeepLinkAction) => {
+    setIsUpdateLogOpen(false);
+    switch (action) {
+      case 'settings-appearance':
+        setStudioSettingsModal({ open: true, tab: 'appearance' });
+        break;
+      case 'settings-ai':
+        setStudioSettingsModal({ open: true, tab: 'ai' });
+        break;
+      case 'settings-voice':
+        setStudioSettingsModal({ open: true, tab: 'voice' });
+        break;
+      case 'settings-workspace':
+        setStudioSettingsModal({ open: true, tab: 'workspace' });
+        break;
+      case 'api':
+        setIsApiModalOpen(true);
+        break;
+      case 'playtest':
+        setIsPlaytestModalOpen(true);
+        break;
+      case 'pipeline-builder':
+        setIsPipelineBuilderOpen(true);
+        break;
+      case 'bridge':
+        setBridgeModalState({ open: true, draftPrompt: '' });
+        break;
+      case 'skills':
+        setIsSkillsModalOpen(true);
+        break;
+      case 'bible':
+        setIsBibleModalOpen(true);
+        break;
+      case 'usage':
+        setIsUsageModalOpen(true);
+        break;
+      case 'backup':
+        setIsBackupModalOpen(true);
+        break;
+      case 'bundle-share':
+        setIsBundleModalOpen(true);
+        break;
+      case 'workbench':
+        setMobilePane('workbench');
+        break;
+      case 'handbook':
+        setHandbookState({ open: true, topic: 'overview' });
+        break;
+    }
+  };
+
+  const defaultFileScope: FileScopeTarget = uiPrefs.defaultFileScope || 'chat';
 
   const chatElement = (
     <ChatPane
@@ -3323,6 +3851,7 @@ export default function App() {
       activeSpeaker={activeSpeaker}
       autoDebate={autoDebate}
       pipeline={pipeline}
+      customPipelinePresets={customPipelinePresets}
       attachedSnippet={attachedSnippet}
       replyTo={replyTo}
       skills={skills}
@@ -3338,12 +3867,18 @@ export default function App() {
       onOpenExternalBridge={(draft = '') =>
         setBridgeModalState({ open: true, draftPrompt: draft })
       }
+      onOpenPlaytest={() => setIsPlaytestModalOpen(true)}
+      onOpenPipelineBuilder={() => setIsPipelineBuilderOpen(true)}
       onCompactMemory={handleCompactMemory}
       onClearCompactedMemory={handleClearCompactedMemory}
       onUpdateUiPrefs={(patch) => setUiPrefs((prev) => ({ ...prev, ...patch }))}
       onToggleSkill={handleToggleSkill}
       onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
-      onOpenStudioSettings={(tab = 'display') => setStudioSettingsModal({ open: true, tab })}
+      onOpenStudioSettings={(tab = 'appearance') =>
+        setStudioSettingsModal({ open: true, tab })
+      }
+      onOpenUpdateLog={handleOpenUpdateLog}
+      hasUnreadUpdate={hasUnreadUpdate}
       onOpenUsageStats={() => setIsUsageModalOpen(true)}
       onOpenMeetingMinutes={handleRunMeetingMinutes}
       onOpenChatExport={() => setIsExportModalOpen(true)}
@@ -3375,7 +3910,7 @@ export default function App() {
       onStopPipeline={handleStopPipeline}
       onCancelGeneration={handleCancelGeneration}
       onToggleMemberMute={handleToggleMemberMute}
-      onUploadProjectFile={(file) => handleUploadFile(file, true, 'chat')}
+      onUploadProjectFile={(file) => handleUploadFile(file, true, defaultFileScope)}
       onOpenFile={handleOpenFileByName}
       onSaveCodeBlockToFile={handleSaveCodeBlockToFile}
       onPickElementToChat={handleSendSelectionToChat}
@@ -3423,12 +3958,15 @@ export default function App() {
       totalContextTokens={tokenBreakdown.totalTokens}
       viewMode={workbenchViewMode}
       teamName={activeTeam.name}
+      defaultFileScope={defaultFileScope}
       onChangeViewMode={setWorkbenchViewMode}
       onSelectFile={handleSelectFile}
-      onCreateFile={(fname, scope = 'chat') => handleCreateFile(fname, undefined, scope)}
+      onCreateFile={(fname, scope = defaultFileScope) =>
+        handleCreateFile(fname, undefined, scope)
+      }
       onDeleteFile={handleDeleteFile}
       onClearAllFiles={handleClearAllFiles}
-      onUploadFile={(file, scope = 'chat') => handleUploadFile(file, false, scope)}
+      onUploadFile={(file, scope = defaultFileScope) => handleUploadFile(file, false, scope)}
       onUpdateFileContent={handleUpdateFileContent}
       onSaveManualVersion={handleSaveManualVersion}
       onRollbackVersion={handleRollbackVersion}
@@ -3473,7 +4011,50 @@ export default function App() {
           />
 
           <div style={{ width: `${rightWidth}px` }} className="h-full shrink-0">
-            {workbenchElement}
+            {isPlaytestModalOpen && isPlaytestDocked ? (
+              <PlaytestModal
+                isOpen={true}
+                docked={true}
+                onToggleDock={() => setIsPlaytestDocked(false)}
+                onClose={() => {
+                  setIsPlaytestModalOpen(false);
+                  setIsPlaytestDocked(false);
+                }}
+                teamName={activeTeam.name}
+                sessionTitle={activeSession.title}
+                sessionId={activeSession.id}
+                teamId={activeTeam.id}
+                visibleFiles={sessionVisibleFiles}
+                bibleItems={activeWorkspace.bible || []}
+                activePreset={
+                  (apiSettings.presets || []).find((p) => p.id === apiSettings.activePresetId) ||
+                  (apiSettings.presets || [])[0] || {
+                    id: 'default-playtest',
+                    name: 'Default',
+                    provider: apiSettings.provider,
+                    baseUrl: apiSettings.baseUrl,
+                    apiKey: apiSettings.apiKey,
+                    selectedModel: apiSettings.selectedModel,
+                    syncedModels: apiSettings.syncedModels,
+                    directBrowserStream: apiSettings.directBrowserStream,
+                    reasoningEffort: apiSettings.reasoningEffort,
+                  }
+                }
+                fallbackPreset={
+                  apiSettings.fallbackPresetId
+                    ? (apiSettings.presets || []).find(
+                        (p) => p.id === apiSettings.fallbackPresetId
+                      )
+                    : undefined
+                }
+                onUsageRecord={handleRecordUsage}
+                onSendReportToTeam={(reportPrompt) => {
+                  executeTeamTurn({ userText: reportPrompt });
+                }}
+              />
+            ) : (
+              workbenchElement
+            )}
           </div>
         </>
       ) : (
@@ -3486,58 +4067,89 @@ export default function App() {
 
           <nav
             aria-label="เมนูหลักบนมือถือ"
-            className="grid grid-cols-4 h-14 shrink-0 border-t border-slate-800 bg-[#0D1424]/95 backdrop-blur-md"
+            className="grid grid-cols-4 h-14 shrink-0 border-t border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md"
           >
             <button
               type="button"
               onClick={() => setMobilePane('teams')}
-              className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
                 mobilePane === 'teams'
                   ? 'text-sky-400'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Users className="h-5 w-5" />
-              <span>ทีม ({teams.length})</span>
+              {mobilePane === 'teams' && (
+                <span aria-hidden="true" className="absolute top-0 h-0.5 w-7 rounded-full bg-sky-400" />
+              )}
+              <Users className="h-[19px] w-[19px]" />
+              <span>ทีม</span>
             </button>
 
             <button
               type="button"
               onClick={() => setMobilePane('chat')}
-              className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
                 mobilePane === 'chat'
                   ? 'text-sky-400'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <MessageSquare className="h-5 w-5" />
+              {mobilePane === 'chat' && (
+                <span aria-hidden="true" className="absolute top-0 h-0.5 w-7 rounded-full bg-sky-400" />
+              )}
+              <MessageSquare className="h-[19px] w-[19px]" />
               <span>แชท</span>
             </button>
 
             <button
               type="button"
               onClick={() => setMobilePane('workbench')}
-              className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
                 mobilePane === 'workbench'
                   ? 'text-sky-400'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <FileCode2 className="h-5 w-5" />
-              <span>ไฟล์ ({sessionVisibleFiles.length})</span>
+              {mobilePane === 'workbench' && (
+                <span aria-hidden="true" className="absolute top-0 h-0.5 w-7 rounded-full bg-sky-400" />
+              )}
+              <span className="relative">
+                <FileCode2 className="h-[19px] w-[19px]" />
+                {sessionVisibleFiles.length > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[14px] px-0.5 text-center font-mono text-[9.5px] font-semibold leading-[14px] text-sky-300 tabular-nums">
+                    {sessionVisibleFiles.length}
+                  </span>
+                )}
+              </span>
+              <span>ไฟล์</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setIsApiModalOpen(true)}
-              className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
-                !isBackendConfigured
+              onClick={() =>
+                setStudioSettingsModal({
+                  open: true,
+                  tab: !isBackendConfigured ? 'ai' : 'appearance',
+                })
+              }
+              className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
+                studioSettingsModal.open
+                  ? 'text-sky-400'
+                  : !isBackendConfigured
                   ? 'text-amber-400'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Settings className="h-5 w-5" />
-              <span>Backend</span>
+              <span className="relative">
+                <Settings className="h-[19px] w-[19px]" />
+                {hasUnreadUpdate && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-1 h-1.5 w-1.5 rounded-full bg-sky-400 ring-2 ring-[#0B1120]"
+                  />
+                )}
+              </span>
+              <span>ตั้งค่า</span>
             </button>
           </nav>
         </>
@@ -3607,11 +4219,58 @@ export default function App() {
         onClose={() => setBridgeModalState({ open: false, draftPrompt: '' })}
       />
 
+      <PlaytestModal
+        isOpen={isPlaytestModalOpen && !(isDesktop && isPlaytestDocked)}
+        docked={false}
+        onToggleDock={isDesktop ? () => setIsPlaytestDocked(true) : undefined}
+        onClose={() => setIsPlaytestModalOpen(false)}
+        teamName={activeTeam.name}
+        sessionTitle={activeSession.title}
+        sessionId={activeSession.id}
+        teamId={activeTeam.id}
+        visibleFiles={sessionVisibleFiles}
+        bibleItems={activeWorkspace.bible || []}
+        activePreset={
+          (apiSettings.presets || []).find((p) => p.id === apiSettings.activePresetId) ||
+          (apiSettings.presets || [])[0] || {
+            id: 'default-playtest',
+            name: 'Default',
+            provider: apiSettings.provider,
+            baseUrl: apiSettings.baseUrl,
+            apiKey: apiSettings.apiKey,
+            selectedModel: apiSettings.selectedModel,
+            syncedModels: apiSettings.syncedModels,
+            directBrowserStream: apiSettings.directBrowserStream,
+            reasoningEffort: apiSettings.reasoningEffort,
+          }
+        }
+        fallbackPreset={
+          apiSettings.fallbackPresetId
+            ? (apiSettings.presets || []).find((p) => p.id === apiSettings.fallbackPresetId)
+            : undefined
+        }
+        onUsageRecord={handleRecordUsage}
+        onSendReportToTeam={(reportPrompt) => {
+          setMobilePane('chat');
+          executeTeamTurn({ userText: reportPrompt });
+        }}
+      />
+
+      <BibleConflictModal
+        isOpen={Boolean(pendingBibleConflicts && pendingBibleConflicts.items.length > 0)}
+        conflicts={pendingBibleConflicts?.items || []}
+        onResolveOne={handleResolveBibleConflict}
+        onResolveAll={handleResolveAllBibleConflicts}
+        onClose={() => setPendingBibleConflicts(null)}
+      />
+
       <UsageStatsModal
         isOpen={isUsageModalOpen}
         records={usageRecords}
+        presets={apiSettings.presets || []}
         activeSessionId={activeSession.id}
         activeSessionTitle={activeSession.title}
+        onOpenApiSettings={() => setIsApiModalOpen(true)}
         onClear={() => setUsageRecords([])}
         onClose={() => setIsUsageModalOpen(false)}
       />
@@ -3621,13 +4280,51 @@ export default function App() {
         initialTab={studioSettingsModal.tab}
         teamName={activeTeam.name}
         uiPrefs={uiPrefs}
+        apiSettings={apiSettings}
+        serverKeyConfigured={serverKeyConfigured}
+        engineMode={engineMode}
+        fileIntentMode={fileIntentMode}
+        storageStats={storageStats}
+        hasUnreadUpdate={hasUnreadUpdate}
         onUpdateUiPrefs={(patch) => setUiPrefs((prev) => ({ ...prev, ...patch }))}
+        onSelectApiPreset={handleSelectApiPreset}
+        onChangeReasoningEffort={handleChangeReasoningEffort}
+        onChangeEngineMode={setEngineMode}
+        onChangeFileIntentMode={setFileIntentMode}
         onOpenUsageStats={() => setIsUsageModalOpen(true)}
         onOpenApiSettings={() => setIsApiModalOpen(true)}
         onOpenBackupModal={() => setIsBackupModalOpen(true)}
+        onOpenBundleShare={() => setIsBundleModalOpen(true)}
         onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
+        onOpenBible={() => setIsBibleModalOpen(true)}
+        onOpenPlaytest={() => setIsPlaytestModalOpen(true)}
+        onOpenExternalBridge={() => setBridgeModalState({ open: true, draftPrompt: '' })}
+        onEditTeam={() => {
+          setEditingTeam(activeTeam);
+          setIsTeamModalOpen(true);
+        }}
+        onOpenUpdateLog={handleOpenUpdateLog}
         onOpenHandbook={(topic) => setHandbookState({ open: true, topic })}
         onClose={() => setStudioSettingsModal((prev) => ({ ...prev, open: false }))}
+      />
+
+      <UpdateLogModal
+        isOpen={isUpdateLogOpen}
+        testedQaIds={testedQaIds}
+        onToggleQaItem={handleToggleQaItem}
+        onResetQaProgress={handleResetQaProgress}
+        onNavigateAction={handleNavigateUpdateAction}
+        onClose={() => setIsUpdateLogOpen(false)}
+      />
+
+      <PipelineBuilderModal
+        isOpen={isPipelineBuilderOpen}
+        customPresets={customPipelinePresets}
+        teamMembers={activeTeam.members}
+        skills={skills}
+        onSavePresets={handleSaveCustomPipelines}
+        onRunPreset={handleStartPipeline}
+        onClose={() => setIsPipelineBuilderOpen(false)}
       />
 
       <MeetingMinutesModal
@@ -3660,6 +4357,18 @@ export default function App() {
         usageRecords={usageRecords}
         onApplyImport={handleApplyBackupImport}
         onClose={() => setIsBackupModalOpen(false)}
+      />
+
+      <StudioBundleModal
+        isOpen={isBundleModalOpen}
+        teams={teams}
+        activeTeamId={activeTeam.id}
+        allPipelines={allPipelinePresets}
+        customPipelines={customPipelinePresets}
+        skills={skills}
+        skillPresets={skillPresets}
+        onApplyImportedBundle={handleApplyImportedBundle}
+        onClose={() => setIsBundleModalOpen(false)}
       />
 
       <HandbookModal
