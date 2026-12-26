@@ -12,17 +12,32 @@ import {
   ListChecks,
   Eye,
   Columns2,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
 } from 'lucide-react';
 import { PendingFileProposal, ProjectFile } from '../types';
 import { previewProposalContent } from '../utils/fileEngine';
 import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
 import {
+  buildSandboxedSrcDoc,
   detectPreviewableUI,
   detectPreviewableUIByFilename,
   findLinkedHtmlEntryForAsset,
   PreviewBundleFile,
 } from '../utils/uiPreviewBuilder';
 import { UIPreviewFrame } from './UIPreviewFrame';
+import {
+  exportHtmlToPdf,
+  exportHtmlToPng,
+  exportMarkdownToPdf,
+  exportRawFile,
+  exportSvgFile,
+  exportSvgToPdf,
+  exportSvgToPng,
+  exportToWordDoc,
+} from '../utils/artifactExporter';
 
 interface ProposalStagingCardProps {
   proposals: PendingFileProposal[];
@@ -46,10 +61,114 @@ const SingleProposalRow: React.FC<{
   onReject: () => void;
   onOpenFile: (filename: string, openDiff?: boolean, fileId?: string) => void;
 }> = ({ proposal, existingFiles, activeSessionId, onAccept, onReject, onOpenFile }) => {
+  const lowerFilename = proposal.filename.toLowerCase();
+  const isVisualNewFile =
+    proposal.action === 'create' &&
+    (lowerFilename.endsWith('.svg') || lowerFilename.endsWith('.html') || lowerFilename.endsWith('.htm'));
+
   const [expanded, setExpanded] = useState(proposal.status === 'pending');
-  const [reviewMode, setReviewMode] = useState<'unified' | 'hunks' | 'preview'>('unified');
+  const [reviewMode, setReviewMode] = useState<'unified' | 'hunks' | 'preview'>(
+    isVisualNewFile ? 'preview' : 'unified'
+  );
   const [previewCompare, setPreviewCompare] = useState<'after' | 'split'>('after');
   const [selectedHunkIds, setSelectedHunkIds] = useState<Set<string>>(new Set());
+  const [exportBusy, setExportBusy] = useState<'pdf' | 'png' | null>(null);
+  const [exportToast, setExportToast] = useState<string | null>(null);
+
+  const resolvedFileContent = useMemo(() => {
+    const applied =
+      proposal.appliedFileId
+        ? existingFiles.find((f) => f.id === proposal.appliedFileId)
+        : existingFiles.find(
+            (f) => f.filename.toLowerCase() === proposal.filename.toLowerCase()
+          );
+    if (proposal.status === 'accepted' && applied) {
+      return applied.content;
+    }
+    return previewProposalContent(existingFiles, proposal, activeSessionId).proposedContent;
+  }, [existingFiles, proposal, activeSessionId]);
+
+  const fileExt = lowerFilename.split('.').pop() || '';
+  const isSvgDoc = fileExt === 'svg' || /^<svg\b/i.test(resolvedFileContent.trim());
+  const isHtmlDoc = fileExt === 'html' || fileExt === 'htm';
+  const isMdDoc = fileExt === 'md' || fileExt === 'markdown';
+  const canExportPdf = isMdDoc || isHtmlDoc || isSvgDoc || fileExt === 'txt';
+  const canExportPng = isSvgDoc || isHtmlDoc;
+
+  const flashToast = (msg: string) => {
+    setExportToast(msg);
+    window.setTimeout(() => setExportToast(null), 1800);
+  };
+
+  const handleDirectDownload = () => {
+    if (!resolvedFileContent) return;
+    if (isSvgDoc) {
+      exportSvgFile(resolvedFileContent, proposal.filename);
+    } else {
+      exportRawFile(resolvedFileContent, proposal.filename);
+    }
+    flashToast('โหลดไฟล์แล้ว');
+  };
+
+  const handleDirectPdf = async () => {
+    if (!resolvedFileContent || exportBusy) return;
+    setExportBusy('pdf');
+    try {
+      const title = proposal.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+      if (isSvgDoc) {
+        await exportSvgToPdf(resolvedFileContent, `${title}.pdf`, { title, theme: 'light' });
+      } else if (isHtmlDoc) {
+        const htmlDoc = buildSandboxedSrcDoc('html', resolvedFileContent, 'light', {
+          entryFilename: proposal.filename,
+          projectFiles: existingFiles,
+          enableBundling: true,
+        });
+        await exportHtmlToPdf(htmlDoc, `${title}.pdf`, { title, theme: 'light' });
+      } else {
+        await exportMarkdownToPdf(resolvedFileContent, `${title}.pdf`, { title, theme: 'light' });
+      }
+      flashToast('โหลด PDF แล้ว');
+    } catch {
+      flashToast('ส่งออก PDF ไม่สำเร็จ');
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleDirectPng = async () => {
+    if (!resolvedFileContent || exportBusy) return;
+    setExportBusy('png');
+    try {
+      const title = proposal.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+      if (isSvgDoc) {
+        await exportSvgToPng(resolvedFileContent, `${title}.png`, { scale: 2, background: 'dark' });
+      } else if (isHtmlDoc) {
+        const htmlDoc = buildSandboxedSrcDoc('html', resolvedFileContent, 'dark', {
+          entryFilename: proposal.filename,
+          projectFiles: existingFiles,
+          enableBundling: true,
+        });
+        await exportHtmlToPng(htmlDoc, `${title}.png`, { scale: 2, background: 'dark' });
+      }
+      flashToast('โหลด PNG แล้ว');
+    } catch {
+      flashToast('ส่งออก PNG ไม่สำเร็จ');
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleDirectWord = () => {
+    if (!resolvedFileContent) return;
+    const title = proposal.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+    exportToWordDoc({
+      title,
+      content: resolvedFileContent,
+      format: isMdDoc ? 'markdown' : isHtmlDoc ? 'html' : isSvgDoc ? 'svg' : 'text',
+      filename: `${title}.doc`,
+    });
+    flashToast('โหลด Word แล้ว');
+  };
 
   const diffData = useMemo(() => {
     if (!expanded) return null;
@@ -159,6 +278,70 @@ const SingleProposalRow: React.FC<{
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          {exportToast && (
+            <span className="text-[11px] font-medium text-emerald-300 whitespace-nowrap">
+              {exportToast}
+            </span>
+          )}
+
+          {/* Direct Download & Export Buttons (Available on Pending & Accepted Deliverables) */}
+          {proposal.status !== 'rejected' && resolvedFileContent && (
+            <>
+              {canExportPdf && (
+                <button
+                  type="button"
+                  onClick={handleDirectPdf}
+                  disabled={exportBusy !== null}
+                  title="ดาวน์โหลดไฟล์นี้เป็นเอกสาร PDF"
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  {exportBusy === 'pdf' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <FileText className="h-3 w-3" />
+                  )}
+                  <span>PDF</span>
+                </button>
+              )}
+              {canExportPng && (
+                <button
+                  type="button"
+                  onClick={handleDirectPng}
+                  disabled={exportBusy !== null}
+                  title="ดาวน์โหลดภาพนี้เป็น PNG ความละเอียดสูง"
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  {exportBusy === 'png' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <ImageIcon className="h-3 w-3" />
+                  )}
+                  <span>PNG</span>
+                </button>
+              )}
+              {isMdDoc && (
+                <button
+                  type="button"
+                  onClick={handleDirectWord}
+                  title="ดาวน์โหลดเป็นเอกสาร Word (.doc)"
+                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 transition-colors whitespace-nowrap"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>Word</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleDirectDownload}
+                title={`ดาวน์โหลดไฟล์ต้นฉบับ (${proposal.filename})`}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-200 hover:border-emerald-500/40 hover:text-emerald-200 transition-colors whitespace-nowrap"
+              >
+                <Download className="h-3 w-3" />
+                <span>โหลดไฟล์</span>
+              </button>
+            </>
+          )}
+
           {proposal.status === 'pending' ? (
             <>
               <button

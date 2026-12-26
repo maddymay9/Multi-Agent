@@ -66,6 +66,8 @@ import {
   MicOff,
   Headphones,
   Gamepad2,
+  Download,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   AgentMember,
@@ -112,6 +114,17 @@ import { ProposalStagingCard } from './ProposalStagingCard';
 import { StudioSettingsTabInput } from './StudioSettingsModal';
 import { APP_VERSION } from '../data/changelog';
 import { OrnateHeroFrame, OrnateRibbonBadge } from './OrnateSvgArt';
+import { buildSandboxedSrcDoc } from '../utils/uiPreviewBuilder';
+import {
+  exportHtmlToPdf,
+  exportHtmlToPng,
+  exportMarkdownToPdf,
+  exportRawFile,
+  exportSvgFile,
+  exportSvgToPdf,
+  exportSvgToPng,
+  exportToWordDoc,
+} from '../utils/artifactExporter';
 
 interface ChatPaneProps {
   team: TeamPreset;
@@ -396,78 +409,243 @@ const PatchFailureCard: React.FC<{
 
 const FileOpsBlock: React.FC<{
   ops: AppliedFileOp[];
+  existingFiles: ProjectFile[];
   onOpenFile: (filename: string, openDiff?: boolean, fileId?: string) => void;
-}> = ({ ops, onOpenFile }) => {
+}> = ({ ops, existingFiles, onOpenFile }) => {
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [doneKey, setDoneKey] = useState<{ key: string; label: string } | null>(null);
+
+  const findFile = (op: AppliedFileOp): ProjectFile | undefined => {
+    if (op.fileId) {
+      const byId = existingFiles.find((f) => f.id === op.fileId);
+      if (byId) return byId;
+    }
+    return existingFiles.find(
+      (f) => f.filename.toLowerCase() === op.filename.toLowerCase()
+    );
+  };
+
+  const flashDone = (key: string, label: string) => {
+    setDoneKey({ key, label });
+    window.setTimeout(() => setDoneKey((prev) => (prev?.key === key ? null : prev)), 1800);
+  };
+
   return (
     <div className="mt-3 space-y-2">
-      {ops.map((op, idx) => (
-        <div
-          key={`${op.filename}-${idx}`}
-          className="rounded-lg border border-slate-800 bg-[#0B1120]/90 p-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <FileCode2 className="h-4 w-4 text-sky-400 shrink-0" />
-              <span className="font-mono text-xs font-medium text-slate-100 truncate">
-                {op.filename}
-              </span>
-              <span className="text-xs text-slate-500" aria-hidden="true">
-                ·
-              </span>
-              <span className="text-xs text-slate-400 truncate">
-                {op.action === 'create'
-                  ? 'สร้างไฟล์ใหม่'
-                  : op.action === 'overwrite'
-                  ? 'เขียนทับไฟล์'
-                  : op.status === 'failed'
-                  ? 'Patch ไม่สำเร็จ'
-                  : op.status === 'partial'
-                  ? 'Patch บางส่วน'
-                  : 'Patch สำเร็จ'}
-                {op.version > 0 ? ` (v${op.version})` : ''}
-              </span>
-            </div>
+      {ops.map((op, idx) => {
+        const key = `${op.filename}-${idx}`;
+        const fileObj = findFile(op);
+        const content = fileObj?.content || '';
+        const lower = op.filename.toLowerCase();
+        const ext = lower.split('.').pop() || '';
+        const isSvgDoc = ext === 'svg' || /^<svg\b/i.test(content.trim());
+        const isHtmlDoc = ext === 'html' || ext === 'htm';
+        const isMdDoc = ext === 'md' || ext === 'markdown';
+        const canPdf = Boolean(content) && (isMdDoc || isHtmlDoc || isSvgDoc || ext === 'txt');
+        const canPng = Boolean(content) && (isSvgDoc || isHtmlDoc);
+        const title = op.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenFile(op.filename, false, op.fileId);
-                }}
-                className="rounded-md border border-slate-700/90 bg-slate-800/70 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                เปิดไฟล์
-              </button>
-              {op.status !== 'failed' && (
+        return (
+          <div
+            key={key}
+            className="rounded-lg border border-slate-800 bg-[#0B1120]/90 p-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileCode2 className="h-4 w-4 text-sky-400 shrink-0" />
+                <span className="font-mono text-xs font-medium text-slate-100 truncate">
+                  {op.filename}
+                </span>
+                <span className="text-xs text-slate-500" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-xs text-slate-400 truncate">
+                  {op.action === 'create'
+                    ? 'สร้างไฟล์ใหม่'
+                    : op.action === 'overwrite'
+                    ? 'เขียนทับไฟล์'
+                    : op.status === 'failed'
+                    ? 'Patch ไม่สำเร็จ'
+                    : op.status === 'partial'
+                    ? 'Patch บางส่วน'
+                    : 'Patch สำเร็จ'}
+                  {op.version > 0 ? ` (v${op.version})` : ''}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {doneKey?.key === key && (
+                  <span className="text-[11px] font-medium text-emerald-300 whitespace-nowrap">
+                    {doneKey.label}
+                  </span>
+                )}
+
+                {canPdf && (
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      setBusyKey(`${key}-pdf`);
+                      try {
+                        if (isSvgDoc) {
+                          await exportSvgToPdf(content, `${title}.pdf`, { title, theme: 'light' });
+                        } else if (isHtmlDoc) {
+                          const htmlDoc = buildSandboxedSrcDoc('html', content, 'light', {
+                            entryFilename: op.filename,
+                            projectFiles: existingFiles,
+                            enableBundling: true,
+                          });
+                          await exportHtmlToPdf(htmlDoc, `${title}.pdf`, { title, theme: 'light' });
+                        } else {
+                          await exportMarkdownToPdf(content, `${title}.pdf`, {
+                            title,
+                            theme: 'light',
+                          });
+                        }
+                        flashDone(key, 'โหลด PDF แล้ว');
+                      } catch {
+                        flashDone(key, 'ส่งออก PDF ไม่สำเร็จ');
+                      } finally {
+                        setBusyKey(null);
+                      }
+                    }}
+                    title="ดาวน์โหลดไฟล์นี้เป็นเอกสาร PDF"
+                    className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/12 px-2 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {busyKey === `${key}-pdf` ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <FileText className="h-3 w-3" />
+                    )}
+                    <span>PDF</span>
+                  </button>
+                )}
+
+                {canPng && (
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      setBusyKey(`${key}-png`);
+                      try {
+                        if (isSvgDoc) {
+                          await exportSvgToPng(content, `${title}.png`, {
+                            scale: 2,
+                            background: 'dark',
+                          });
+                        } else {
+                          const htmlDoc = buildSandboxedSrcDoc('html', content, 'dark', {
+                            entryFilename: op.filename,
+                            projectFiles: existingFiles,
+                            enableBundling: true,
+                          });
+                          await exportHtmlToPng(htmlDoc, `${title}.png`, {
+                            scale: 2,
+                            background: 'dark',
+                          });
+                        }
+                        flashDone(key, 'โหลด PNG แล้ว');
+                      } catch {
+                        flashDone(key, 'ส่งออก PNG ไม่สำเร็จ');
+                      } finally {
+                        setBusyKey(null);
+                      }
+                    }}
+                    title="ดาวน์โหลดภาพนี้เป็น PNG"
+                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {busyKey === `${key}-png` ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <ImageIcon className="h-3 w-3" />
+                    )}
+                    <span>PNG</span>
+                  </button>
+                )}
+
+                {Boolean(content) && isMdDoc && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      exportToWordDoc({
+                        title,
+                        content,
+                        format: 'markdown',
+                        filename: `${title}.doc`,
+                      });
+                      flashDone(key, 'โหลด Word แล้ว');
+                    }}
+                    title="ดาวน์โหลดเป็น Word (.doc)"
+                    className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>Word</span>
+                  </button>
+                )}
+
+                {Boolean(content) && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isSvgDoc) {
+                        exportSvgFile(content, op.filename);
+                      } else {
+                        exportRawFile(content, op.filename);
+                      }
+                      flashDone(key, 'โหลดไฟล์แล้ว');
+                    }}
+                    title={`ดาวน์โหลดไฟล์ ${op.filename}`}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700/90 bg-slate-800/80 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-emerald-500/45 hover:text-emerald-200 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>โหลดไฟล์</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onOpenFile(op.filename, true, op.fileId);
+                    onOpenFile(op.filename, false, op.fileId);
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap cursor-pointer"
+                  className="rounded-md border border-slate-700/90 bg-slate-800/70 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <GitCompare className="h-3 w-3" />
-                  <span>ดู Diff</span>
+                  เปิดไฟล์
                 </button>
-              )}
+                {op.status !== 'failed' && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenFile(op.filename, true, op.fileId);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <GitCompare className="h-3 w-3" />
+                    <span>ดู Diff</span>
+                  </button>
+                )}
+              </div>
             </div>
+
+            {op.summary && (
+              <div className="mt-1 text-xs text-slate-400 pl-6">{op.summary}</div>
+            )}
+
+            {op.failures.map((failure, fIdx) => (
+              <PatchFailureCard
+                key={fIdx}
+                failure={failure}
+                onOpenFile={(fname) => onOpenFile(fname, false, op.fileId)}
+              />
+            ))}
           </div>
-
-          {op.summary && (
-            <div className="mt-1 text-xs text-slate-400 pl-6">{op.summary}</div>
-          )}
-
-          {op.failures.map((failure, fIdx) => (
-            <PatchFailureCard
-              key={fIdx}
-              failure={failure}
-              onOpenFile={(fname) => onOpenFile(fname, false, op.fileId)}
-            />
-          ))}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 };
@@ -1491,7 +1669,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
             {/* Directly Applied File Operations */}
             {!isLiveStream && msg.fileOps && msg.fileOps.length > 0 && (
-              <FileOpsBlock ops={msg.fileOps} onOpenFile={onOpenFile} />
+              <FileOpsBlock
+                ops={msg.fileOps}
+                existingFiles={existingFiles}
+                onOpenFile={onOpenFile}
+              />
             )}
 
             {/* Auto-Updated Project Bible Entries */}
@@ -1861,6 +2043,54 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           >
             <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
             <span className="truncate font-medium">สรุป Blueprint</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!activeSkillIds.includes('skill-visual-sketch')) {
+                onToggleSkill('skill-visual-sketch');
+              }
+              setShowZenToolsMenu(false);
+              setInput((prev) =>
+                prev.trim()
+                  ? prev
+                  : 'ช่วยวาดภาพแผนระบบ/ร่างภาพคอนเซปต์ด้วย SVG ให้เห็นภาพชัดเจนเรื่อง: '
+              );
+              window.setTimeout(() => textareaRef.current?.focus(), 60);
+            }}
+            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
+              activeSkillIds.includes('skill-visual-sketch')
+                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                : 'border-slate-800 bg-[#0B1120] text-slate-200 hover:border-amber-500/40 hover:bg-slate-800/70'
+            }`}
+          >
+            <ImageIcon className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            <span className="truncate font-medium">วาดภาพ SVG</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!activeSkillIds.includes('skill-pdf-report')) {
+                onToggleSkill('skill-pdf-report');
+              }
+              setShowZenToolsMenu(false);
+              setInput((prev) =>
+                prev.trim()
+                  ? prev
+                  : 'ช่วยสรุปงานทั้งหมดเป็นไฟล์รายงาน PDF พร้อมแผนภาพ SVG ประกอบเรื่อง: '
+              );
+              window.setTimeout(() => textareaRef.current?.focus(), 60);
+            }}
+            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
+              activeSkillIds.includes('skill-pdf-report')
+                ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
+                : 'border-slate-800 bg-[#0B1120] text-slate-200 hover:border-rose-500/40 hover:bg-slate-800/70'
+            }`}
+          >
+            <FileDown className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+            <span className="truncate font-medium">สร้างไฟล์ PDF</span>
           </button>
 
           {(Boolean(activeSession.compactedMemory) || messages.length >= 12) && (

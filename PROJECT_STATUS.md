@@ -2,7 +2,7 @@
 
 > **Purpose:** Single source of truth for code-verified phase history, confirmed decisions, version tracking, ordered upcoming phases, and critical environment constraints. Update this file at the end of every implementation turn so any new chat or post-compaction session has full context with minimal tokens.
 
-- **Current Version:** `v3.7.0` (`2026-12-24` — **Phase 1–10 Complete: Studio Boot Splash, Home Hub, Ornate SVG Themes, Live Agent Status, SillyTavern PNG Card Studio & Live Regex Tester**)
+- **Current Version:** `v3.8.0` (`2026-12-25` — **Phase 1–11 Complete: Code/SVG Visual Sketch & Blueprint Renderer, Real PDF (+ Embedded SVG) Report Generator & Multi-Format Direct File Downloads**)
 - **In-App Changelog & QA Guide:** `/src/data/changelog.ts` + `/src/components/UpdateLogModal.tsx` (collapsible by version, section, and QA item)
 - **Stack:** React 19 + TypeScript + Tailwind CSS v4 + Vite PWA + Express (`server.ts`, port `3000`) + Vercel Serverless (`/api/gemini/*.ts`) + Local-first `localStorage` & `IndexedDB` (`ma_studio_files_db_v1`) + Standalone Local CLI Bridge (`scripts/local-bridge.mjs`, port `8901`).
 - **Primary User Environment:** Android Chrome PWA (mobile-first ergonomics, zero-overflow popovers) + Android Termux (`127.0.0.1:8901` Direct Browser Stream to `agy` / `claude` / `codex` CLIs).
@@ -76,7 +76,7 @@
   - Exports and imports **Teams + Pipelines + Skills + Skill Presets** in a single portable `.studio-bundle.json` file (strictly excluding API keys, private chats, and Workbench files, with optional `includeModelOverrides` toggle).
   - Supports cherry-pick selection, Download `.json` + Copy JSON, File Upload + Clipboard Paste + raw JSON editor, validation rejecting Full Backups cleanly, conflict resolution (`keep-both` vs `replace-matching`), automatic workspace initialization for imported teams, optional instant team switch, and full **ID remapping** so Pipeline stage `ownerMemberId` / `skillIds` and `SkillPreset.skillIds` stay wired after import.
 
-### Phase 10 (`v3.7.0`) — Studio Boot Splash, Home Hub, Ornate SVG Themes, Live Agent Status, SillyTavern PNG Card Studio & Live Regex Tester ✅ *(Current)*
+### Phase 10 (`v3.7.0`) — Studio Boot Splash, Home Hub, Ornate SVG Themes, Live Agent Status, SillyTavern PNG Card Studio & Live Regex Tester ✅
 - **Dual Layout Style (`Clean IDE` vs `Ornate · SVG`) & Artisan Illustrated SVG Ornament System (`components/OrnateSvgArt.tsx`, `data/themes.ts`, `StudioDecorBackdrop.tsx`, `HomeHubView.tsx`, `ChatPane.tsx`, `index.css`, `index.html`):**
   - Preserves all 6 lightweight Clean IDE themes with zero backdrop DOM overhead (`layoutStyle === 'clean'`).
   - Adds a full museum-grade `ornate` layout style powered by `OrnateSvgArt.tsx` with multi-layered shaded SVG emblems, double-bordered gilded `OrnateHeroFrame` cards featuring top-center winged crest medallions, mirrored 4-corner illustrated bouquets, ribbon banners (`◆ ... ◆`), `OrnateSectionCard` frames, editorial serif display typography (`Cinzel`, `Cormorant Garamond`, `Noto Serif Thai`), painterly bokeh backdrops, floating gilded mobile bottom dock (`.ornate-floating-dock`), 1-tap theme switching directly on Home Hub, and 4 artisan themes: **Celestial Observatory**, **Botanical Conservatory**, **Kyoto Lantern**, and **Gilded Ivory Atelier**.
@@ -90,6 +90,18 @@
   - Full 4-tab V2 (`chara_card_v2`) visual editor (cover upload + Canvas fallback, Identity, First Message & Alternate Greetings, Prompts & Creator Notes, Embedded Lorebook, live token estimator) with real client-side binary PNG `tEXt` (`chara` UTF-8 Base64 + CRC32) import/export, JSON import/export, Save to Workbench, Send to Team, and Playtest launch.
 - **Live Regex Tester (`RegexTesterModal.tsx`, `ArtifactWorkbench.tsx`, `Sidebar.tsx`):**
   - Real-time Regex pattern/flags (`g/i/m/s/u`) & replacement tester with live match highlighting, capture group table (`$1, $2...`), 4 SillyTavern Regex presets, pull from active Workbench file, and SillyTavern Regex Script `.json` import/export + Save to Workbench.
+
+### Phase 11 (`v3.8.0`) — Code/SVG Visual Sketching, Real PDF (+ Embedded SVG) Reports & Multi-Format File Deliverables ✅ *(Current)*
+- **Client-Side Visual & Document Export Engine (`utils/artifactExporter.ts`, `jspdf`, `html2canvas-pro`):**
+  - Pure client-side, iframe-safe (zero `window.open()`), Thai-safe exporter supporting HD `.png` rasterization (`exportSvgToPng`, `exportHtmlToPng`), standalone `.svg` download, multi-page A4 `.pdf` generation (`exportHtmlToPdf`, `exportMarkdownToPdf`, `exportSvgToPdf`) using offscreen same-origin iframe capture with `Noto Sans Thai` font loading and live `<svg>` vector diagrams embedded directly inside Markdown reports, Word-compatible `.doc` export (`exportToWordDoc`), hidden-iframe Vector Print (`printDocumentViaHiddenIframe`), and direct raw file downloads (`.csv` with UTF-8 BOM, `.json`, `.md`, `.html`, `.txt`, etc.).
+- **Auto-Rendered Inline Visual Artifacts & Direct Chat File Downloads (`MarkdownRenderer.tsx`, `MermaidBlock.tsx`, `ProposalStagingCard.tsx`, `ChatPane.tsx`):**
+  - Fenced ` ```svg ` and visual HTML/Canvas/SVG blocks in chat now auto-preview visually upon completion (Claude Artifacts style) with 1-click **`PNG`**, **`PDF`**, **`SVG`/`โหลด`**, **`เต็มจอ`**, and **`ลงไฟล์`** buttons right on the header.
+  - `MermaidBlock` now exports to **`PNG`** and **`PDF`** alongside **`SVG`**.
+  - Delivered file cards in both `ProposalStagingCard` (pending/accepted) and `FileOpsBlock` (auto-applied) expose direct **`PDF`**, **`PNG`**, **`Word`**, and **`โหลดไฟล์`** actions right inside chat bubbles, and newly created `.svg`/`.html` proposals default straight to live Preview.
+- **AI Visual Sketch & Document Skills + Studio Tools Shortcuts (`data/skills.ts`, `services/geminiService.ts`, `ChatPane.tsx`):**
+  - Added 3 built-in skills: `/visual-sketch` (layered SVG/Canvas concept & system blueprints), `/pdf-report` (publication-grade Markdown/HTML reports with embedded SVG ready for `.pdf`), and `/file-deliverable` (multi-format file packaging), plus native `VISUAL_AND_DELIVERABLE_GUIDE` directives in both `xml-stream` and `roundtable` system instructions and 2 one-tap shortcuts (**`วาดภาพ SVG`** and **`สร้างไฟล์ PDF`**) inside the `+` Studio Tools Sheet.
+- **Export Studio in Fullscreen Preview & Workbench (`UIPreviewModal.tsx`, `ArtifactWorkbench.tsx`):**
+  - Upgraded `UIPreviewModal` with a unified **`ส่งออกไฟล์`** dropdown (PNG Dark/Light, PDF Light/Dark, `.svg`, `.html`, Vector Print) and added PDF/PNG/Word/Vector Print export actions to both the Workbench `...` overflow menu and Markdown Preview header bar.
 
 ---
 

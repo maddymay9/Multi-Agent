@@ -25,6 +25,39 @@ export const BUILTIN_SKILLS: SkillItem[] = [
       'SKILL [UI ARCHITECT & LIVE PREVIEW]: ออกแบบหน้าจอ UI/UX อย่างประณีต (ลำดับความสำคัญสายตา, Spacing, Responsive Mobile-First, Micro-interactions, สถานะ Empty/Hover/Active) และแนบบล็อกโค้ด ```html ที่สมบูรณ์ในตัวโดยใช้ Tailwind CSS classes (ไม่ต้องพึ่งไฟล์ภายนอก) เพื่อให้ผู้ใช้กดปุ่ม "พรีวิว UI" ดูหน้าตาจริงและโต้ตอบได้ทันทีในห้องแชท',
   },
   {
+    id: 'skill-visual-sketch',
+    slug: 'visual-sketch',
+    name: 'วาดภาพคอนเซปต์ & แผนภาพ SVG/Canvas',
+    description:
+      'ใช้โค้ด SVG หลายเลเยอร์หรือ HTML+Canvas วาดภาพร่างคอนเซปต์ แผนระบบ Infographic และแผนผังละเอียด โชว์ภาพสดในแชทพร้อมโหลด PNG/SVG/PDF',
+    category: 'engineering',
+    isBuiltIn: true,
+    promptDirective:
+      'SKILL [CODE-DRIVEN VISUAL SKETCH & SVG INFOGRAPHIC]: ห้ามตอบเป็นตัวหนังสือล้วน — ให้สร้างภาพประกอบหรือแผนระบบที่เห็นภาพชัดเจนด้วยโค้ด ```svg (ต้องระบุ viewBox ชัดเจน เช่น viewBox="0 0 960 600", ใช้ <defs> linearGradient/radialGradient/drop-shadow, จัดเลเยอร์กรอบ หัวข้อ กล่องข้อมูล ลูกศรเชื่อมความสัมพันธ์ ไอคอนเวกเตอร์ และข้อความภาษาไทยให้อ่านง่ายไม่ซ้อนทับกัน) หรือ ```html (เมื่อต้องการกราฟ/Canvas/Infographic เชิงโต้ตอบ) โดยระบบจะเรนเดอร์เป็นภาพสดให้ผู้ใช้ดูทันทีในแชทและดาวน์โหลดเป็น .png / .svg / .pdf ได้',
+  },
+  {
+    id: 'skill-pdf-report',
+    slug: 'pdf-report',
+    name: 'สร้างรายงาน & เอกสาร PDF (+ ภาพ SVG)',
+    description:
+      'จัดทำรายงานสรุปงานระดับสิ่งพิมพ์ รวมข้อความ ตาราง และแผนภาพ SVG ในไฟล์เดียว พร้อมกดดาวน์โหลดเป็น .pdf หรือ .doc ได้ทันที',
+    category: 'writing',
+    isBuiltIn: true,
+    promptDirective:
+      'SKILL [PUBLICATION-GRADE PDF & VISUAL REPORT]: สรุปเนื้อหาเป็นเอกสารรายงานฉบับสมบูรณ์ที่พร้อมส่งออกเป็นไฟล์ PDF ได้ทันที — สร้างไฟล์ผ่าน <file_op mode="apply" action="create" filename="reports/ชื่อรายงาน.md" summary="รายงานสรุปฉบับสมบูรณ์พร้อมแผนภาพ SVG"> (หรือไฟล์ .html สไตล์กระดาษ A4 สะอาดตา) โดยภายในต้องมีโครงสร้างครบ: (1) บทสรุปผู้บริหาร (Executive Summary) (2) แผนภาพระบบหรือ Infographic อย่างน้อย 1 ภาพในรูปแบบบล็อก ```svg ... ``` ที่มี viewBox และเลเบลภาษาไทยคมชัด (3) ตารางเปรียบเทียบ/สเปก (4) แผนการดำเนินงานหรือ Checklist เพื่อส่งให้ผู้ใช้กดปุ่ม "โหลด PDF" ได้ทันที',
+  },
+  {
+    id: 'skill-file-deliverable',
+    slug: 'file-deliverable',
+    name: 'สร้างไฟล์พร้อมดาวน์โหลดทุกฟอร์แมต',
+    description:
+      'แพ็กผลลัพธ์เป็นไฟล์พร้อมดาวน์โหลดจริง (.svg, .html, .md, .csv, .json, .txt) ส่งตรงถึงมือผู้ใช้ในการ์ดแชท',
+    category: 'engineering',
+    isBuiltIn: true,
+    promptDirective:
+      'SKILL [MULTI-FORMAT FILE DELIVERABLE]: ส่งมอบงานเป็นไฟล์ที่ผู้ใช้ดาวน์โหลดไปใช้งานต่อได้ทันทีผ่านแท็ก <file_op mode="apply" action="create" filename="..." summary="..."> เลือกนามสกุลให้ตรงกับงาน (.svg สำหรับภาพเวกเตอร์, .html สำหรับรายงาน/หน้าเว็บ/Infographic, .md สำหรับเอกสารพร้อมแปลงเป็น PDF/Word, .csv สำหรับตารางข้อมูลเปิดใน Excel/Sheets, .json สำหรับโครงสร้างข้อมูล/Preset) โดยข้อมูลในไฟล์ต้องครบถ้วน 100% ห้ามตัดทอนด้วยคำว่า "..."',
+  },
+  {
     id: 'skill-web-search',
     slug: 'web-search',
     name: 'Web Search Grounding',

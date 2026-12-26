@@ -1,10 +1,30 @@
-import React, { useState } from 'react';
-import { Check, Copy, FilePlus2, Eye, Code2, Maximize2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  FilePlus2,
+  Eye,
+  Code2,
+  Maximize2,
+  Download,
+  Image as ImageIcon,
+  FileText,
+  Loader2,
+} from 'lucide-react';
 import { SelectionSnippet } from '../types';
 import { MermaidBlock } from './MermaidBlock';
-import { detectPreviewableUI } from '../utils/uiPreviewBuilder';
+import { buildSandboxedSrcDoc, detectPreviewableUI } from '../utils/uiPreviewBuilder';
 import { UIPreviewFrame } from './UIPreviewFrame';
 import { UIPreviewModal } from './UIPreviewModal';
+import {
+  exportHtmlToPdf,
+  exportHtmlToPng,
+  exportMarkdownToPdf,
+  exportRawFile,
+  exportSvgFile,
+  exportSvgToPdf,
+  exportSvgToPng,
+} from '../utils/artifactExporter';
 
 interface MarkdownRendererProps {
   content: string;
@@ -14,6 +34,21 @@ interface MarkdownRendererProps {
   onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
 }
 
+function shouldAutoPreviewVisual(previewKind: 'html' | 'svg' | 'jsx' | null, code: string): boolean {
+  if (!previewKind) return false;
+  if (previewKind === 'svg') return true;
+  if (previewKind === 'html') {
+    const trimmed = code.trim();
+    return (
+      /<svg\b/i.test(trimmed) ||
+      /<canvas\b/i.test(trimmed) ||
+      /^<!doctype\s+html/i.test(trimmed) ||
+      /<html\b/i.test(trimmed)
+    );
+  }
+  return false;
+}
+
 const CodeBlockCard: React.FC<{
   code: string;
   lang: string;
@@ -21,12 +56,27 @@ const CodeBlockCard: React.FC<{
   onSaveCodeToFile?: (code: string, lang: string) => void;
   onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
 }> = ({ code, lang, isStreaming = false, onSaveCodeToFile, onPickElementToChat }) => {
+  const previewKind = !isStreaming ? detectPreviewableUI(lang, code) : null;
+  const autoVisual = shouldAutoPreviewVisual(previewKind, code);
+
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [viewMode, setViewMode] = useState<'code' | 'preview'>('code');
+  const [viewMode, setViewMode] = useState<'code' | 'preview'>(autoVisual ? 'preview' : 'code');
+  const userToggledRef = useRef(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState<'png' | 'pdf' | null>(null);
+  const [exportDoneLabel, setExportDoneLabel] = useState<string | null>(null);
 
-  const previewKind = !isStreaming ? detectPreviewableUI(lang, code) : null;
+  useEffect(() => {
+    if (!isStreaming && !userToggledRef.current && autoVisual) {
+      setViewMode('preview');
+    }
+  }, [isStreaming, autoVisual]);
+
+  const showDoneBadge = (label: string) => {
+    setExportDoneLabel(label);
+    window.setTimeout(() => setExportDoneLabel(null), 1800);
+  };
 
   const handleCopy = async () => {
     try {
@@ -45,18 +95,108 @@ const CodeBlockCard: React.FC<{
     setTimeout(() => setSaved(false), 2000);
   };
 
+  const handleExportPng = async () => {
+    if (exportBusy) return;
+    setExportBusy('png');
+    try {
+      const base = `studio-visual-${Date.now()}`;
+      if (previewKind === 'svg') {
+        await exportSvgToPng(code, `${base}.png`, { scale: 2, background: 'dark' });
+      } else if (previewKind) {
+        const htmlDoc = buildSandboxedSrcDoc(previewKind, code, 'dark');
+        await exportHtmlToPng(htmlDoc, `${base}.png`, { scale: 2, background: 'dark' });
+      }
+      showDoneBadge('โหลด PNG แล้ว');
+    } catch {
+      showDoneBadge('ส่งออก PNG ไม่สำเร็จ');
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (exportBusy) return;
+    setExportBusy('pdf');
+    try {
+      const base = `studio-document-${Date.now()}`;
+      const normLang = lang.trim().toLowerCase();
+      if (previewKind === 'svg') {
+        await exportSvgToPdf(code, `${base}.pdf`, { title: 'Visual Blueprint', theme: 'light' });
+      } else if (previewKind) {
+        const htmlDoc = buildSandboxedSrcDoc(previewKind, code, 'light');
+        await exportHtmlToPdf(htmlDoc, `${base}.pdf`, { title: 'Studio Visual Report', theme: 'light' });
+      } else if (normLang === 'md' || normLang === 'markdown') {
+        await exportMarkdownToPdf(code, `${base}.pdf`, { title: 'Studio Report', theme: 'light' });
+      }
+      showDoneBadge('โหลด PDF แล้ว');
+    } catch {
+      showDoneBadge('ส่งออก PDF ไม่สำเร็จ');
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleDownloadRaw = () => {
+    const extMap: Record<string, string> = {
+      svg: 'svg',
+      html: 'html',
+      htm: 'html',
+      md: 'md',
+      markdown: 'md',
+      csv: 'csv',
+      json: 'json',
+      xml: 'xml',
+      css: 'css',
+      js: 'js',
+      ts: 'ts',
+      tsx: 'tsx',
+      jsx: 'jsx',
+      py: 'py',
+      sql: 'sql',
+    };
+    const norm = lang.trim().toLowerCase();
+    const ext = extMap[norm] || (previewKind === 'svg' ? 'svg' : previewKind === 'html' ? 'html' : 'txt');
+    if (ext === 'svg') {
+      exportSvgFile(code, `studio-visual-${Date.now()}.svg`);
+    } else {
+      exportRawFile(code, `studio-file-${Date.now()}.${ext}`);
+    }
+    showDoneBadge(`โหลด .${ext} แล้ว`);
+  };
+
+  const normLang = lang.trim().toLowerCase();
+  const isMarkdownBlock = normLang === 'md' || normLang === 'markdown';
+
   return (
-    <div className="my-3 rounded-lg border border-slate-800 bg-[#080D1A] overflow-hidden">
+    <div className="my-3 rounded-xl border border-slate-800 bg-[#080D1A] overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0B1120] px-3 py-1.5">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[11px] font-mono text-slate-400 truncate">
-            {lang || 'code'}
+            {previewKind === 'svg' ? 'svg · ภาพเวกเตอร์' : lang || 'code'}
           </span>
           {previewKind && (
             <div className="inline-flex items-center rounded-md border border-slate-700/80 bg-slate-900/90 p-0.5 text-[10.5px]">
               <button
                 type="button"
-                onClick={() => setViewMode('code')}
+                onClick={() => {
+                  userToggledRef.current = true;
+                  setViewMode('preview');
+                }}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                  viewMode === 'preview'
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'text-emerald-300/80 hover:text-emerald-200'
+                }`}
+              >
+                <Eye className="h-3 w-3" />
+                <span>{previewKind === 'svg' ? 'ดูภาพ' : 'พรีวิว UI'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  userToggledRef.current = true;
+                  setViewMode('code');
+                }}
                 className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
                   viewMode === 'code'
                     ? 'bg-slate-700 text-slate-100'
@@ -66,31 +206,83 @@ const CodeBlockCard: React.FC<{
                 <Code2 className="h-3 w-3" />
                 <span>โค้ด</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('preview')}
-                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
-                  viewMode === 'preview'
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'text-emerald-300/80 hover:text-emerald-200'
-                }`}
-              >
-                <Eye className="h-3 w-3" />
-                <span>พรีวิว UI</span>
-              </button>
             </div>
           )}
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 shrink-0">
+          {exportDoneLabel && (
+            <span className="text-[10.5px] font-medium text-emerald-300 mr-1 whitespace-nowrap">
+              {exportDoneLabel}
+            </span>
+          )}
           {previewKind && (
+            <>
+              <button
+                type="button"
+                onClick={handleExportPng}
+                disabled={exportBusy !== null}
+                title="บันทึกภาพนี้เป็นไฟล์รูป .png ความละเอียดสูง"
+                className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                {exportBusy === 'png' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <ImageIcon className="h-3 w-3" />
+                )}
+                <span>PNG</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPdf}
+                disabled={exportBusy !== null}
+                title="ส่งออกภาพ/เอกสารนี้เป็นไฟล์ .pdf"
+                className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                {exportBusy === 'pdf' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <FileText className="h-3 w-3" />
+                )}
+                <span>PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(true)}
+                title="เปิดหน้าต่าง Studio Preview เต็มจอ (แก้โค้ดสด + ส่งออกไฟล์)"
+                className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+              >
+                <Maximize2 className="h-3 w-3" />
+                <span className="hidden sm:inline">เต็มจอ</span>
+              </button>
+            </>
+          )}
+          {!previewKind && isMarkdownBlock && !isStreaming && (
             <button
               type="button"
-              onClick={() => setIsModalOpen(true)}
-              title="เปิดหน้าต่าง UI Preview Studio เต็มจอ (แก้โค้ดสด + พรีวิวมือถือ/แท็บเล็ต)"
-              className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+              onClick={handleExportPdf}
+              disabled={exportBusy !== null}
+              title="ส่งออกรายงาน Markdown นี้เป็นไฟล์ .pdf"
+              className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
-              <Maximize2 className="h-3 w-3" />
-              <span>ขยายเต็มจอ</span>
+              {exportBusy === 'pdf' ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <FileText className="h-3 w-3" />
+              )}
+              <span>PDF</span>
+            </button>
+          )}
+          {!isStreaming && (
+            <button
+              type="button"
+              onClick={handleDownloadRaw}
+              title="ดาวน์โหลดบล็อกนี้เป็นไฟล์ลงเครื่องทันที"
+              className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-slate-800/70 px-2 py-0.5 text-[11px] text-slate-300 hover:border-sky-500/40 hover:text-sky-200 transition-colors whitespace-nowrap"
+            >
+              <Download className="h-3 w-3" />
+              <span className="hidden sm:inline">
+                {previewKind === 'svg' ? 'SVG' : 'โหลด'}
+              </span>
             </button>
           )}
           {onSaveCodeToFile && (
@@ -103,12 +295,12 @@ const CodeBlockCard: React.FC<{
               {saved ? (
                 <>
                   <Check className="h-3 w-3 text-emerald-300" />
-                  <span className="text-emerald-300">ส่งลง Workbench แล้ว</span>
+                  <span className="text-emerald-300 hidden sm:inline">ลง Workbench แล้ว</span>
                 </>
               ) : (
                 <>
                   <FilePlus2 className="h-3 w-3" />
-                  <span>สร้างเป็นไฟล์</span>
+                  <span className="hidden sm:inline">ลงไฟล์</span>
                 </>
               )}
             </button>
@@ -122,12 +314,12 @@ const CodeBlockCard: React.FC<{
             {copied ? (
               <>
                 <Check className="h-3 w-3 text-emerald-400" />
-                <span>คัดลอกแล้ว</span>
+                <span className="hidden sm:inline">คัดลอกแล้ว</span>
               </>
             ) : (
               <>
                 <Copy className="h-3 w-3" />
-                <span>คัดลอก</span>
+                <span className="hidden sm:inline">คัดลอก</span>
               </>
             )}
           </button>
@@ -138,9 +330,13 @@ const CodeBlockCard: React.FC<{
         <UIPreviewFrame
           code={code}
           kind={previewKind}
-          title={`${lang || previewKind.toUpperCase()} Live Preview`}
+          title={
+            previewKind === 'svg'
+              ? 'SVG Visual Diagram'
+              : `${lang || previewKind.toUpperCase()} Live Preview`
+          }
           sourceFilename={`chat-snippet.${lang || previewKind}`}
-          heightClass="h-[420px]"
+          heightClass={previewKind === 'svg' ? 'h-[380px]' : 'h-[420px]'}
           onExpand={() => setIsModalOpen(true)}
           onPickElementToChat={onPickElementToChat}
         />
@@ -156,7 +352,7 @@ const CodeBlockCard: React.FC<{
           initialCode={code}
           kind={previewKind}
           lang={lang || previewKind}
-          title={`UI Preview Studio · ${(lang || previewKind).toUpperCase()}`}
+          title={`Visual & UI Preview Studio · ${(lang || previewKind).toUpperCase()}`}
           sourceFilename={`chat-snippet.${lang || previewKind}`}
           onSaveToWorkbench={onSaveCodeToFile}
           onPickElementToChat={onPickElementToChat}

@@ -11,8 +11,12 @@ import {
   ZoomOut,
   RotateCcw,
   AlertCircle,
+  Image as ImageIcon,
+  FileText,
+  Loader2,
 } from 'lucide-react';
 import { triggerTextDownload } from '../utils/exporters';
+import { exportSvgToPdf, exportSvgToPng } from '../utils/artifactExporter';
 
 interface MermaidBlockProps {
   code: string;
@@ -29,6 +33,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, onSaveCodeToFi
   const [zoom, setZoom] = useState(1);
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [exportingKind, setExportingKind] = useState<'png' | 'pdf' | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,6 +101,32 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, onSaveCodeToFi
     );
   };
 
+  const handleDownloadPng = async () => {
+    if (!svgMarkup || exportingKind) return;
+    setExportingKind('png');
+    try {
+      await exportSvgToPng(svgMarkup, `diagram-${Date.now()}.png`, {
+        scale: 2,
+        background: 'dark',
+      });
+    } finally {
+      setExportingKind(null);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!svgMarkup || exportingKind) return;
+    setExportingKind('pdf');
+    try {
+      await exportSvgToPdf(svgMarkup, `diagram-${Date.now()}.pdf`, {
+        title: 'System Diagram',
+        theme: 'dark',
+      });
+    } finally {
+      setExportingKind(null);
+    }
+  };
+
   const handleSave = () => {
     if (!onSaveCodeToFile) return;
     onSaveCodeToFile(code, 'mmd');
@@ -132,7 +163,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, onSaveCodeToFi
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 shrink-0">
           {!showSource && svgMarkup && (
             <>
               <button
@@ -158,6 +189,34 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, onSaveCodeToFi
                 className="rounded border border-slate-800 bg-slate-900/80 p-1 text-slate-400 hover:text-slate-100"
               >
                 <ZoomIn className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadPng}
+                disabled={exportingKind !== null}
+                title="ดาวน์โหลดแผนภาพเป็น PNG"
+                className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+              >
+                {exportingKind === 'png' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <ImageIcon className="h-3 w-3" />
+                )}
+                <span className="hidden sm:inline">PNG</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={exportingKind !== null}
+                title="ดาวน์โหลดแผนภาพเป็น PDF"
+                className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                {exportingKind === 'pdf' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <FileText className="h-3 w-3" />
+                )}
+                <span className="hidden sm:inline">PDF</span>
               </button>
               <button
                 type="button"

@@ -45,10 +45,44 @@ export interface PlannedPhaseItem {
   items: string[];
 }
 
-export const APP_VERSION = 'v3.7.0';
-export const APP_UPDATED_AT = '2026-12-24';
+export const APP_VERSION = 'v3.8.0';
+export const APP_UPDATED_AT = '2026-12-25';
 
 export const RELEASE_CHANGELOG: ReleaseEntry[] = [
+  {
+    version: 'v3.8.0',
+    phaseNumber: 11,
+    phaseLabel: 'Phase 11',
+    date: '2026-12-25',
+    title: 'สร้างภาพ/แผนภาพด้วยโค้ด SVG & Canvas + ส่งออกรายงาน PDF (พร้อมภาพ SVG) และไฟล์ทุกฟอร์แมต',
+    summary:
+      'สั่งให้ทีม AI ร่างภาพคอนเซปต์ แผนระบบ Infographic ด้วยโค้ด SVG / HTML+Canvas แล้วแสดงเป็นภาพสดทันทีในห้องแชท พร้อมระบบสร้างและดาวน์โหลดไฟล์จริงทั้ง PDF (รองรับภาษาไทย + ตาราง + แผนภาพ SVG ในตัว), PNG ความละเอียดสูง, SVG, Word (.doc) และไฟล์ต้นฉบับทุกฟอร์แมตจากทั้งในแชทและ Workbench',
+    changes: [
+      'Auto-Rendered Inline Visual Artifacts (Claude-style): บล็อก ```svg และ Infographic/Canvas ```html ในห้องแชทจะเรนเดอร์เป็นภาพสดอัตโนมัติทันทีที่พิมพ์เสร็จ พร้อมปุ่มโหลด PNG, PDF, SVG/โหลดไฟล์ และขยายเต็มจอได้ทันที',
+      'Real Thai-Safe PDF (+ Embedded SVG) & Multi-Format Export Engine: เครื่องมือส่งออกฝั่งไคลเอนต์ (jspdf + html2canvas-pro) รองรับแปลงรายงาน Markdown ที่ฝังแผนภาพ ```svg ด้านใน รวมถึงไฟล์ HTML/SVG เป็นเอกสาร A4 PDF หลายหน้าภาษาไทยคมชัด, ภาพ HD PNG, เอกสาร Word (.doc), พิมพ์ Vector PDF และดาวน์โหลดไฟล์ต้นฉบับ (.csv, .json, .html, .svg, .md, .txt)',
+      'Direct Download บนการ์ดไฟล์ในแชท: ทั้งการ์ดข้อเสนอไฟล์ (ProposalStagingCard) และการ์ดไฟล์ที่สร้างอัตโนมัติ (FileOpsBlock) มีปุ่มกดโหลด PDF / PNG / Word / โหลดไฟล์ต้นฉบับ ได้ทันทีจากห้องแชทโดยไม่ต้องเข้า Workbench',
+      '3 Built-In Studio Skills & ทางลัดในเมนู "+": เพิ่มสกิล /visual-sketch (วาดภาพคอนเซปต์ & แผนภาพ SVG/Canvas), /pdf-report (สร้างรายงาน PDF + ภาพ SVG) และ /file-deliverable (สร้างไฟล์พร้อมดาวน์โหลดทุกฟอร์แมต) พร้อมปุ่มลัด "วาดภาพ SVG" และ "สร้างไฟล์ PDF" ในเมนูเครื่องมือ "+"',
+      'Export Studio ใน Workbench & Fullscreen Preview: เพิ่มเมนูส่งออกครบชุด (PNG มืด/ขาว, PDF กระดาษขาว/ธีมมืด, SVG, HTML, Word, Vector Print) ในหน้าต่าง UIPreviewModal, เมนู "..." ของ Workbench, หัวพรีวิว Markdown และปุ่ม PNG/PDF บนแผนภาพ Mermaid',
+    ],
+    testChecklist: [
+      {
+        id: 'v380-visual-svg',
+        where: 'ช่องพิมพ์แชท -> ปุ่ม "+" -> "วาดภาพ SVG" (หรือพิมพ์สั่งตรงๆ)',
+        howToTest:
+          'สั่งทีมให้วาดแผนภาพระบบหรือร่างภาพคอนเซปต์ด้วย SVG ดูว่าบล็อก SVG โชว์เป็นภาพสดในแชททันทีที่พิมพ์จบ แล้วลองกดปุ่ม "PNG" และ "PDF" บนหัวการ์ดเพื่อดาวน์โหลดลงเครื่อง',
+        action: 'skills',
+        actionLabel: 'เปิดดู Skills วาดภาพ & PDF',
+      },
+      {
+        id: 'v380-pdf-report',
+        where: 'ช่องพิมพ์แชท -> ปุ่ม "+" -> "สร้างไฟล์ PDF" หรือแท็บพรีวิว Markdown ใน Workbench',
+        howToTest:
+          'สั่งทีมให้สรุปงานเป็นไฟล์รายงานพร้อมแผนภาพ SVG แล้วกดปุ่ม "PDF" หรือ "Word" บนการ์ดไฟล์ในแชท (หรือในแท็บ Preview ของ Workbench) เพื่อตรวจดูเอกสาร PDF ภาษาไทยที่มีแผนภาพ SVG ฝังอยู่จริง',
+        action: 'workbench',
+        actionLabel: 'เปิด Workbench',
+      },
+    ],
+  },
   {
     version: 'v3.7.0',
     phaseNumber: 10,

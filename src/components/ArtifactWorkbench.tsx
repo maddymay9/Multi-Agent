@@ -37,6 +37,9 @@ import {
   MoreHorizontal,
   Regex,
   IdCard,
+  Image as ImageIcon,
+  Printer,
+  Loader2,
 } from 'lucide-react';
 import { ProjectFile, SelectionSnippet, WorkbenchViewMode } from '../types';
 import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
@@ -44,10 +47,22 @@ import { detectLanguage, TOKEN_CLASSES, tokenizeLine } from '../utils/syntax';
 import { estimateTextTokens, formatTokenCount } from '../utils/tokens';
 import { isLargeFile } from '../utils/largeFileEngine';
 import { downloadProjectAsZip } from '../utils/exporters';
+import {
+  buildStyledDocumentHtml,
+  exportHtmlToPdf,
+  exportHtmlToPng,
+  exportMarkdownToPdf,
+  exportSvgToPdf,
+  exportSvgToPng,
+  exportToWordDoc,
+  markdownToBodyHtml,
+  printDocumentViaHiddenIframe,
+} from '../utils/artifactExporter';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MermaidBlock } from './MermaidBlock';
 import { VirtualizedCodeEditor } from './VirtualizedCodeEditor';
 import {
+  buildSandboxedSrcDoc,
   detectPreviewableUIByFilename,
   findLinkedHtmlEntryForAsset,
 } from '../utils/uiPreviewBuilder';
@@ -224,6 +239,8 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [isUiPreviewModalOpen, setIsUiPreviewModalOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState<'pdf' | 'png' | null>(null);
+  const [exportToast, setExportToast] = useState<string | null>(null);
 
   const [selectionState, setSelectionState] = useState<{
     snippet: SelectionSnippet;
@@ -333,6 +350,117 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
       (activeFile.filename.toLowerCase().endsWith('.mmd') ||
         activeFile.filename.toLowerCase().endsWith('.mermaid'))
   );
+  const isSvgFile = Boolean(
+    activeFile &&
+      (activeFile.filename.toLowerCase().endsWith('.svg') ||
+        /^<svg\b/i.test(activeFile.content.trim()))
+  );
+
+  const flashExportToast = (label: string) => {
+    setExportToast(label);
+    window.setTimeout(() => setExportToast(null), 2000);
+  };
+
+  const handleExportActiveAsPdf = async (paperTheme: 'light' | 'dark' = 'light') => {
+    if (!activeFile || exportBusy) return;
+    setExportBusy('pdf');
+    try {
+      const title = activeFile.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+      if (isSvgFile) {
+        await exportSvgToPdf(activeFile.content, `${title}.pdf`, { title, theme: paperTheme });
+      } else if (isHtmlFile) {
+        const bundledHtml = buildSandboxedSrcDoc('html', activeFile.content, paperTheme, {
+          entryFilename: activeFile.filename,
+          projectFiles: files,
+          enableBundling: true,
+        });
+        await exportHtmlToPdf(bundledHtml, `${title}.pdf`, { title, theme: paperTheme });
+      } else if (isMarkdownFile) {
+        await exportMarkdownToPdf(activeFile.content, `${title}.pdf`, { title, theme: paperTheme });
+      } else {
+        const bodyHtml = `<pre class="code-box" style="padding:14px;white-space:pre-wrap;">${activeFile.content
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')}</pre>`;
+        const htmlDoc = buildStyledDocumentHtml({ title, bodyHtml, theme: paperTheme });
+        await exportHtmlToPdf(htmlDoc, `${title}.pdf`, { title, theme: paperTheme });
+      }
+      flashExportToast('ส่งออก PDF แล้ว');
+    } catch {
+      flashExportToast('ส่งออก PDF ไม่สำเร็จ');
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleExportActiveAsPng = async () => {
+    if (!activeFile || exportBusy) return;
+    setExportBusy('png');
+    try {
+      const title = activeFile.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+      if (isSvgFile) {
+        await exportSvgToPng(activeFile.content, `${title}.png`, { scale: 2, background: 'dark' });
+      } else if (isHtmlFile) {
+        const bundledHtml = buildSandboxedSrcDoc('html', activeFile.content, 'dark', {
+          entryFilename: activeFile.filename,
+          projectFiles: files,
+          enableBundling: true,
+        });
+        await exportHtmlToPng(bundledHtml, `${title}.png`, { scale: 2, background: 'dark' });
+      } else if (isMarkdownFile) {
+        const htmlDoc = buildStyledDocumentHtml({
+          title,
+          bodyHtml: markdownToBodyHtml(activeFile.content),
+          theme: 'light',
+        });
+        await exportHtmlToPng(htmlDoc, `${title}.png`, { scale: 2, background: 'light', width: 820 });
+      }
+      flashExportToast('ส่งออก PNG แล้ว');
+    } catch {
+      flashExportToast('ส่งออก PNG ไม่สำเร็จ');
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleExportActiveAsWord = () => {
+    if (!activeFile) return;
+    const title = activeFile.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+    exportToWordDoc({
+      title,
+      content: activeFile.content,
+      format: isMarkdownFile ? 'markdown' : isHtmlFile ? 'html' : isSvgFile ? 'svg' : 'text',
+      filename: `${title}.doc`,
+    });
+    flashExportToast('ส่งออก Word (.doc) แล้ว');
+  };
+
+  const handlePrintActiveVectorPdf = () => {
+    if (!activeFile) return;
+    const title = activeFile.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+    if (isHtmlFile) {
+      const bundledHtml = buildSandboxedSrcDoc('html', activeFile.content, 'light', {
+        entryFilename: activeFile.filename,
+        projectFiles: files,
+        enableBundling: true,
+      });
+      printDocumentViaHiddenIframe(bundledHtml);
+    } else if (isMarkdownFile) {
+      const htmlDoc = buildStyledDocumentHtml({
+        title,
+        bodyHtml: markdownToBodyHtml(activeFile.content),
+        theme: 'light',
+      });
+      printDocumentViaHiddenIframe(htmlDoc);
+    } else if (isSvgFile) {
+      const htmlDoc = buildStyledDocumentHtml({
+        title,
+        bodyHtml: `<figure class="svg-figure">${activeFile.content}</figure>`,
+        theme: 'light',
+      });
+      printDocumentViaHiddenIframe(htmlDoc);
+    }
+  };
 
   // Skip heavy tokenizing when file is in Virtualized Large-File Mode
   const editorLines = useMemo(() => {
@@ -963,8 +1091,66 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                     className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 disabled:opacity-40 transition-colors"
                   >
                     <Download className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>ดาวน์โหลดไฟล์ที่เปิดอยู่</span>
+                    <span>ดาวน์โหลดไฟล์ต้นฉบับ</span>
                   </button>
+
+                  {activeFile && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowFileActionsMenu(false);
+                          handleExportActiveAsPdf('light');
+                        }}
+                        disabled={exportBusy !== null}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 disabled:opacity-40 transition-colors"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-rose-400" />
+                        <span>ส่งออกเป็น PDF (A4 + ภาพ SVG)</span>
+                      </button>
+
+                      {(isSvgFile || isHtmlFile || isMarkdownFile) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowFileActionsMenu(false);
+                            handleExportActiveAsPng();
+                          }}
+                          disabled={exportBusy !== null}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 disabled:opacity-40 transition-colors"
+                        >
+                          <ImageIcon className="h-3.5 w-3.5 text-amber-400" />
+                          <span>ส่งออกเป็นภาพ PNG (HD)</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowFileActionsMenu(false);
+                          handleExportActiveAsWord();
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 transition-colors"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-sky-400" />
+                        <span>ส่งออกเป็น Word (.doc)</span>
+                      </button>
+
+                      {(isMarkdownFile || isHtmlFile || isSvgFile) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowFileActionsMenu(false);
+                            handlePrintActiveVectorPdf();
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-300 hover:bg-slate-800/70 transition-colors"
+                        >
+                          <Printer className="h-3.5 w-3.5 text-slate-400" />
+                          <span>พิมพ์ / บันทึก Vector PDF</span>
+                        </button>
+                      )}
+                    </>
+                  )}
 
                   <button
                     type="button"
@@ -1699,7 +1885,53 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                 }
                 if (isMarkdownFile) {
                   return (
-                    <div className="mx-auto max-w-3xl w-full p-6">
+                    <div className="mx-auto max-w-3xl w-full p-5 sm:p-6">
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0D1424] px-3 py-2 text-xs">
+                        <span className="font-medium text-slate-300 truncate">
+                          พรีวิวเอกสาร · {activeFile.filename}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {exportToast && (
+                            <span className="text-[11px] font-medium text-emerald-300">
+                              {exportToast}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleExportActiveAsPdf('light')}
+                            disabled={exportBusy !== null}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/12 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-50 transition-colors whitespace-nowrap"
+                          >
+                            {exportBusy === 'pdf' ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <FileText className="h-3 w-3" />
+                            )}
+                            <span>โหลด PDF</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleExportActiveAsPng}
+                            disabled={exportBusy !== null}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/12 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 transition-colors whitespace-nowrap"
+                          >
+                            {exportBusy === 'png' ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <ImageIcon className="h-3 w-3" />
+                            )}
+                            <span>PNG</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleExportActiveAsWord}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/12 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 transition-colors whitespace-nowrap"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>Word</span>
+                          </button>
+                        </div>
+                      </div>
                       <MarkdownRenderer
                         content={activeFile.content}
                         onPickElementToChat={onSendSelectionToChat}
