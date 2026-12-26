@@ -15,6 +15,9 @@ import {
   Sliders,
   History,
   Package,
+  Home,
+  IdCard,
+  Regex,
 } from 'lucide-react';
 import { ApiSettings, TeamPreset } from '../types';
 import { getAgentColorInlineStyles } from '../data/presets';
@@ -30,6 +33,8 @@ interface SidebarProps {
   activeSkillsCount: number;
   usageCallsCount: number;
   hasUnreadUpdate: boolean;
+  isHomeHubOpen: boolean;
+  onOpenHomeHub: () => void;
   onSelectTeam: (teamId: string) => void;
   onCreateTeam: () => void;
   onEditTeam: (team: TeamPreset) => void;
@@ -39,6 +44,8 @@ interface SidebarProps {
   onOpenUsageStats: () => void;
   onOpenSkillsModal: () => void;
   onOpenBundleShare: () => void;
+  onOpenCardStudio: () => void;
+  onOpenRegexTester: () => void;
   onOpenStudioSettings: (tab?: StudioSettingsTabInput) => void;
   onOpenUpdateLog: () => void;
   onOpenHandbook: (topic?: string) => void;
@@ -52,6 +59,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeSkillsCount,
   usageCallsCount,
   hasUnreadUpdate,
+  isHomeHubOpen,
+  onOpenHomeHub,
   onSelectTeam,
   onCreateTeam,
   onEditTeam,
@@ -61,6 +70,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenUsageStats,
   onOpenSkillsModal,
   onOpenBundleShare,
+  onOpenCardStudio,
+  onOpenRegexTester,
   onOpenStudioSettings,
   onOpenUpdateLog,
   onOpenHandbook,
@@ -75,7 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const presets = apiSettings.presets || [];
 
   return (
-    <aside className="flex h-full flex-col bg-[#0D1424] lg:border-r border-slate-800/90 select-none overflow-hidden">
+    <aside className="studio-pane-side flex h-full flex-col bg-[#0D1424] lg:border-r border-slate-800/90 select-none overflow-hidden">
       {/* Brand Header */}
       <div className="flex items-center justify-between gap-2 px-4 h-12 border-b border-slate-800/80 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -100,7 +111,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Team Presets Section */}
-      <div className="flex-1 overflow-y-auto px-3 py-3.5 space-y-4">
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3.5">
+        <button
+          type="button"
+          onClick={onOpenHomeHub}
+          className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+            isHomeHubOpen
+              ? 'border-sky-500/40 bg-sky-500/15 text-sky-100'
+              : 'border-transparent text-slate-300 hover:bg-slate-800/55 hover:text-slate-100'
+          }`}
+        >
+          <Home className={`h-3.5 w-3.5 shrink-0 ${isHomeHubOpen ? 'text-sky-400' : 'text-slate-400'}`} />
+          <span>หน้าหลัก (Home Hub)</span>
+        </button>
+
         <div className="flex items-center justify-between px-1.5">
           <span className="text-xs font-medium text-slate-400">ทีม AI</span>
           <span className="text-[11px] text-slate-500 font-mono tabular-nums">
@@ -208,6 +232,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {activeSkillsCount}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenCardStudio}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800/55 hover:text-slate-100 transition-colors"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <IdCard className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">SillyTavern Card Studio</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenRegexTester}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800/55 hover:text-slate-100 transition-colors"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Regex className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <span className="truncate">Live Regex Tester</span>
+            </span>
           </button>
           <button
             type="button"

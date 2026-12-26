@@ -95,6 +95,16 @@ export interface AutonomousPipelineState {
 
 export type StudioThemeId = 'midnight' | 'paper' | 'nord' | 'tokyo' | 'espresso' | 'forest';
 
+export type StudioLayoutStyle = 'clean' | 'ornate';
+
+export type StudioOrnateThemeId =
+  | 'celestial-atelier'
+  | 'botanical-noir'
+  | 'kyoto-sakura'
+  | 'porcelain-gilded';
+
+export type SplashMode = 'full' | 'fast' | 'off';
+
 export type NotificationToneId =
   | 'soft-chime'
   | 'studio-bell'
@@ -111,6 +121,14 @@ export interface NotificationEventPrefs {
 
 export interface UiPreferences {
   theme: StudioThemeId;
+  /** Visual layout style: 'clean' (lightweight minimal IDE) vs 'ornate' (rich decorative SVG studio) */
+  layoutStyle?: StudioLayoutStyle;
+  /** Active ornate theme when layoutStyle === 'ornate' */
+  ornateTheme?: StudioOrnateThemeId;
+  /** Boot splash screen behavior: 'full' (~1s), 'fast' (~0.45s), or 'off' */
+  splashMode?: SplashMode;
+  /** Show Home Hub / Continue Working dashboard when opening the app */
+  showHomeOnLaunch?: boolean;
   fontSize: 'sm' | 'md' | 'lg';
   density: 'compact' | 'cozy';
   zenMode: boolean;

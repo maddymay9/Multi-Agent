@@ -2,14 +2,14 @@
 
 > **Purpose:** Single source of truth for code-verified phase history, confirmed decisions, version tracking, ordered upcoming phases, and critical environment constraints. Update this file at the end of every implementation turn so any new chat or post-compaction session has full context with minimal tokens.
 
-- **Current Version:** `v3.6.0` (`2026-12-22` — **Phase 1–9 Complete: Multi-File Live Preview Bundle & Portable Studio Bundle Share**)
+- **Current Version:** `v3.7.0` (`2026-12-24` — **Phase 1–10 Complete: Studio Boot Splash, Home Hub, Ornate SVG Themes, Live Agent Status, SillyTavern PNG Card Studio & Live Regex Tester**)
 - **In-App Changelog & QA Guide:** `/src/data/changelog.ts` + `/src/components/UpdateLogModal.tsx` (collapsible by version, section, and QA item)
 - **Stack:** React 19 + TypeScript + Tailwind CSS v4 + Vite PWA + Express (`server.ts`, port `3000`) + Vercel Serverless (`/api/gemini/*.ts`) + Local-first `localStorage` & `IndexedDB` (`ma_studio_files_db_v1`) + Standalone Local CLI Bridge (`scripts/local-bridge.mjs`, port `8901`).
 - **Primary User Environment:** Android Chrome PWA (mobile-first ergonomics, zero-overflow popovers) + Android Termux (`127.0.0.1:8901` Direct Browser Stream to `agy` / `claude` / `codex` CLIs).
 
 ---
 
-## Code-Verified Chronological Phase History (Phase 1–9 Done)
+## Code-Verified Chronological Phase History (Phase 1–10 Done)
 
 ### Phase 1 (`v1.0.0`) — Core Multi-Agent Studio Foundation ✅
 - Multi-Agent Group Chat (`xml-stream` & `roundtable`), Team Editor & Custom Personas (`TeamEditorModal`, `data/presets.ts`), `@Mention` autocomplete, Direct Member Summon, Mute toggle.
@@ -67,7 +67,7 @@
   - Streamlined `ArtifactWorkbench.tsx` from 3 wrapping bars to 2 strictly single-line bars + `...` File Actions & Scope popover + mobile overlay FolderTree drawer + polished 2-action empty state.
   - Cleaned `Sidebar.tsx` (removed duplicate Handbook link, unboxed metadata counts, unified API & footer block) and refined Mobile Bottom Nav (`ทีม / แชท / ไฟล์ / ตั้งค่า` with crisp top active bar and no noisy `(0)` counts).
 
-### Phase 9 (`v3.6.0`) — Multi-File Live Preview Bundle & Portable Studio Bundle Share ✅ *(Current)*
+### Phase 9 (`v3.6.0`) — Multi-File Live Preview Bundle & Portable Studio Bundle Share ✅
 - **Multi-File Live Preview Bundler (`utils/uiPreviewBuilder.ts`, `UIPreviewFrame.tsx`, `UIPreviewModal.tsx`, `ArtifactWorkbench.tsx`, `ProposalStagingCard.tsx`):**
   - Automatically resolves and inlines local `<link rel="stylesheet">` (plus recursive CSS `@import` up to depth 5), `<script src>` (classic, ES module, and JSX/Babel), conventional sibling CSS/JS fallback when HTML has no explicit refs, and multi-file React JSX/TSX local module imports (`./Component.tsx`, `./styles.css`, `./data.json`, plus a `lucide-react` fallback SVG proxy so icon imports never crash previews).
   - Compact single-line **Bundle Status Strip** inside `UIPreviewFrame` displaying inlined assets, missing asset warnings, and a 1-click `"ดูไฟล์เดี่ยว / เปิดรวมไฟล์"` toggle; `.html` download in `UIPreviewModal` exports the complete self-contained bundled document.
@@ -76,14 +76,25 @@
   - Exports and imports **Teams + Pipelines + Skills + Skill Presets** in a single portable `.studio-bundle.json` file (strictly excluding API keys, private chats, and Workbench files, with optional `includeModelOverrides` toggle).
   - Supports cherry-pick selection, Download `.json` + Copy JSON, File Upload + Clipboard Paste + raw JSON editor, validation rejecting Full Backups cleanly, conflict resolution (`keep-both` vs `replace-matching`), automatic workspace initialization for imported teams, optional instant team switch, and full **ID remapping** so Pipeline stage `ownerMemberId` / `skillIds` and `SkillPreset.skillIds` stay wired after import.
 
+### Phase 10 (`v3.7.0`) — Studio Boot Splash, Home Hub, Ornate SVG Themes, Live Agent Status, SillyTavern PNG Card Studio & Live Regex Tester ✅ *(Current)*
+- **Dual Layout Style (`Clean IDE` vs `Ornate · SVG`) & Artisan Illustrated SVG Ornament System (`components/OrnateSvgArt.tsx`, `data/themes.ts`, `StudioDecorBackdrop.tsx`, `HomeHubView.tsx`, `ChatPane.tsx`, `index.css`, `index.html`):**
+  - Preserves all 6 lightweight Clean IDE themes with zero backdrop DOM overhead (`layoutStyle === 'clean'`).
+  - Adds a full museum-grade `ornate` layout style powered by `OrnateSvgArt.tsx` with multi-layered shaded SVG emblems, double-bordered gilded `OrnateHeroFrame` cards featuring top-center winged crest medallions, mirrored 4-corner illustrated bouquets, ribbon banners (`◆ ... ◆`), `OrnateSectionCard` frames, editorial serif display typography (`Cinzel`, `Cormorant Garamond`, `Noto Serif Thai`), painterly bokeh backdrops, floating gilded mobile bottom dock (`.ornate-floating-dock`), 1-tap theme switching directly on Home Hub, and 4 artisan themes: **Celestial Observatory**, **Botanical Conservatory**, **Kyoto Lantern**, and **Gilded Ivory Atelier**.
+- **Animated Studio Boot Splash Screen (`StudioSplashScreen.tsx`, `StudioSettingsModal.tsx`, `App.tsx`):**
+  - Native-feeling startup overlay (`full` ~1.2s / `fast` ~0.55s / `off`) framed in a luxury double-bordered glass card with 4 illustrated corner flourishes (in Ornate mode), mathematically dead-center rotating medallion orbital stack (`grid place-items-center` + HTML-rotated rings), shimmer progress track with 3-step boot status (`ทีม AI / Workbench / พร้อมลุย`), instant skip button, and 1-click `"ลองเล่น Splash"` replay from Settings.
+- **Home Hub / Continue Working Dashboard (`HomeHubView.tsx`, `Sidebar.tsx`, `App.tsx`):**
+  - On-demand (Sidebar top button) and optional launch dashboard summarizing recent chats across all teams, recently edited Workbench files, live search filter, 4 one-click starter templates (**เกม HTML5 พร้อมเล่น**, **นิยาย & โลกเรื่อง**, **SillyTavern Character Card**, **Web UI หลายไฟล์**), and quick creator studio launchers (rendered in full Ornate Sanctuary styling when `layoutStyle === 'ornate'`).
+- **Agent Live Status & Typing Personality (`utils/agentStatus.ts`, `ChatPane.tsx`):**
+  - Replaces static `"กำลังพิมพ์..."` with role/phase/stream-tag aware Thai live status phrases (e.g., `"Maya กำลังร่างไอเดียใหม่..."`, `"Dev กำลังเขียนโค้ดลงไฟล์..."`) paired with per-agent accent color and an animated 5-bar waveform (`studio-wave-bar`).
+- **SillyTavern Character Card Visual Studio (`utils/sillyTavernCard.ts`, `SillyTavernCardModal.tsx`):**
+  - Full 4-tab V2 (`chara_card_v2`) visual editor (cover upload + Canvas fallback, Identity, First Message & Alternate Greetings, Prompts & Creator Notes, Embedded Lorebook, live token estimator) with real client-side binary PNG `tEXt` (`chara` UTF-8 Base64 + CRC32) import/export, JSON import/export, Save to Workbench, Send to Team, and Playtest launch.
+- **Live Regex Tester (`RegexTesterModal.tsx`, `ArtifactWorkbench.tsx`, `Sidebar.tsx`):**
+  - Real-time Regex pattern/flags (`g/i/m/s/u`) & replacement tester with live match highlighting, capture group table (`$1, $2...`), 4 SillyTavern Regex presets, pull from active Workbench file, and SillyTavern Regex Script `.json` import/export + Save to Workbench.
+
 ---
 
-## Ordered Next Phases (Planned — Do Not Start Until Confirmed)
-
-### Phase 10 (`v3.7.0`) — Visual Project Bible, Memory Map & Cross-Project Intelligence *(Next)*
-1. **Visual Project Bible & Memory Map:** Interactive graph view linking Project Bible rules, chat branches (Branch Tree), scoped Workbench files, and active Skills.
-2. **Global Instant Search (`Cmd/Ctrl+K`):** Unified search across messages, Project Bible rules, Workbench file contents, and Pipelines across all chats in the team.
-3. **Playtest Scenario Library & Scorecards:** Reusable Playtest test cases with automated rubric scorecards (character fidelity, Bible compliance, pacing) to compare runs before and after edits.
+## Ordered Next Phases (Planned — Waiting for User Selection)
+- ยังไม่ได้ล็อกฟีเจอร์สำหรับ Phase ถัดไป — รอผู้ใช้เลือกทิศทางหรือฟีเจอร์ที่ต้องการเพิ่มเติมก่อนเริ่มดำเนินการ
 
 ---
 

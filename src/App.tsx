@@ -112,6 +112,11 @@ import { APP_VERSION, UpdateLogDeepLinkAction } from './data/changelog';
 import { ExternalBridgeModal, ExternalBridgeTarget } from './components/ExternalBridgeModal';
 import { PlaytestModal } from './components/PlaytestModal';
 import { PipelineBuilderModal } from './components/PipelineBuilderModal';
+import { StudioDecorBackdrop } from './components/StudioDecorBackdrop';
+import { StudioSplashScreen } from './components/StudioSplashScreen';
+import { HomeHubView, HomeStarterTemplateId } from './components/HomeHubView';
+import { SillyTavernCardModal } from './components/SillyTavernCardModal';
+import { RegexTesterModal } from './components/RegexTesterModal';
 import { OfflineIndicator, PWAUpdateToast } from './components/PWAInstallButton';
 import {
   acquireGenerationWakeLock,
@@ -226,42 +231,63 @@ export default function App() {
   }, []);
 
   // Hydrate full Workbench files from IndexedDB on startup (supports massive multi-MB files)
+  const [idbReady, setIdbReady] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
-    loadAllTeamFilesFromIdb().then((storedByTeam) => {
-      if (cancelled) return;
-      idbHydratedRef.current = true;
-      if (!storedByTeam) return;
-      const entries = Object.entries(storedByTeam);
-      if (entries.length === 0) return;
-      setWorkspaces((prev) => {
-        const next = { ...prev };
-        for (const [teamId, idbFiles] of entries) {
-          if (next[teamId] && Array.isArray(idbFiles) && idbFiles.length > 0) {
-            next[teamId] = {
-              ...next[teamId],
-              files: idbFiles,
-              activeFileId:
-                next[teamId].activeFileId &&
-                idbFiles.some((f) => f.id === next[teamId].activeFileId)
-                  ? next[teamId].activeFileId
-                  : idbFiles[0]?.id ?? null,
-            };
+    loadAllTeamFilesFromIdb()
+      .then((storedByTeam) => {
+        if (cancelled) return;
+        idbHydratedRef.current = true;
+        if (!storedByTeam) return;
+        const entries = Object.entries(storedByTeam);
+        if (entries.length === 0) return;
+        setWorkspaces((prev) => {
+          const next = { ...prev };
+          for (const [teamId, idbFiles] of entries) {
+            if (next[teamId] && Array.isArray(idbFiles) && idbFiles.length > 0) {
+              next[teamId] = {
+                ...next[teamId],
+                files: idbFiles,
+                activeFileId:
+                  next[teamId].activeFileId &&
+                  idbFiles.some((f) => f.id === next[teamId].activeFileId)
+                    ? next[teamId].activeFileId
+                    : idbFiles[0]?.id ?? null,
+              };
+            }
           }
-        }
-        return next;
+          return next;
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setIdbReady(true);
       });
-    });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // Apply studio theme to document root whenever theme changes
+  // Apply studio theme & layout style to document root whenever uiPrefs change
   useEffect(() => {
-    applyStudioThemeToDom(uiPrefs.theme);
+    applyStudioThemeToDom(
+      uiPrefs.theme,
+      uiPrefs.layoutStyle || 'clean',
+      uiPrefs.ornateTheme || 'celestial-atelier'
+    );
     saveUiPrefs(uiPrefs);
   }, [uiPrefs]);
+
+  // Phase 10: Boot Splash Screen, Home Hub Dashboard & Creator Studio Modals
+  const [splashVisible, setSplashVisible] = useState<boolean>(
+    () => (uiPrefs.splashMode || 'full') !== 'off'
+  );
+  const [splashPreviewKey, setSplashPreviewKey] = useState(0);
+  const [isHomeHubOpen, setIsHomeHubOpen] = useState<boolean>(
+    () => uiPrefs.showHomeOnLaunch !== false
+  );
+  const [isCardStudioOpen, setIsCardStudioOpen] = useState(false);
+  const [isRegexTesterOpen, setIsRegexTesterOpen] = useState(false);
 
   // Modals
   const [isApiModalOpen, setIsApiModalOpen] = useState(false);
@@ -858,8 +884,320 @@ export default function App() {
       setReplyTo(null);
       setActiveTeamId(teamId);
     }
+    setIsHomeHubOpen(false);
     if (!isDesktop) {
       setMobilePane('chat');
+    }
+  };
+
+  // Phase 10: Home Hub & Creator Tool Helpers
+  const handleResumeSessionFromHome = (teamId: string, sessionId: string) => {
+    if (teamId !== activeTeamId) {
+      handleCancelGeneration();
+      setActiveTeamId(teamId);
+    }
+    updateWorkspace(teamId, (ws) => ({
+      ...ws,
+      activeSessionId: sessionId,
+    }));
+    setIsHomeHubOpen(false);
+    if (!isDesktop) setMobilePane('chat');
+  };
+
+  const handleOpenFileFromHome = (
+    teamId: string,
+    fileId: string,
+    sessionId?: string | null
+  ) => {
+    if (teamId !== activeTeamId) {
+      handleCancelGeneration();
+      setActiveTeamId(teamId);
+    }
+    updateWorkspace(teamId, (ws) => {
+      const targetSessionId =
+        sessionId && ws.sessions.some((s) => s.id === sessionId)
+          ? sessionId
+          : ws.activeSessionId;
+      return {
+        ...ws,
+        activeSessionId: targetSessionId,
+        activeFileId: fileId,
+        sessions: ws.sessions.map((s) =>
+          s.id === targetSessionId ? { ...s, activeFileId: fileId } : s
+        ),
+      };
+    });
+    setIsHomeHubOpen(false);
+    if (!isDesktop) setMobilePane('workbench');
+  };
+
+  const handleSaveGeneratedStudioFile = (filename: string, content: string) => {
+    const clean = filename.trim();
+    if (!clean) return;
+    const now = Date.now();
+    const targetSessionId = activeSession.id;
+    updateWorkspace(activeTeam.id, (ws) => {
+      const existing = ws.files.find(
+        (f) =>
+          f.filename.toLowerCase() === clean.toLowerCase() &&
+          (f.sessionId === targetSessionId || !f.sessionId)
+      );
+      if (existing) {
+        const nextVer = (existing.versions[existing.versions.length - 1]?.version || 0) + 1;
+        const updatedFiles = ws.files.map((f) =>
+          f.id === existing.id
+            ? {
+                ...f,
+                content,
+                updatedAt: now,
+                versions: [
+                  ...f.versions,
+                  {
+                    version: nextVer,
+                    content,
+                    timestamp: now,
+                    summary: 'อัปเดตจากเครื่องมือ Studio',
+                    author: 'You',
+                  },
+                ],
+              }
+            : f
+        );
+        return {
+          ...ws,
+          files: updatedFiles,
+          activeFileId: existing.id,
+          sessions: ws.sessions.map((s) =>
+            s.id === targetSessionId ? { ...s, activeFileId: existing.id } : s
+          ),
+        };
+      }
+      const created: ProjectFile = {
+        id: `file-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        filename: clean,
+        content,
+        updatedAt: now,
+        sessionId: targetSessionId,
+        versions: [
+          {
+            version: 1,
+            content,
+            timestamp: now,
+            summary: 'สร้างจากเครื่องมือ Studio',
+            author: 'You',
+          },
+        ],
+      };
+      return {
+        ...ws,
+        files: [...ws.files, created],
+        activeFileId: created.id,
+        sessions: ws.sessions.map((s) =>
+          s.id === targetSessionId ? { ...s, activeFileId: created.id } : s
+        ),
+      };
+    });
+  };
+
+  const handleLaunchStarterTemplate = (templateId: HomeStarterTemplateId) => {
+    const now = Date.now();
+    const makeStarterFile = (
+      filename: string,
+      content: string,
+      sessionId: string
+    ): ProjectFile => ({
+      id: `file-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      filename,
+      content,
+      updatedAt: now,
+      sessionId,
+      versions: [
+        {
+          version: 1,
+          content,
+          timestamp: now,
+          summary: 'Starter Template',
+          author: 'Studio',
+        },
+      ],
+    });
+
+    const titleMap: Record<HomeStarterTemplateId, string> = {
+      'html5-game': 'โปรเจกต์เกม HTML5 Canvas',
+      'novel-world': 'วางโครงนิยาย & ตัวละคร',
+      'sillytavern-card': 'ปั้นการ์ดตัวละคร SillyTavern',
+      'web-ui-bundle': 'ออกแบบ Web UI หลายไฟล์',
+    };
+
+    const newSess = createNewChatSession(titleMap[templateId]);
+    const seededFiles: ProjectFile[] = [];
+
+    if (templateId === 'html5-game') {
+      seededFiles.push(
+        makeStarterFile(
+          'index.html',
+          `<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Star Catcher Prototype</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="hud">
+      <h1>Star Catcher</h1>
+      <div class="stats">คะแนน: <span id="score">0</span></div>
+    </header>
+    <canvas id="game" width="420" height="280"></canvas>
+    <p class="hint">เลื่อนเมาส์หรือแตะบนจอเพื่อรับดาว · กด Space หรือปุ่มเพื่อเริ่มใหม่</p>
+    <button id="restartBtn" type="button">เริ่มรอบใหม่</button>
+  </main>
+  <script src="game.js"></script>
+</body>
+</html>`,
+          newSess.id
+        ),
+        makeStarterFile(
+          'style.css',
+          `body { margin: 0; font-family: system-ui, sans-serif; background: #090e1c; color: #f1f5f9; display: grid; place-items: center; min-height: 100vh; }
+.shell { width: min(460px, 94vw); text-align: center; }
+.hud { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.hud h1 { font-size: 16px; margin: 0; }
+.stats { font-family: monospace; color: #38bdf8; font-weight: 700; }
+canvas { width: 100%; border-radius: 12px; border: 1px solid #1e293b; background: #0f172a; touch-action: none; }
+.hint { font-size: 12px; color: #94a3b8; margin: 8px 0 12px; }
+button { background: #38bdf8; color: #090e1c; border: 0; border-radius: 8px; padding: 8px 16px; font-weight: 600; cursor: pointer; }`,
+          newSess.id
+        ),
+        makeStarterFile(
+          'game.js',
+          `const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+let score = 0, paddleX = 180;
+let star = { x: 210, y: 20, vy: 2.6 };
+function reset() { score = 0; scoreEl.textContent = '0'; star = { x: 40 + Math.random() * 340, y: 16, vy: 2.6 }; }
+function moveTo(clientX) { const r = canvas.getBoundingClientRect(); paddleX = Math.max(0, Math.min(canvas.width - 76, ((clientX - r.left) / r.width) * canvas.width - 38)); }
+canvas.addEventListener('pointermove', (e) => moveTo(e.clientX));
+document.getElementById('restartBtn').addEventListener('click', reset);
+function loop() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  star.y += star.vy;
+  if (star.y > canvas.height - 28 && star.x > paddleX - 10 && star.x < paddleX + 86) {
+    score++; scoreEl.textContent = String(score);
+    star = { x: 30 + Math.random() * 360, y: 14, vy: Math.min(6, star.vy + 0.15) };
+  } else if (star.y > canvas.height + 10) {
+    star = { x: 30 + Math.random() * 360, y: 14, vy: 2.6 };
+  }
+  ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.arc(star.x, star.y, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#38bdf8'; ctx.fillRect(paddleX, canvas.height - 20, 76, 10);
+  requestAnimationFrame(loop);
+}
+loop();`,
+          newSess.id
+        )
+      );
+    } else if (templateId === 'novel-world') {
+      seededFiles.push(
+        makeStarterFile(
+          'story-outline.md',
+          `# โครงเรื่องหลัก (Story Outline)
+
+## แก่นเรื่อง (Premise)
+- โลก / ยุคสมัย:
+- ปมขัดแย้งหลัก:
+- โทนและอารมณ์เรื่อง:
+
+## ตัวละครสำคัญ
+1. ตัวเอก:
+2. คู่ปรับ / แรงต้าน:
+
+## โครงสร้าง 3 องก์
+- องก์ 1 (เปิดโลกและเหตุการณ์เปลี่ยนชีวิต):
+- องก์ 2 (การเผชิญหน้าและการสูญเสีย):
+- องก์ 3 (จุดไคลแมกซ์และบทสรุป):
+`,
+          newSess.id
+        ),
+        makeStarterFile(
+          'chapter-01.md',
+          `# บทที่ 1: จุดเริ่มต้น
+
+(ให้ทีม AI ช่วยร่างฉากเปิดเรื่องและขัดเกลาสำนวนต่อจากตรงนี้ได้เลย)
+`,
+          newSess.id
+        )
+      );
+    } else if (templateId === 'web-ui-bundle') {
+      seededFiles.push(
+        makeStarterFile(
+          'index.html',
+          `<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Studio UI Starter</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <section class="card">
+    <p class="kicker">Multi-File UI Preview</p>
+    <h1>พร้อมให้ทีม AI ปั้นหน้าเว็บต่อ</h1>
+    <p class="desc">ไฟล์ styles.css และ app.js ถูกรวมเข้าพรีวิวให้อัตโนมัติ ลองกดปุ่มหรือใช้ "เลือกจุด UI" จิ้มสั่งแก้ได้เลย</p>
+    <button id="demoBtn" type="button">คลิกทดสอบ (<span id="count">0</span>)</button>
+  </section>
+  <script src="app.js"></script>
+</body>
+</html>`,
+          newSess.id
+        ),
+        makeStarterFile(
+          'styles.css',
+          `body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b1120; color: #f1f5f9; font-family: system-ui, sans-serif; }
+.card { max-width: 420px; width: 90vw; padding: 28px; border-radius: 16px; border: 1px solid #1e293b; background: #0f172a; }
+.kicker { font-size: 12px; color: #38bdf8; margin: 0 0 6px; font-weight: 600; }
+h1 { margin: 0 0 10px; font-size: 20px; }
+.desc { margin: 0 0 20px; font-size: 13.5px; color: #94a3b8; line-height: 1.6; }
+button { background: #38bdf8; color: #0b1120; border: 0; border-radius: 10px; padding: 10px 16px; font-weight: 600; cursor: pointer; }`,
+          newSess.id
+        ),
+        makeStarterFile(
+          'app.js',
+          `let clicks = 0;
+const btn = document.getElementById('demoBtn');
+const count = document.getElementById('count');
+btn.addEventListener('click', () => {
+  clicks += 1;
+  count.textContent = String(clicks);
+});`,
+          newSess.id
+        )
+      );
+    }
+
+    const firstFileId = seededFiles[0]?.id ?? null;
+    newSess.activeFileId = firstFileId;
+
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      sessions: [newSess, ...ws.sessions],
+      activeSessionId: newSess.id,
+      files: [...ws.files, ...seededFiles],
+      activeFileId: firstFileId ?? ws.activeFileId,
+    }));
+
+    setIsHomeHubOpen(false);
+    if (templateId === 'sillytavern-card') {
+      setIsCardStudioOpen(true);
+    } else if (templateId === 'html5-game' || templateId === 'web-ui-bundle') {
+      setWorkbenchViewMode('preview');
+      if (!isDesktop) setMobilePane('workbench');
+    } else {
+      setWorkbenchViewMode('code');
+      if (!isDesktop) setMobilePane('chat');
     }
   };
 
@@ -3757,6 +4095,11 @@ export default function App() {
       activeSkillsCount={activeSkillIds.length}
       usageCallsCount={usageRecords.length}
       hasUnreadUpdate={hasUnreadUpdate}
+      isHomeHubOpen={isHomeHubOpen}
+      onOpenHomeHub={() => {
+        setIsHomeHubOpen(true);
+        if (!isDesktop) setMobilePane('chat');
+      }}
       onSelectTeam={handleSelectTeam}
       onCreateTeam={() => {
         setEditingTeam(null);
@@ -3772,6 +4115,8 @@ export default function App() {
       onOpenUsageStats={() => setIsUsageModalOpen(true)}
       onOpenSkillsModal={() => setIsSkillsModalOpen(true)}
       onOpenBundleShare={() => setIsBundleModalOpen(true)}
+      onOpenCardStudio={() => setIsCardStudioOpen(true)}
+      onOpenRegexTester={() => setIsRegexTesterOpen(true)}
       onOpenStudioSettings={(tab = 'appearance') =>
         setStudioSettingsModal({ open: true, tab })
       }
@@ -3822,7 +4167,18 @@ export default function App() {
       case 'bundle-share':
         setIsBundleModalOpen(true);
         break;
+      case 'home-hub':
+        setIsHomeHubOpen(true);
+        if (!isDesktop) setMobilePane('chat');
+        break;
+      case 'card-studio':
+        setIsCardStudioOpen(true);
+        break;
+      case 'regex-tester':
+        setIsRegexTesterOpen(true);
+        break;
       case 'workbench':
+        setIsHomeHubOpen(false);
         setMobilePane('workbench');
         break;
       case 'handbook':
@@ -3975,20 +4331,81 @@ export default function App() {
       onSendSelectionToChat={handleSendSelectionToChat}
       onToggleContextFile={handleToggleContextFile}
       onSetAllContextFiles={handleSetAllContextFiles}
+      onOpenRegexTester={() => setIsRegexTesterOpen(true)}
+      onOpenCardStudio={() => setIsCardStudioOpen(true)}
     />
+  );
+
+  const totalFilesCount = useMemo(
+    () => Object.values(workspaces).reduce((sum, ws) => sum + (ws.files?.length || 0), 0),
+    [workspaces]
+  );
+
+  const homeHubElement = (
+    <HomeHubView
+      teams={teams}
+      workspaces={workspaces}
+      activeTeamId={activeTeam.id}
+      layoutStyle={uiPrefs.layoutStyle || 'clean'}
+      ornateTheme={uiPrefs.ornateTheme || 'celestial-atelier'}
+      onSelectOrnateTheme={(nextTheme) =>
+        setUiPrefs((prev) => ({ ...prev, layoutStyle: 'ornate', ornateTheme: nextTheme }))
+      }
+      onToggleLayoutStyle={(nextStyle) =>
+        setUiPrefs((prev) => ({ ...prev, layoutStyle: nextStyle }))
+      }
+      onResumeSession={handleResumeSessionFromHome}
+      onOpenFile={handleOpenFileFromHome}
+      onLaunchTemplate={handleLaunchStarterTemplate}
+      onOpenCardStudio={() => setIsCardStudioOpen(true)}
+      onOpenRegexTester={() => setIsRegexTesterOpen(true)}
+      onOpenPlaytest={() => setIsPlaytestModalOpen(true)}
+      onOpenBundleShare={() => setIsBundleModalOpen(true)}
+      onOpenAppearanceSettings={() =>
+        setStudioSettingsModal({ open: true, tab: 'appearance' })
+      }
+      onEnterWorkspace={() => {
+        setIsHomeHubOpen(false);
+        if (!isDesktop) setMobilePane('chat');
+      }}
+    />
+  );
+
+  const activeWorkbenchFile = useMemo(
+    () => sessionVisibleFiles.find((f) => f.id === activeSessionFileId) || sessionVisibleFiles[0] || null,
+    [sessionVisibleFiles, activeSessionFileId]
   );
 
   return (
     <div
       ref={containerRef}
-      className="flex flex-col lg:flex-row h-[100dvh] w-full overflow-hidden bg-[#0B1120] text-slate-100"
+      className="studio-shell-root relative flex flex-col lg:flex-row h-[100dvh] w-full overflow-hidden bg-[#0B1120] text-slate-100"
     >
+      <StudioDecorBackdrop
+        layoutStyle={uiPrefs.layoutStyle || 'clean'}
+        ornateTheme={uiPrefs.ornateTheme || 'celestial-atelier'}
+      />
+
+      {splashVisible && (
+        <StudioSplashScreen
+          key={splashPreviewKey}
+          mode={uiPrefs.splashMode === 'off' ? 'fast' : uiPrefs.splashMode || 'full'}
+          themeId={uiPrefs.theme}
+          layoutStyle={uiPrefs.layoutStyle || 'clean'}
+          ornateTheme={uiPrefs.ornateTheme || 'celestial-atelier'}
+          idbReady={idbReady}
+          teamsCount={teams.length}
+          filesCount={totalFilesCount}
+          onFinish={() => setSplashVisible(false)}
+        />
+      )}
+
       <OfflineIndicator />
       <PWAUpdateToast />
 
       {isDesktop ? (
         <>
-          <div style={{ width: `${leftWidth}px` }} className="h-full shrink-0">
+          <div style={{ width: `${leftWidth}px` }} className="relative z-10 h-full shrink-0">
             {sidebarElement}
           </div>
 
@@ -3997,21 +4414,29 @@ export default function App() {
             aria-orientation="vertical"
             aria-label="ปรับขนาดแถบซ้าย"
             onMouseDown={() => startDrag('left')}
-            className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/50 active:bg-sky-400 transition-colors"
+            className="relative z-10 w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/50 active:bg-sky-400 transition-colors"
           />
 
-          <div className="flex-1 min-w-[320px] h-full overflow-hidden">{chatElement}</div>
+          {isHomeHubOpen ? (
+            <div className="relative z-10 flex-1 min-w-0 h-full overflow-hidden">
+              {homeHubElement}
+            </div>
+          ) : (
+            <>
+              <div className="relative z-10 flex-1 min-w-[320px] h-full overflow-hidden">
+                {chatElement}
+              </div>
 
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="ปรับขนาดแถบขวา"
-            onMouseDown={() => startDrag('right')}
-            className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/50 active:bg-sky-400 transition-colors"
-          />
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="ปรับขนาดแถบขวา"
+                onMouseDown={() => startDrag('right')}
+                className="relative z-10 w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/50 active:bg-sky-400 transition-colors"
+              />
 
-          <div style={{ width: `${rightWidth}px` }} className="h-full shrink-0">
-            {isPlaytestModalOpen && isPlaytestDocked ? (
+              <div style={{ width: `${rightWidth}px` }} className="relative z-10 h-full shrink-0">
+                {isPlaytestModalOpen && isPlaytestDocked ? (
               <PlaytestModal
                 isOpen={true}
                 docked={true}
@@ -4053,21 +4478,25 @@ export default function App() {
                 }}
               />
             ) : (
-              workbenchElement
-            )}
-          </div>
+                workbenchElement
+              )}
+              </div>
+            </>
+          )}
         </>
       ) : (
         <>
-          <div className="flex-1 min-h-0 w-full overflow-hidden">
+          <div className="relative z-10 flex-1 min-h-0 w-full overflow-hidden">
             {mobilePane === 'teams' && sidebarElement}
-            {mobilePane === 'chat' && chatElement}
+            {mobilePane === 'chat' && (isHomeHubOpen ? homeHubElement : chatElement)}
             {mobilePane === 'workbench' && workbenchElement}
           </div>
 
           <nav
             aria-label="เมนูหลักบนมือถือ"
-            className="grid grid-cols-4 h-14 shrink-0 border-t border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md"
+            className={`relative z-20 grid grid-cols-4 h-14 shrink-0 border-t border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md ${
+              uiPrefs.layoutStyle === 'ornate' ? 'ornate-floating-dock' : ''
+            }`}
           >
             <button
               type="button"
@@ -4087,7 +4516,10 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setMobilePane('chat')}
+              onClick={() => {
+                setIsHomeHubOpen(false);
+                setMobilePane('chat');
+              }}
               className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
                 mobilePane === 'chat'
                   ? 'text-sky-400'
@@ -4103,7 +4535,10 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setMobilePane('workbench')}
+              onClick={() => {
+                setIsHomeHubOpen(false);
+                setMobilePane('workbench');
+              }}
               className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
                 mobilePane === 'workbench'
                   ? 'text-sky-400'
@@ -4305,6 +4740,10 @@ export default function App() {
         }}
         onOpenUpdateLog={handleOpenUpdateLog}
         onOpenHandbook={(topic) => setHandbookState({ open: true, topic })}
+        onPreviewSplash={() => {
+          setSplashPreviewKey((k) => k + 1);
+          setSplashVisible(true);
+        }}
         onClose={() => setStudioSettingsModal((prev) => ({ ...prev, open: false }))}
       />
 
@@ -4369,6 +4808,30 @@ export default function App() {
         skillPresets={skillPresets}
         onApplyImportedBundle={handleApplyImportedBundle}
         onClose={() => setIsBundleModalOpen(false)}
+      />
+
+      <SillyTavernCardModal
+        isOpen={isCardStudioOpen}
+        workbenchFiles={sessionVisibleFiles}
+        onSaveCardToWorkbench={(filename, jsonContent) => {
+          handleSaveGeneratedStudioFile(filename, jsonContent);
+        }}
+        onSendCardToTeam={(promptText) => {
+          setIsHomeHubOpen(false);
+          if (!isDesktop) setMobilePane('chat');
+          executeTeamTurn({ userText: promptText });
+        }}
+        onOpenPlaytest={() => setIsPlaytestModalOpen(true)}
+        onClose={() => setIsCardStudioOpen(false)}
+      />
+
+      <RegexTesterModal
+        isOpen={isRegexTesterOpen}
+        activeFile={activeWorkbenchFile}
+        onSaveRegexToWorkbench={(filename, content) => {
+          handleSaveGeneratedStudioFile(filename, content);
+        }}
+        onClose={() => setIsRegexTesterOpen(false)}
       />
 
       <HandbookModal

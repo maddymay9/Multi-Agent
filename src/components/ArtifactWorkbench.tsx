@@ -35,6 +35,8 @@ import {
   Share2,
   ListChecks,
   MoreHorizontal,
+  Regex,
+  IdCard,
 } from 'lucide-react';
 import { ProjectFile, SelectionSnippet, WorkbenchViewMode } from '../types';
 import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
@@ -82,6 +84,8 @@ interface ArtifactWorkbenchProps {
   onSendSelectionToChat: (snippet: SelectionSnippet, instruction?: string) => void;
   onToggleContextFile: (fileId: string) => void;
   onSetAllContextFiles: (includeAll: boolean) => void;
+  onOpenRegexTester?: () => void;
+  onOpenCardStudio?: () => void;
 }
 
 function getFileIcon(filename: string) {
@@ -159,6 +163,8 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   onSendSelectionToChat,
   onToggleContextFile,
   onSetAllContextFiles,
+  onOpenRegexTester,
+  onOpenCardStudio,
 }) => {
   const [scopeFilter, setScopeFilter] = useState<'all' | 'chat' | 'shared'>('all');
   const [createScope, setCreateScope] = useState<FileScopeTarget>(defaultFileScope);
@@ -631,7 +637,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="relative flex h-full flex-col bg-[#0B1120] lg:border-l border-slate-800/90 min-w-0 overflow-hidden"
+      className="studio-pane-workbench relative flex h-full flex-col bg-[#0B1120] lg:border-l border-slate-800/90 min-w-0 overflow-hidden"
     >
       {/* Drag & Drop Full Overlay */}
       {isDraggingOver && (
@@ -905,8 +911,36 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                   </div>
                 )}
 
-                {/* Import / Export Actions */}
+                {/* Import / Export & Creator Tools */}
                 <div className="py-1">
+                  {onOpenRegexTester && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFileActionsMenu(false);
+                        onOpenRegexTester();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 transition-colors"
+                    >
+                      <Regex className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Live Regex Tester</span>
+                    </button>
+                  )}
+
+                  {onOpenCardStudio && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFileActionsMenu(false);
+                        onOpenCardStudio();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 transition-colors"
+                    >
+                      <IdCard className="h-3.5 w-3.5 text-amber-400" />
+                      <span>SillyTavern Card Studio</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {

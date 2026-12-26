@@ -92,6 +92,7 @@ import {
   WorkshopPhase,
 } from '../types';
 import { getAgentColorInlineStyles } from '../data/presets';
+import { resolveAgentLiveStatus } from '../utils/agentStatus';
 import { getAllPipelinePresets } from '../data/pipelinePresets';
 import { formatTokenCount } from '../utils/tokens';
 import { WORKSHOP_PHASES } from '../services/geminiService';
@@ -110,6 +111,7 @@ import { DecisionVoteCard } from './DecisionVoteCard';
 import { ProposalStagingCard } from './ProposalStagingCard';
 import { StudioSettingsTabInput } from './StudioSettingsModal';
 import { APP_VERSION } from '../data/changelog';
+import { OrnateHeroFrame, OrnateRibbonBadge } from './OrnateSvgArt';
 
 interface ChatPaneProps {
   team: TeamPreset;
@@ -2005,7 +2007,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   );
 
   return (
-    <section className="flex h-full flex-col bg-[#0F172A] min-w-0 overflow-hidden">
+    <section className="studio-pane-main flex h-full flex-col bg-[#0F172A] min-w-0 overflow-hidden">
       {/* Clean Single-Row Top Header */}
       <header className="flex items-center justify-between gap-2 px-3 sm:px-4 h-12 border-b border-slate-800/80 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
@@ -2453,59 +2455,127 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         className={`flex-1 overflow-y-auto px-3.5 sm:px-5 ${densitySpacing}`}
       >
         {isFreshWelcomeOnly ? (
-          <div className="flex min-h-full flex-col items-center justify-center py-8 text-center max-w-md mx-auto space-y-5">
-            <div className="flex items-center -space-x-2">
-              {team.members.slice(0, 6).map((member) => {
-                const style = getAgentColorInlineStyles(member.color);
-                return (
-                  <span
-                    key={member.id}
-                    title={`${member.name} · ${member.role}`}
-                    style={member.muted ? undefined : style.avatarStyle}
-                    className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold border ring-2 ring-[#0F172A] ${
-                      member.muted
-                        ? 'bg-slate-800 text-slate-500 border-slate-700 opacity-60'
-                        : ''
-                    }`}
-                  >
-                    {member.name.slice(0, 1).toUpperCase()}
-                  </span>
-                );
-              })}
-            </div>
-            <div className="space-y-1.5">
-              <h2 className="text-base font-semibold text-slate-100">{team.name}</h2>
-              <p className="text-xs leading-relaxed text-slate-400">
-                {messages[0].content}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowRoomControls(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#0B1120] px-3 py-2 text-xs font-medium text-slate-300 hover:border-slate-700 hover:text-white transition-colors"
+          uiPrefs.layoutStyle === 'ornate' ? (
+            <div className="flex min-h-full flex-col items-center justify-center py-6 max-w-lg mx-auto w-full">
+              <OrnateHeroFrame
+                theme={uiPrefs.ornateTheme || 'celestial-atelier'}
+                uid="chat-welcome"
+                className="w-full"
               >
-                <Users2 className="h-3.5 w-3.5 text-sky-400" />
-                <span>สมาชิก &amp; เฟสงาน</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPipelineMenu(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#0B1120] px-3 py-2 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-200 transition-colors"
-              >
-                <Rocket className="h-3.5 w-3.5 text-cyan-400" />
-                <span>รันภารกิจ Auto</span>
-              </button>
-              <button
-                type="button"
-                onClick={onOpenPlaytest}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#0B1120] px-3 py-2 text-xs font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-200 transition-colors"
-              >
-                <Gamepad2 className="h-3.5 w-3.5 text-emerald-400" />
-                <span>Playtest</span>
-              </button>
+                <div className="flex flex-col items-center text-center space-y-4">
+                  <div className="flex items-center -space-x-2">
+                    {team.members.slice(0, 6).map((member) => {
+                      const style = getAgentColorInlineStyles(member.color);
+                      return (
+                        <span
+                          key={member.id}
+                          title={`${member.name} · ${member.role}`}
+                          style={member.muted ? undefined : style.avatarStyle}
+                          className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold border ring-2 ring-black/35 ${
+                            member.muted
+                              ? 'bg-slate-800 text-slate-500 border-slate-700 opacity-60'
+                              : ''
+                          }`}
+                        >
+                          {member.name.slice(0, 1).toUpperCase()}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <h2 className="ornate-display-font text-xl font-bold tracking-wide text-slate-100">
+                    {team.name}
+                  </h2>
+                  <OrnateRibbonBadge
+                    theme={uiPrefs.ornateTheme || 'celestial-atelier'}
+                    label={`สมาชิกพร้อมทำงาน ${team.members.filter((m) => !m.muted).length} คน`}
+                  />
+                  <p className="ornate-thai-serif italic text-xs sm:text-[13px] leading-relaxed text-slate-300 max-w-sm">
+                    {messages[0].content}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowRoomControls(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-[#0B1120] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-sky-500/50 transition-colors"
+                    >
+                      <Users2 className="h-3.5 w-3.5 text-sky-400" />
+                      <span>สมาชิก &amp; เฟสงาน</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPipelineMenu(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-[#0B1120] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/40 transition-colors"
+                    >
+                      <Rocket className="h-3.5 w-3.5 text-cyan-400" />
+                      <span>รันภารกิจ Auto</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenPlaytest}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-[#0B1120] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-emerald-500/40 transition-colors"
+                    >
+                      <Gamepad2 className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Playtest</span>
+                    </button>
+                  </div>
+                </div>
+              </OrnateHeroFrame>
             </div>
-          </div>
+          ) : (
+            <div className="flex min-h-full flex-col items-center justify-center py-8 text-center max-w-md mx-auto space-y-5">
+              <div className="flex items-center -space-x-2">
+                {team.members.slice(0, 6).map((member) => {
+                  const style = getAgentColorInlineStyles(member.color);
+                  return (
+                    <span
+                      key={member.id}
+                      title={`${member.name} · ${member.role}`}
+                      style={member.muted ? undefined : style.avatarStyle}
+                      className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold border ring-2 ring-[#0F172A] ${
+                        member.muted
+                          ? 'bg-slate-800 text-slate-500 border-slate-700 opacity-60'
+                          : ''
+                      }`}
+                    >
+                      {member.name.slice(0, 1).toUpperCase()}
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-base font-semibold text-slate-100">{team.name}</h2>
+                <p className="text-xs leading-relaxed text-slate-400">
+                  {messages[0].content}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowRoomControls(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#0B1120] px-3 py-2 text-xs font-medium text-slate-300 hover:border-slate-700 hover:text-white transition-colors"
+                >
+                  <Users2 className="h-3.5 w-3.5 text-sky-400" />
+                  <span>สมาชิก &amp; เฟสงาน</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPipelineMenu(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#0B1120] px-3 py-2 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-200 transition-colors"
+                >
+                  <Rocket className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>รันภารกิจ Auto</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenPlaytest}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#0B1120] px-3 py-2 text-xs font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-200 transition-colors"
+                >
+                  <Gamepad2 className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Playtest</span>
+                </button>
+              </div>
+            </div>
+          )
         ) : (
           messages.map((msg, idx) => {
             if (msg.senderType === 'system') {
@@ -2711,37 +2781,83 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         {/* Live Real-Time Streaming Bubbles */}
         {streamingMessages.map((sMsg, sIdx) => renderAgentCard(sMsg, sIdx, true))}
 
-        {/* Live Status & Cancel Bar */}
-        {isGenerating && (
-          <div className="animate-message-enter flex items-center justify-between gap-3 rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="flex items-center gap-1 shrink-0">
-                <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-bounce [animation-delay:-0.2s]" />
-                <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-bounce [animation-delay:-0.1s]" />
-                <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-bounce" />
-              </div>
-              <span className="truncate">
-                {activeSpeaker
-                  ? `${activeSpeaker.speaker}${activeSpeaker.role ? ` (${activeSpeaker.role})` : ''} กำลังพิมพ์สด...`
-                  : engineMode === 'roundtable'
-                  ? `${team.name} กำลังประชุม Roundtable ทีละคน...`
-                  : `${team.name} กำลังระดมสมองเชิงลึก...`}
-              </span>
-              {elapsedSec > 0 && (
-                <span className="font-mono tabular-nums text-[11px] text-slate-500 shrink-0">
-                  {elapsedSec}s
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={onCancelGeneration}
-              className="rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-rose-500/40 hover:text-rose-300 transition-colors whitespace-nowrap shrink-0"
+        {/* Role-Aware Agent Live Status & Typing Waveform Bar */}
+        {isGenerating && (() => {
+          const latestStreamContent =
+            streamingMessages[streamingMessages.length - 1]?.content || '';
+          const liveStatus = resolveAgentLiveStatus({
+            activeSpeaker,
+            members: team.members,
+            teamName: team.name,
+            workshopPhase,
+            engineMode,
+            elapsedSec,
+            streamingText: latestStreamContent,
+          });
+          const agentColorStyle = getAgentColorInlineStyles(liveStatus.color);
+          const barColor = agentColorStyle.nameStyle.color || '#38bdf8';
+
+          return (
+            <div
+              className="animate-message-enter flex items-center justify-between gap-3 rounded-xl border bg-[#0D1424]/90 px-3.5 py-2.5 text-xs text-slate-200"
+              style={{
+                borderColor: `${barColor}45`,
+              }}
             >
-              หยุด
-            </button>
-          </div>
-        )}
+              <div className="flex items-center gap-3 min-w-0">
+                {/* Per-Agent Tinted Animated Waveform Bars */}
+                <div
+                  aria-hidden="true"
+                  className="flex items-end gap-[3px] h-4 shrink-0"
+                >
+                  {[0, 140, 280, 180, 70].map((delay, idx) => (
+                    <span
+                      key={idx}
+                      className="studio-wave-bar w-[3px] rounded-full"
+                      style={{
+                        height: idx % 2 === 0 ? '14px' : '11px',
+                        backgroundColor: barColor,
+                        animationDelay: `${delay}ms`,
+                      }}
+                    />
+                  ))}
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="font-semibold truncate"
+                      style={agentColorStyle.nameStyle}
+                    >
+                      {liveStatus.speakerLabel}
+                    </span>
+                    {liveStatus.roleLabel && (
+                      <span className="text-[11px] text-slate-500 truncate hidden sm:inline">
+                        · {liveStatus.roleLabel}
+                      </span>
+                    )}
+                    {elapsedSec > 0 && (
+                      <span className="font-mono tabular-nums text-[10.5px] text-slate-500 shrink-0">
+                        · {elapsedSec}s
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11.5px] text-slate-300 truncate">
+                    {liveStatus.verbPhrase}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onCancelGeneration}
+                className="rounded-lg border border-slate-700/80 bg-slate-800/80 px-3 py-1.5 min-h-[34px] text-[11px] font-medium text-slate-200 hover:border-rose-500/45 hover:text-rose-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                หยุด
+              </button>
+            </div>
+          );
+        })()}
 
         <div ref={feedEndRef} />
       </div>

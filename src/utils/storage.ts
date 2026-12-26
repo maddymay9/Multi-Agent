@@ -8,6 +8,9 @@ import {
   ReasoningEffort,
   SkillItem,
   SkillPreset,
+  SplashMode,
+  StudioLayoutStyle,
+  StudioOrnateThemeId,
   StudioThemeId,
   TeamPreset,
   TeamWorkspace,
@@ -81,6 +84,17 @@ const VALID_THEMES: StudioThemeId[] = [
   'forest',
 ];
 
+const VALID_LAYOUT_STYLES: StudioLayoutStyle[] = ['clean', 'ornate'];
+
+const VALID_ORNATE_THEMES: StudioOrnateThemeId[] = [
+  'celestial-atelier',
+  'botanical-noir',
+  'kyoto-sakura',
+  'porcelain-gilded',
+];
+
+const VALID_SPLASH_MODES: SplashMode[] = ['full', 'fast', 'off'];
+
 const VALID_TONES = [
   'soft-chime',
   'studio-bell',
@@ -91,6 +105,10 @@ const VALID_TONES = [
 
 export const DEFAULT_UI_PREFS: UiPreferences = {
   theme: 'midnight',
+  layoutStyle: 'clean',
+  ornateTheme: 'celestial-atelier',
+  splashMode: 'full',
+  showHomeOnLaunch: true,
   fontSize: 'md',
   density: 'cozy',
   zenMode: false,
@@ -529,6 +547,17 @@ export function loadUiPrefs(): UiPreferences {
           parsed.autoCompactSyncBible === undefined
             ? undefined
             : Boolean(parsed.autoCompactSyncBible),
+        layoutStyle: VALID_LAYOUT_STYLES.includes(parsed.layoutStyle as StudioLayoutStyle)
+          ? (parsed.layoutStyle as StudioLayoutStyle)
+          : 'clean',
+        ornateTheme: VALID_ORNATE_THEMES.includes(parsed.ornateTheme as StudioOrnateThemeId)
+          ? (parsed.ornateTheme as StudioOrnateThemeId)
+          : 'celestial-atelier',
+        splashMode: VALID_SPLASH_MODES.includes(parsed.splashMode as SplashMode)
+          ? (parsed.splashMode as SplashMode)
+          : 'full',
+        showHomeOnLaunch:
+          parsed.showHomeOnLaunch === undefined ? true : Boolean(parsed.showHomeOnLaunch),
       };
     }
   } catch {

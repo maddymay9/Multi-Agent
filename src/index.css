@@ -238,8 +238,407 @@ html[data-theme="paper"] .text-rose-300 { color: #be123c !important; }
   animation: message-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* =========================================================
+   Ornate Decorative Layout Style (4 Artisan SVG Themes)
+   ========================================================= */
+
+html[data-layout-style="ornate"] body {
+  background-color: var(--studio-bg-app);
+}
+
+html[data-layout-style="ornate"] .ornate-glass-panel {
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+}
+
+/* Soft luminous top specular rim on cards & floating surfaces in Ornate mode */
+html[data-layout-style="ornate"] .rounded-xl.border,
+html[data-layout-style="ornate"] .rounded-2xl.border {
+  box-shadow: inset 0 1px 0 var(--studio-ornate-rim), 0 8px 24px -14px rgba(0, 0, 0, 0.45);
+}
+
+/* ---------------------------------------------------------
+   1. Celestial Observatory (Royal Sapphire-Indigo + Burnished Gold)
+   --------------------------------------------------------- */
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] {
+  color-scheme: dark;
+  --studio-bg-deep: #070b1e;
+  --studio-bg-app: #090f28;
+  --studio-bg-panel: rgba(14, 22, 52, 0.68);
+  --studio-bg-main: rgba(12, 20, 46, 0.34);
+  --studio-bg-card: rgba(20, 31, 68, 0.62);
+  --studio-ornate-main: rgba(11, 18, 42, 0.28);
+  --studio-ornate-workbench: rgba(9, 15, 36, 0.38);
+  --studio-ornate-side: rgba(12, 19, 46, 0.62);
+  --studio-ornate-accent: #f0c56e;
+  --studio-ornate-border: rgba(240, 197, 110, 0.3);
+  --studio-ornate-rim: rgba(240, 197, 110, 0.16);
+}
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#080D1A\] { background-color: rgba(7, 12, 30, 0.72) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0B1120\],
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0B1120\]\/80,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0B1120\]\/85,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0B1120\]\/90,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0B1120\]\/95,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0B1120\]\/70 { background-color: rgba(12, 19, 44, 0.68) !important; backdrop-filter: blur(12px); }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0D1424\],
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0D1424\]\/60,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0D1424\]\/70,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0D1424\]\/90,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0D1424\]\/95 { background-color: rgba(15, 24, 54, 0.64) !important; backdrop-filter: blur(14px) saturate(1.2); }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0F172A\],
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0F172A\]\/75,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0F172A\]\/85,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#0F172A\]\/95 { background-color: rgba(16, 26, 58, 0.72) !important; backdrop-filter: blur(14px); }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#162033\],
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#162033\]\/75,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#162033\]\/80,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-\[\#162033\]\/90 { background-color: rgba(24, 37, 78, 0.72) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .border-slate-800,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .border-slate-800\/80,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .border-slate-800\/90,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .border-slate-700,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .border-slate-700\/80 { border-color: rgba(240, 197, 110, 0.28) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .text-sky-300,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .text-sky-400 { color: #f0c56e !important; }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .text-sky-200 { color: #fbe3a8 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-sky-400,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-sky-500 { background-color: #e5b869 !important; color: #0b1024 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-sky-600 { background-color: #c9963e !important; color: #0b1024 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-sky-500\/15,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .bg-sky-500\/20 { background-color: rgba(240, 197, 110, 0.18) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .border-sky-500,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .border-sky-500\/35,
+html[data-layout-style="ornate"][data-ornate-theme="celestial-atelier"] .border-sky-500\/40 { border-color: rgba(240, 197, 110, 0.55) !important; }
+
+/* ---------------------------------------------------------
+   2. Botanical Conservatory (Velvet Emerald + Jade Mint & Champagne)
+   --------------------------------------------------------- */
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] {
+  color-scheme: dark;
+  --studio-bg-deep: #041510;
+  --studio-bg-app: #061c16;
+  --studio-bg-panel: rgba(10, 34, 27, 0.68);
+  --studio-bg-main: rgba(8, 28, 22, 0.34);
+  --studio-bg-card: rgba(16, 48, 38, 0.62);
+  --studio-ornate-main: rgba(7, 25, 19, 0.28);
+  --studio-ornate-workbench: rgba(6, 21, 16, 0.38);
+  --studio-ornate-side: rgba(9, 30, 24, 0.62);
+  --studio-ornate-accent: #4ade9f;
+  --studio-ornate-border: rgba(74, 222, 159, 0.28);
+  --studio-ornate-rim: rgba(230, 199, 133, 0.16);
+}
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#080D1A\] { background-color: rgba(4, 20, 15, 0.72) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0B1120\],
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0B1120\]\/80,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0B1120\]\/85,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0B1120\]\/90,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0B1120\]\/95,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0B1120\]\/70 { background-color: rgba(8, 28, 22, 0.68) !important; backdrop-filter: blur(12px); }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0D1424\],
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0D1424\]\/60,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0D1424\]\/70,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0D1424\]\/90,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0D1424\]\/95 { background-color: rgba(11, 36, 28, 0.64) !important; backdrop-filter: blur(14px) saturate(1.2); }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0F172A\],
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0F172A\]\/75,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0F172A\]\/85,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#0F172A\]\/95 { background-color: rgba(12, 40, 31, 0.72) !important; backdrop-filter: blur(14px); }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#162033\],
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#162033\]\/75,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#162033\]\/80,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-\[\#162033\]\/90 { background-color: rgba(18, 54, 43, 0.72) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .border-slate-800,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .border-slate-800\/80,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .border-slate-800\/90,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .border-slate-700,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .border-slate-700\/80 { border-color: rgba(74, 222, 159, 0.28) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .text-sky-300,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .text-sky-400 { color: #4ade9f !important; }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .text-sky-200 { color: #a7f3d0 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-sky-400,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-sky-500 { background-color: #34d399 !important; color: #041712 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-sky-600 { background-color: #10b981 !important; color: #041712 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-sky-500\/15,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .bg-sky-500\/20 { background-color: rgba(74, 222, 159, 0.18) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .border-sky-500,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .border-sky-500\/35,
+html[data-layout-style="ornate"][data-ornate-theme="botanical-noir"] .border-sky-500\/40 { border-color: rgba(74, 222, 159, 0.55) !important; }
+
+/* ---------------------------------------------------------
+   3. Kyoto Lantern (Imperial Plum Lacquer + Sakura Rose & Warm Gold)
+   --------------------------------------------------------- */
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] {
+  color-scheme: dark;
+  --studio-bg-deep: #160815;
+  --studio-bg-app: #1c0a1a;
+  --studio-bg-panel: rgba(38, 16, 36, 0.68);
+  --studio-bg-main: rgba(32, 13, 30, 0.34);
+  --studio-bg-card: rgba(54, 23, 50, 0.62);
+  --studio-ornate-main: rgba(26, 10, 24, 0.28);
+  --studio-ornate-workbench: rgba(22, 8, 20, 0.38);
+  --studio-ornate-side: rgba(34, 14, 32, 0.62);
+  --studio-ornate-accent: #fb9bb8;
+  --studio-ornate-border: rgba(251, 155, 184, 0.3);
+  --studio-ornate-rim: rgba(251, 191, 106, 0.18);
+}
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#080D1A\] { background-color: rgba(22, 8, 20, 0.72) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0B1120\],
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0B1120\]\/80,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0B1120\]\/85,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0B1120\]\/90,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0B1120\]\/95,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0B1120\]\/70 { background-color: rgba(32, 13, 30, 0.68) !important; backdrop-filter: blur(12px); }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0D1424\],
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0D1424\]\/60,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0D1424\]\/70,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0D1424\]\/90,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0D1424\]\/95 { background-color: rgba(40, 17, 38, 0.64) !important; backdrop-filter: blur(14px) saturate(1.2); }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0F172A\],
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0F172A\]\/75,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0F172A\]\/85,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#0F172A\]\/95 { background-color: rgba(45, 19, 42, 0.72) !important; backdrop-filter: blur(14px); }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#162033\],
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#162033\]\/75,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#162033\]\/80,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-\[\#162033\]\/90 { background-color: rgba(62, 26, 58, 0.72) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .border-slate-800,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .border-slate-800\/80,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .border-slate-800\/90,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .border-slate-700,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .border-slate-700\/80 { border-color: rgba(251, 155, 184, 0.3) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .text-sky-300,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .text-sky-400 { color: #fb9bb8 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .text-sky-200 { color: #ffd4e1 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-sky-400,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-sky-500 { background-color: #f48fb1 !important; color: #1b0918 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-sky-600 { background-color: #e06d97 !important; color: #1b0918 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-sky-500\/15,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .bg-sky-500\/20 { background-color: rgba(251, 155, 184, 0.2) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .border-sky-500,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .border-sky-500\/35,
+html[data-layout-style="ornate"][data-ornate-theme="kyoto-sakura"] .border-sky-500\/40 { border-color: rgba(251, 155, 184, 0.55) !important; }
+
+/* ---------------------------------------------------------
+   4. Gilded Ivory Atelier (Ornate Daylight Museum Parchment + Antique Brass)
+   --------------------------------------------------------- */
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] {
+  color-scheme: light;
+  --studio-bg-deep: #ebe3d2;
+  --studio-bg-app: #f6f0e2;
+  --studio-bg-panel: rgba(250, 245, 234, 0.72);
+  --studio-bg-main: rgba(255, 252, 245, 0.42);
+  --studio-bg-card: rgba(246, 239, 224, 0.74);
+  --studio-ornate-main: rgba(255, 252, 244, 0.34);
+  --studio-ornate-workbench: rgba(248, 242, 228, 0.44);
+  --studio-ornate-side: rgba(248, 243, 231, 0.68);
+  --studio-text-main: #182032;
+  --studio-text-body: #253047;
+  --studio-text-muted: #665f52;
+  --studio-ornate-accent: #b47824;
+  --studio-ornate-border: rgba(180, 120, 36, 0.32);
+  --studio-ornate-rim: rgba(255, 255, 255, 0.68);
+}
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] body {
+  background-color: #f6f0e2 !important;
+  color: #182032 !important;
+}
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#080D1A\] { background-color: rgba(235, 227, 210, 0.8) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0B1120\],
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0B1120\]\/80,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0B1120\]\/85,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0B1120\]\/90,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0B1120\]\/95,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0B1120\]\/70 { background-color: rgba(246, 240, 226, 0.76) !important; backdrop-filter: blur(12px); }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0D1424\],
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0D1424\]\/60,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0D1424\]\/70,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0D1424\]\/90,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0D1424\]\/95 { background-color: rgba(250, 245, 234, 0.72) !important; backdrop-filter: blur(14px); }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0F172A\],
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0F172A\]\/75,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0F172A\]\/85,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#0F172A\]\/95 { background-color: rgba(255, 252, 245, 0.8) !important; backdrop-filter: blur(14px); }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#111A2E\] { background-color: #ebe3d2 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#162033\],
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#162033\]\/75,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#162033\]\/80,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-\[\#162033\]\/90 { background-color: rgba(243, 236, 220, 0.8) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-900,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-900\/40,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-900\/50,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-900\/60,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-900\/70,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-900\/90 { background-color: rgba(238, 230, 214, 0.78) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-800,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-800\/55,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-800\/60,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-800\/70,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-800\/75,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-800\/80,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-slate-800\/95 { background-color: rgba(226, 215, 194, 0.78) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-slate-800,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-slate-800\/80,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-slate-800\/90,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-slate-700,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-slate-700\/70,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-slate-700\/80,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-slate-700\/90 { border-color: rgba(180, 120, 36, 0.34) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-slate-50,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-slate-100 { color: #182032 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-slate-200 { color: #253047 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-slate-300 { color: #3d3932 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-slate-400 { color: #665f52 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-slate-500 { color: #827866 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-sky-200,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-sky-300,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-sky-400 { color: #9a651a !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-sky-400,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-sky-500 { background-color: #b47824 !important; color: #fffdf8 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-sky-600 { background-color: #935f17 !important; color: #fffdf8 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-sky-500\/15,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .bg-sky-500\/20 { background-color: rgba(180, 120, 36, 0.16) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-sky-500,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-sky-500\/35,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .border-sky-500\/40 { border-color: rgba(180, 120, 36, 0.5) !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-emerald-200,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-emerald-300 { color: #0f6b66 !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-amber-200,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-amber-300 { color: #92400e !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-rose-200,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-rose-300 { color: #be123c !important; }
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-violet-200,
+html[data-layout-style="ornate"][data-ornate-theme="porcelain-gilded"] .text-violet-300 { color: #6d28d9 !important; }
+
+/* High-specificity Ornate Pane Translucency (placed after theme rules so it wins cleanly!) */
+html[data-layout-style="ornate"][data-ornate-theme] .studio-shell-root {
+  background-color: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-layout-style="ornate"][data-ornate-theme] .studio-pane-main {
+  background-color: var(--studio-ornate-main) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-layout-style="ornate"][data-ornate-theme] .studio-pane-workbench {
+  background-color: var(--studio-ornate-workbench) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-layout-style="ornate"][data-ornate-theme] .studio-pane-side {
+  background-color: var(--studio-ornate-side) !important;
+  backdrop-filter: blur(14px) saturate(1.22) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(1.22) !important;
+}
+
+/* Agent Live Typing Waveform Bars (compositor-only transform) */
+@keyframes studio-wave-bar {
+  0%, 100% {
+    transform: scaleY(0.32);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.studio-wave-bar {
+  transform-origin: bottom center;
+  animation: studio-wave-bar 900ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Splash Screen & Astrolabe Orbital Motion (strictly centered transform-origin!) */
+@keyframes studio-orbit-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes studio-orbit-reverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes studio-emblem-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.045); }
+}
+
+@keyframes studio-shimmer-sweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(180%); }
+}
+
+/* Ornate Display Typography & Helpers */
+.ornate-display-font {
+  font-family: 'Cinzel', 'Noto Serif Thai', Georgia, serif;
+}
+
+.ornate-thai-serif {
+  font-family: 'Noto Serif Thai', 'Cormorant Garamond', Georgia, serif;
+}
+
+.ornate-serif-italic {
+  font-family: 'Cormorant Garamond', 'Noto Serif Thai', Georgia, serif;
+  font-style: italic;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Floating Gilded Capsule Bottom Dock in Ornate Mode */
+html[data-layout-style="ornate"] .ornate-floating-dock {
+  margin: 0 10px 8px 10px;
+  border-radius: 22px;
+  border: 1px solid var(--studio-ornate-border) !important;
+  box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.72), inset 0 1px 0 var(--studio-ornate-rim);
+}
+
+.studio-orbit-slow,
+.studio-spin-slow {
+  transform-origin: center center;
+  animation: studio-orbit-spin 24s linear infinite;
+}
+
+.studio-orbit-reverse,
+.studio-spin-reverse {
+  transform-origin: center center;
+  animation: studio-orbit-reverse 32s linear infinite;
+}
+
+.studio-emblem-breathe {
+  transform-origin: center center;
+  animation: studio-emblem-breathe 2.6s ease-in-out infinite;
+}
+
+.studio-progress-shimmer {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  animation: studio-shimmer-sweep 1.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-message-enter {
-    animation: none;
+  .animate-message-enter,
+  .studio-wave-bar,
+  .studio-orbit-slow,
+  .studio-orbit-reverse,
+  .studio-spin-slow,
+  .studio-spin-reverse,
+  .studio-emblem-breathe,
+  .studio-progress-shimmer {
+    animation: none !important;
   }
 }

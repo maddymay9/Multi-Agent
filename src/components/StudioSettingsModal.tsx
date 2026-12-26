@@ -43,9 +43,11 @@ import {
   NotificationEventPrefs,
   NotificationToneId,
   ReasoningEffort,
+  SplashMode,
   UiPreferences,
 } from '../types';
-import { STUDIO_THEMES } from '../data/themes';
+import { STUDIO_ORNATE_THEMES, STUDIO_THEMES } from '../data/themes';
+import { OrnateCornerFlourish, OrnateThemeEmblem } from './OrnateSvgArt';
 import { APP_UPDATED_AT, APP_VERSION, RELEASE_CHANGELOG } from '../data/changelog';
 import {
   getNotificationPermission,
@@ -108,6 +110,7 @@ interface StudioSettingsModalProps {
   onEditTeam: () => void;
   onOpenUpdateLog: () => void;
   onOpenHandbook: (topic?: string) => void;
+  onPreviewSplash?: () => void;
   onClose: () => void;
 }
 
@@ -209,6 +212,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   onEditTeam,
   onOpenUpdateLog,
   onOpenHandbook,
+  onPreviewSplash,
   onClose,
 }) => {
   const [activeSection, setActiveSection] = useState<StudioSettingsSection>(() =>
@@ -481,41 +485,238 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   </p>
                 </div>
 
+                {/* Layout Style Selector: Clean vs Ornate SVG */}
                 <div className="space-y-2.5">
-                  <div className="text-xs font-semibold text-slate-200">เลือกธีมสีของสตูดิโอ</div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {STUDIO_THEMES.map((t) => {
-                      const active = uiPrefs.theme === t.id;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => onUpdateUiPrefs({ theme: t.id })}
-                          className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                            active
-                              ? 'border-sky-500 bg-sky-500/15 text-sky-100'
-                              : 'border-slate-800 bg-[#0B1120] text-slate-300 hover:border-slate-700'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              style={{
-                                background: `linear-gradient(135deg, ${t.swatches[0]} 50%, ${t.swatches[2]} 50%)`,
-                              }}
-                              className="h-4 w-4 rounded-full border border-slate-600 shrink-0"
-                            />
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold truncate">{t.name}</div>
-                              <div className="text-[10.5px] text-slate-400 truncate">
-                                {t.description}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-200">
+                      รูปแบบเลย์เอาต์ (Layout Style)
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {(uiPrefs.layoutStyle || 'clean') === 'ornate'
+                        ? 'แบบตกแต่ง SVG + กระจกฝ้า'
+                        : 'แบบเรียบ เบา รวดเร็ว'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateUiPrefs({ layoutStyle: 'clean' })}
+                      className={`rounded-xl border p-3.5 text-left transition-colors ${
+                        (uiPrefs.layoutStyle || 'clean') === 'clean'
+                          ? 'border-sky-500 bg-sky-500/15 text-sky-100'
+                          : 'border-slate-800 bg-[#0B1120] text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">แบบเรียบ (Clean IDE)</span>
+                        {(uiPrefs.layoutStyle || 'clean') === 'clean' && (
+                          <Check className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
+                        พื้นผิวเรียบคลีน โหลดไว ประหยัดแบตและ GPU เหมาะกับใช้งานหนักๆ ต่อเนื่อง (6 ธีม)
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onUpdateUiPrefs({ layoutStyle: 'ornate' })}
+                      className={`rounded-xl border p-3.5 text-left transition-colors ${
+                        uiPrefs.layoutStyle === 'ornate'
+                          ? 'border-amber-400/70 bg-amber-500/15 text-amber-100'
+                          : 'border-slate-800 bg-[#0B1120] text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">แบบตกแต่ง (Ornate · SVG)</span>
+                        {uiPrefs.layoutStyle === 'ornate' && (
+                          <Check className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
+                        ตกแต่งลายเส้น SVG ฉากหลังและพื้นผิวโปร่งแสงหรูหรา 4 ธีมเฉพาะตัว (อาจใช้ GPU เพิ่มเล็กน้อย)
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Theme Swatches for the active Layout Style */}
+                {(uiPrefs.layoutStyle || 'clean') === 'clean' ? (
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-semibold text-slate-200">
+                      เลือกธีมสี (โหมดเรียบ · 6 ธีม)
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {STUDIO_THEMES.map((t) => {
+                        const active = uiPrefs.theme === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => onUpdateUiPrefs({ theme: t.id })}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                              active
+                                ? 'border-sky-500 bg-sky-500/15 text-sky-100'
+                                : 'border-slate-800 bg-[#0B1120] text-slate-300 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                style={{
+                                  background: `linear-gradient(135deg, ${t.swatches[0]} 50%, ${t.swatches[2]} 50%)`,
+                                }}
+                                className="h-4 w-4 rounded-full border border-slate-600 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold truncate">{t.name}</div>
+                                <div className="text-[10.5px] text-slate-400 truncate">
+                                  {t.description}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                          {active && <Check className="h-3.5 w-3.5 text-sky-400 shrink-0" />}
+                            {active && <Check className="h-3.5 w-3.5 text-sky-400 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-semibold text-slate-200">
+                      เลือกธีมศิลป์ (โหมดตกแต่ง SVG · 4 ธีม)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {STUDIO_ORNATE_THEMES.map((t) => {
+                        const active = (uiPrefs.ornateTheme || 'celestial-atelier') === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateUiPrefs({ layoutStyle: 'ornate', ornateTheme: t.id })
+                            }
+                            className={`group flex flex-col overflow-hidden rounded-xl border text-left transition-all ${
+                              active
+                                ? 'border-amber-400/80 ring-1 ring-amber-400/35 bg-amber-500/10 text-slate-100'
+                                : 'border-slate-800 bg-[#0B1120] text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            {/* Miniature Live Illustrated Ornate Motif Banner */}
+                            <div
+                              className="relative h-20 w-full overflow-hidden border-b border-white/10"
+                              style={{
+                                background: `linear-gradient(135deg, ${t.swatches[0]} 0%, ${t.swatches[1]} 58%, ${t.swatches[2]}38 100%)`,
+                              }}
+                            >
+                              <OrnateCornerFlourish theme={t.id} corner="tl" size="sm" uid={`set-${t.id}`} />
+                              <div className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 opacity-95">
+                                <OrnateThemeEmblem theme={t.id} size={62} uid={`set-em-${t.id}`} />
+                              </div>
+                              <div className="relative z-10 flex h-full items-end justify-between px-3 pb-2">
+                                <div className="flex items-center gap-1.5">
+                                  {t.swatches.map((hex, i) => (
+                                    <span
+                                      key={i}
+                                      style={{ backgroundColor: hex }}
+                                      className="h-3 w-3 rounded-full border border-white/30 shadow-xs"
+                                    />
+                                  ))}
+                                </div>
+                                {active && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-semibold text-amber-300 backdrop-blur-xs">
+                                    <Check className="h-3 w-3" />
+                                    กำลังใช้
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="p-3 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="text-xs font-semibold truncate">{t.name}</div>
+                                <span className="text-[10.5px] font-medium text-slate-400 shrink-0">
+                                  {t.thaiLabel}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-400 leading-relaxed">
+                                {t.description}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Launch Experience: Splash Screen & Home Hub */}
+                <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-200">
+                        หน้าเปิดแอป (Boot Splash & Home Hub)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        ปรับความเร็วหน้าโหลดตอนเปิดแอปและหน้าแดชบอร์ดแรก
+                      </div>
+                    </div>
+                    {onPreviewSplash && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onPreviewSplash();
+                        }}
+                        className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-sky-300 hover:border-sky-500/45 whitespace-nowrap"
+                      >
+                        ลองเล่น Splash
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'full', label: 'เต็มรูปแบบ (~1 วิ)' },
+                        { id: 'fast', label: 'โหมดเร็ว (~0.4 วิ)' },
+                        { id: 'off', label: 'ปิดหน้าโหลด' },
+                      ] as Array<{ id: SplashMode; label: string }>
+                    ).map((opt) => {
+                      const active = (uiPrefs.splashMode || 'full') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateUiPrefs({ splashMode: opt.id })}
+                          className={`rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'border-sky-500 bg-sky-500/15 text-sky-200'
+                              : 'border-slate-800 bg-[#0F172A] text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
                         </button>
                       );
                     })}
                   </div>
+
+                  <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800/80 cursor-pointer">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-200">
+                        แสดงหน้าหลัก (Home Hub) เมื่อเปิดแอป
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        แสดงแชทล่าสุด ไฟล์ที่เพิ่งแก้ และแม่แบบเริ่มงานด่วนก่อนเข้าห้องแชท
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={uiPrefs.showHomeOnLaunch !== false}
+                      onChange={(e) => onUpdateUiPrefs({ showHomeOnLaunch: e.target.checked })}
+                      className="h-4 w-4 rounded border-slate-600 shrink-0"
+                    />
+                  </label>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-800 pt-4">

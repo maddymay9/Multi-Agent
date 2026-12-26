@@ -12,6 +12,9 @@ export type UpdateLogDeepLinkAction =
   | 'usage'
   | 'backup'
   | 'bundle-share'
+  | 'home-hub'
+  | 'card-studio'
+  | 'regex-tester'
   | 'workbench'
   | 'handbook';
 
@@ -42,10 +45,61 @@ export interface PlannedPhaseItem {
   items: string[];
 }
 
-export const APP_VERSION = 'v3.6.0';
-export const APP_UPDATED_AT = '2026-12-22';
+export const APP_VERSION = 'v3.7.0';
+export const APP_UPDATED_AT = '2026-12-24';
 
 export const RELEASE_CHANGELOG: ReleaseEntry[] = [
+  {
+    version: 'v3.7.0',
+    phaseNumber: 10,
+    phaseLabel: 'Phase 10',
+    date: '2026-12-24',
+    title: 'Animated Splash Screen, Home Hub, ธีม SVG แบบตกแต่ง, Agent Live Status, SillyTavern PNG Card Studio & Live Regex Tester',
+    summary:
+      'ยกระดับประสบการณ์เปิดแอปให้เหมือน Native Studio ด้วยหน้า Boot Splash แบบมีแอนิเมชัน หน้าหลัก Home Hub รวมงานที่ทำค้างและแม่แบบเริ่มงานด่วน ระบบสลับ Layout Style แบบเรียบ vs แบบตกแต่ง SVG 4 ธีมใหม่ สถานะทีม AI มีชีวิตตามบทบาท พร้อมเครื่องมือสายสร้างสรรค์เต็มรูปแบบ: SillyTavern Card Studio (ส่งออก PNG Card จริง) และ Live Regex Tester',
+    changes: [
+      'Animated Studio Boot Splash Screen: หน้าเปิดแอปสไตล์ Native พร้อมโลโก้ SVG วงโคจรเรืองแสงและแถบสถานะโหลดทีม/ไฟล์จาก IndexedDB จริง ตั้งค่าได้ในศูนย์ตั้งค่า (เต็มรูปแบบ ~1 วิ / โหมดเร็ว ~0.4 วิ / ปิด) พร้อมปุ่มแตะข้ามและปุ่มลองเล่นซ้ำ',
+      'Dual Layout Style (แบบเรียบ vs แบบตกแต่ง SVG 4 ธีมใหม่): แยกโหมด "แบบเรียบ (Clean IDE · 6 ธีม)" กับ "แบบตกแต่ง (Ornate · SVG)" ที่มีฉากหลังลายเส้น SVG และพื้นผิวกระจกฝ้า 4 ธีมเฉพาะตัว — Celestial Observatory (หอดูดาวทองคำ), Botanical Conservatory (เรือนกระจกมรกต), Kyoto Lantern (เกียวโตยามค่ำ) และ Gilded Ivory Atelier (พอร์ซเลนทองโหมดสว่าง)',
+      'Home Hub / Continue Working Dashboard: หน้าหลักรวม "แชทล่าสุดที่ทำค้าง", "ไฟล์ที่เพิ่งแก้ใน Workbench", แม่แบบเริ่มงานด่วน 4 ชุด (เกม HTML5 / นิยาย / การ์ด SillyTavern / Web UI หลายไฟล์) และทางลัดเครื่องมือสตูดิโอ ตั้งเปิดอัตโนมัติตอนเข้าแอปหรือกดกลับจาก Sidebar ได้ทุกเมื่อ',
+      'Agent Live Status & Typing Personality: แถบสถานะตอน AI กำลังตอบเปลี่ยนเป็นข้อความมีชีวิตตามบทบาทและเครื่องมือที่กำลังทำงานจริง (เช่น "Red Team กำลังจับผิดและหาช่องโหว่...", "Dev กำลังเขียนและเตรียม Patch ลง Workbench...") พร้อมแอนิเมชันคลื่นเสียงสีประจำตัวของสมาชิกแต่ละคน',
+      'SillyTavern Character Card Visual Studio (PNG Card จริง): ฟอร์มแก้การ์ด V2 ครบทุกฟิลด์ (รูปปก, Description, Personality, Scenario, First Message, Alternate Greetings, System/Post-History, Embedded Lorebook + ตัวนับ Token) รองรับนำเข้า .png/.json/ไฟล์ Workbench และฝัง chara tEXt chunk + CRC32 ส่งออกเป็นไฟล์ .png ใช้ลากเข้า SillyTavern ได้จริงทันที',
+      'Live Regex Tester & SillyTavern Script Builder: ทดสอบ Regex พร้อม Flag (g/i/m/s/u) ไฮไลต์จุดจับคู่ ตาราง Capture Groups ($1, $2...) เห็นผล Replace สด มีสูตรลัดสาย SillyTavern (เช่น ซ่อน <think>, จับ Status Block) ดึงข้อความจากไฟล์ Workbench และนำเข้า/ส่งออก SillyTavern Regex JSON ได้ทันที',
+    ],
+    testChecklist: [
+      {
+        id: 'v370-ornate-themes',
+        where: 'ศูนย์ตั้งค่า -> หน้าตา & การแสดงผล -> รูปแบบเลย์เอาต์ (Clean vs Ornate · SVG)',
+        howToTest:
+          'ลองสลับเป็น "แบบตกแต่ง (Ornate · SVG)" แล้วไล่กดเปลี่ยนทั้ง 4 ธีม (Celestial, Botanical, Kyoto, Gilded Ivory) เพื่อดูฉากหลัง SVG และโทนสีที่เปลี่ยนทันที รวมถึงลองกดปุ่ม "ลองเล่น Splash" เพื่อดูหน้าโหลดตอนเปิดแอป',
+        action: 'settings-appearance',
+        actionLabel: 'เปิดตั้งค่าธีม & Splash',
+      },
+      {
+        id: 'v370-home-hub',
+        where: 'แถบซ้ายบน -> "หน้าหลัก (Home Hub)"',
+        howToTest:
+          'เปิด Home Hub ตรวจดูรายการแชทล่าสุดที่ทำค้าง ไฟล์ที่เพิ่งแก้ และลองกดเริ่มงานด่วนจากแม่แบบ (เช่น เกม HTML5 หรือ Web UI หลายไฟล์) เพื่อดูระบบสร้างห้องและไฟล์เริ่มต้นอัตโนมัติ',
+        action: 'home-hub',
+        actionLabel: 'เปิดหน้าหลัก Home Hub',
+      },
+      {
+        id: 'v370-card-studio',
+        where: 'แถบซ้าย -> "SillyTavern Card Studio" หรือเมนู "..." ใน Workbench',
+        howToTest:
+          'กรอกชื่อตัวละคร บทเปิด เพิ่ม Alternate Greeting และ Lorebook ลองอัปโหลดรูปปก (หรือปล่อยว่างให้สร้างการ์ดอัตโนมัติ) แล้วกด "Export .png Card" จากนั้นลองกด "นำเข้า PNG / JSON" ด้วยไฟล์ .png ที่เพิ่งโหลดเพื่อยืนยันว่าข้อมูลการ์ดถูกฝังอยู่ใน PNG จริง 100%',
+        action: 'card-studio',
+        actionLabel: 'เปิด Card Studio',
+      },
+      {
+        id: 'v370-regex-tester',
+        where: 'Workbench -> ปุ่ม "..." -> "Live Regex Tester" หรือแถบซ้าย',
+        howToTest:
+          'เปิด Live Regex Tester ลองกดสูตรลัด "ซ่อน <think>" หรือ "จับ Status Block" ตรวจไฮไลต์จุดจับคู่ ตาราง Capture Groups และผล Replace สด จากนั้นลองกด Export ST Regex .json หรือบันทึกเข้า Workbench',
+        action: 'regex-tester',
+        actionLabel: 'เปิด Live Regex Tester',
+      },
+    ],
+  },
   {
     version: 'v3.6.0',
     phaseNumber: 9,
@@ -464,16 +518,4 @@ export const RELEASE_CHANGELOG: ReleaseEntry[] = [
   },
 ];
 
-export const PLANNED_NEXT_PHASES: PlannedPhaseItem[] = [
-  {
-    phaseNumber: 10,
-    targetVersion: 'v3.7.0',
-    title: 'Visual Project Bible, Memory Map & Cross-Project Intelligence',
-    goal: 'มองเห็นความเชื่อมโยงของความรู้ทั้งโปรเจกต์แบบแผนภาพ พร้อมค้นหาความจำและไฟล์ข้ามแขนงแชทได้ทันที',
-    items: [
-      'Visual Project Bible & Memory Map: หน้าแผนภาพอินเทอร์แอกทีฟแสดงความเชื่อมโยงระหว่างกฎ Project Bible, แขนงแชท (Branch Tree), ไฟล์ใน Workbench และสกิลที่ใช้',
-      'Global Instant Search (Cmd/Ctrl+K): ค้นหาข้อความ ข้อตกลง Bible โค้ดในไฟล์ และสูตร Pipeline ข้ามทุกแชทในทีมเดียวจากจุดเดียว',
-      'Playtest Scenario Library & Scorecards: บันทึกฉากทดสอบ Playtest ซ้ำได้พร้อมเกณฑ์ให้คะแนนอัตโนมัติ (หลุดบท / กฎ Bible / จังหวะเกม) เพื่อเทียบผลก่อน-หลังแก้',
-    ],
-  },
-];
+export const PLANNED_NEXT_PHASES: PlannedPhaseItem[] = [];
