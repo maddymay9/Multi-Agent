@@ -36,7 +36,7 @@ import {
   exportSvgFile,
   exportSvgToPdf,
   exportSvgToPng,
-  exportToWordDoc,
+  exportToDocx,
 } from '../utils/artifactExporter';
 
 interface ProposalStagingCardProps {
@@ -72,7 +72,7 @@ const SingleProposalRow: React.FC<{
   );
   const [previewCompare, setPreviewCompare] = useState<'after' | 'split'>('after');
   const [selectedHunkIds, setSelectedHunkIds] = useState<Set<string>>(new Set());
-  const [exportBusy, setExportBusy] = useState<'pdf' | 'png' | null>(null);
+  const [exportBusy, setExportBusy] = useState<'pdf' | 'png' | 'docx' | null>(null);
   const [exportToast, setExportToast] = useState<string | null>(null);
 
   const resolvedFileContent = useMemo(() => {
@@ -88,12 +88,23 @@ const SingleProposalRow: React.FC<{
     return previewProposalContent(existingFiles, proposal, activeSessionId).proposedContent;
   }, [existingFiles, proposal, activeSessionId]);
 
-  const fileExt = lowerFilename.split('.').pop() || '';
+  const fileExt = lowerFilename.includes('.') ? lowerFilename.split('.').pop() || '' : '';
   const isSvgDoc = fileExt === 'svg' || /^<svg\b/i.test(resolvedFileContent.trim());
   const isHtmlDoc = fileExt === 'html' || fileExt === 'htm';
   const isMdDoc = fileExt === 'md' || fileExt === 'markdown';
-  const canExportPdf = isMdDoc || isHtmlDoc || isSvgDoc || fileExt === 'txt';
+  const isTextDoc = isMdDoc || fileExt === 'txt' || !fileExt;
+  const canExportPdf = isTextDoc || isHtmlDoc || isSvgDoc;
   const canExportPng = isSvgDoc || isHtmlDoc;
+  const titleBase =
+    proposal.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'document';
+  const downloadLabel = isSvgDoc
+    ? 'โหลด .svg'
+    : isTextDoc
+    ? 'โหลด .md'
+    : fileExt
+    ? `โหลด .${fileExt}`
+    : 'โหลดไฟล์';
+  const downloadFilename = isTextDoc && !isMdDoc ? `${titleBase}.md` : proposal.filename;
 
   const flashToast = (msg: string) => {
     setExportToast(msg);
@@ -105,27 +116,35 @@ const SingleProposalRow: React.FC<{
     if (isSvgDoc) {
       exportSvgFile(resolvedFileContent, proposal.filename);
     } else {
-      exportRawFile(resolvedFileContent, proposal.filename);
+      exportRawFile(resolvedFileContent, downloadFilename);
     }
-    flashToast('โหลดไฟล์แล้ว');
+    flashToast(`${downloadLabel}แล้ว`);
   };
 
   const handleDirectPdf = async () => {
     if (!resolvedFileContent || exportBusy) return;
     setExportBusy('pdf');
     try {
-      const title = proposal.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
       if (isSvgDoc) {
-        await exportSvgToPdf(resolvedFileContent, `${title}.pdf`, { title, theme: 'light' });
+        await exportSvgToPdf(resolvedFileContent, `${titleBase}.pdf`, {
+          title: titleBase,
+          theme: 'light',
+        });
       } else if (isHtmlDoc) {
         const htmlDoc = buildSandboxedSrcDoc('html', resolvedFileContent, 'light', {
           entryFilename: proposal.filename,
           projectFiles: existingFiles,
           enableBundling: true,
         });
-        await exportHtmlToPdf(htmlDoc, `${title}.pdf`, { title, theme: 'light' });
+        await exportHtmlToPdf(htmlDoc, `${titleBase}.pdf`, {
+          title: titleBase,
+          theme: 'light',
+        });
       } else {
-        await exportMarkdownToPdf(resolvedFileContent, `${title}.pdf`, { title, theme: 'light' });
+        await exportMarkdownToPdf(resolvedFileContent, `${titleBase}.pdf`, {
+          title: titleBase,
+          theme: 'light',
+        });
       }
       flashToast('โหลด PDF แล้ว');
     } catch {
@@ -139,16 +158,21 @@ const SingleProposalRow: React.FC<{
     if (!resolvedFileContent || exportBusy) return;
     setExportBusy('png');
     try {
-      const title = proposal.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
       if (isSvgDoc) {
-        await exportSvgToPng(resolvedFileContent, `${title}.png`, { scale: 2, background: 'dark' });
+        await exportSvgToPng(resolvedFileContent, `${titleBase}.png`, {
+          scale: 2,
+          background: 'dark',
+        });
       } else if (isHtmlDoc) {
         const htmlDoc = buildSandboxedSrcDoc('html', resolvedFileContent, 'dark', {
           entryFilename: proposal.filename,
           projectFiles: existingFiles,
           enableBundling: true,
         });
-        await exportHtmlToPng(htmlDoc, `${title}.png`, { scale: 2, background: 'dark' });
+        await exportHtmlToPng(htmlDoc, `${titleBase}.png`, {
+          scale: 2,
+          background: 'dark',
+        });
       }
       flashToast('โหลด PNG แล้ว');
     } catch {
@@ -158,16 +182,22 @@ const SingleProposalRow: React.FC<{
     }
   };
 
-  const handleDirectWord = () => {
-    if (!resolvedFileContent) return;
-    const title = proposal.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
-    exportToWordDoc({
-      title,
-      content: resolvedFileContent,
-      format: isMdDoc ? 'markdown' : isHtmlDoc ? 'html' : isSvgDoc ? 'svg' : 'text',
-      filename: `${title}.doc`,
-    });
-    flashToast('โหลด Word แล้ว');
+  const handleDirectWord = async () => {
+    if (!resolvedFileContent || exportBusy) return;
+    setExportBusy('docx');
+    try {
+      await exportToDocx({
+        title: titleBase,
+        content: resolvedFileContent,
+        format: isMdDoc ? 'markdown' : isHtmlDoc ? 'html' : isSvgDoc ? 'svg' : 'text',
+        filename: `${titleBase}.docx`,
+      });
+      flashToast('โหลด .docx แล้ว');
+    } catch {
+      flashToast('ส่งออก Word ไม่สำเร็จ');
+    } finally {
+      setExportBusy(null);
+    }
   };
 
   const diffData = useMemo(() => {
@@ -251,7 +281,7 @@ const SingleProposalRow: React.FC<{
 
   return (
     <div
-      className={`rounded-lg border p-3 space-y-2 ${
+      className={`rounded-xl border p-2.5 sm:p-3 space-y-2 overflow-hidden max-w-full min-w-0 ${
         proposal.status === 'accepted'
           ? 'border-emerald-500/35 bg-emerald-500/8'
           : proposal.status === 'rejected'
@@ -259,33 +289,53 @@ const SingleProposalRow: React.FC<{
           : 'border-sky-500/40 bg-[#0B1120]/95'
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <FileDiff className="h-4 w-4 text-sky-400 shrink-0" />
-          <span className="font-mono text-xs font-semibold text-slate-100 truncate">
+      {/* Header Row: filename wraps cleanly without breaking mobile viewport */}
+      <div className="flex items-start gap-2 min-w-0">
+        <FileDiff className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="font-mono text-xs font-semibold text-slate-100 break-all [overflow-wrap:anywhere] leading-snug">
             {proposal.filename}
-          </span>
-          <span className="text-xs text-slate-600" aria-hidden="true">
-            ·
-          </span>
-          <span className="text-xs text-slate-400 truncate">{actionLabel}</span>
-          {diffData && proposal.status === 'pending' && (
-            <span className="font-mono text-[11px] tabular-nums whitespace-nowrap">
-              <span className="text-emerald-400">+{diffData.diff.addedCount}</span>{' '}
-              <span className="text-rose-400">-{diffData.diff.removedCount}</span>
-            </span>
-          )}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+            <span>{actionLabel}</span>
+            {diffData && proposal.status === 'pending' && (
+              <span className="font-mono tabular-nums whitespace-nowrap">
+                <span className="text-emerald-400">+{diffData.diff.addedCount}</span>{' '}
+                <span className="text-rose-400">-{diffData.diff.removedCount}</span>
+              </span>
+            )}
+            {proposal.status === 'accepted' && (
+              <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
+                <CheckCircle2 className="h-3 w-3" />
+                <span>
+                  อนุมัติแล้ว{proposal.appliedVersion ? ` (v${proposal.appliedVersion})` : ''}
+                </span>
+              </span>
+            )}
+            {proposal.status === 'rejected' && (
+              <span className="inline-flex items-center gap-1 text-slate-400">
+                <XCircle className="h-3 w-3 text-slate-500" />
+                <span>ปฏิเสธแล้ว</span>
+              </span>
+            )}
+            {exportToast && (
+              <span className="font-medium text-emerald-300">· {exportToast}</span>
+            )}
+          </div>
         </div>
+      </div>
 
-        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-          {exportToast && (
-            <span className="text-[11px] font-medium text-emerald-300 whitespace-nowrap">
-              {exportToast}
-            </span>
-          )}
+      {proposal.summary && (
+        <div className="text-xs text-slate-300 pl-6 break-words [overflow-wrap:anywhere] leading-relaxed">
+          {proposal.summary}
+        </div>
+      )}
 
+      {/* Action Bar: cleanly wrapped inside card border */}
+      {proposal.status !== 'rejected' && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/75">
           {/* Direct Download & Export Buttons (Available on Pending & Accepted Deliverables) */}
-          {proposal.status !== 'rejected' && resolvedFileContent && (
+          {resolvedFileContent && (
             <>
               {canExportPdf && (
                 <button
@@ -319,25 +369,30 @@ const SingleProposalRow: React.FC<{
                   <span>PNG</span>
                 </button>
               )}
-              {isMdDoc && (
+              {isTextDoc && (
                 <button
                   type="button"
                   onClick={handleDirectWord}
-                  title="ดาวน์โหลดเป็นเอกสาร Word (.doc)"
-                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 transition-colors whitespace-nowrap"
+                  disabled={exportBusy !== null}
+                  title="ดาวน์โหลดเป็นเอกสาร Word (.docx)"
+                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 transition-colors whitespace-nowrap"
                 >
-                  <Download className="h-3 w-3" />
-                  <span>Word</span>
+                  {exportBusy === 'docx' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  <span>Word (.docx)</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={handleDirectDownload}
-                title={`ดาวน์โหลดไฟล์ต้นฉบับ (${proposal.filename})`}
+                title={`ดาวน์โหลดไฟล์ต้นฉบับ (${downloadFilename})`}
                 className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-200 hover:border-emerald-500/40 hover:text-emerald-200 transition-colors whitespace-nowrap"
               >
                 <Download className="h-3 w-3" />
-                <span>โหลดไฟล์</span>
+                <span>{downloadLabel}</span>
               </button>
             </>
           )}
@@ -373,14 +428,8 @@ const SingleProposalRow: React.FC<{
                 <span>Accept</span>
               </button>
             </>
-          ) : proposal.status === 'accepted' ? (
+          ) : (
             <>
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 mr-1">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                <span>
-                  อนุมัติแล้ว{proposal.appliedVersion ? ` (v${proposal.appliedVersion})` : ''}
-                </span>
-              </span>
               <button
                 type="button"
                 onClick={() => onOpenFile(proposal.filename, false, proposal.appliedFileId)}
@@ -398,17 +447,8 @@ const SingleProposalRow: React.FC<{
                 <span>ดู Diff</span>
               </button>
             </>
-          ) : (
-            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-              <XCircle className="h-3.5 w-3.5 text-slate-500" />
-              <span>ปฏิเสธแล้ว</span>
-            </span>
           )}
         </div>
-      </div>
-
-      {proposal.summary && (
-        <div className="text-xs text-slate-300 pl-6">{proposal.summary}</div>
       )}
 
       {expanded && proposal.status === 'pending' && diffData && (
@@ -725,9 +765,9 @@ export const ProposalStagingCard: React.FC<ProposalStagingCardProps> = ({
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
 
   return (
-    <div className="mt-3 space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold text-sky-300">
+    <div className="mt-3 space-y-2 min-w-0 max-w-full">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold text-sky-300 break-words">
           ข้อเสนอการสร้าง/แก้ไขไฟล์ ({proposals.length} รายการ) — ตรวจ Diff หรือเลือกทีละท่อนก่อนอนุมัติ
         </span>
         {pendingCount > 1 && (

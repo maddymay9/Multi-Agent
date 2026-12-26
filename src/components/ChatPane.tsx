@@ -55,7 +55,6 @@ import {
   Activity,
   Brain,
   Wand2,
-  BookmarkPlus,
   Loader2,
   Minimize2 as CompactIcon,
   Rocket,
@@ -123,7 +122,7 @@ import {
   exportSvgFile,
   exportSvgToPdf,
   exportSvgToPng,
-  exportToWordDoc,
+  exportToDocx,
 } from '../utils/artifactExporter';
 
 interface ChatPaneProps {
@@ -431,210 +430,232 @@ const FileOpsBlock: React.FC<{
   };
 
   return (
-    <div className="mt-3 space-y-2">
+    <div className="mt-3 space-y-2 min-w-0 max-w-full">
       {ops.map((op, idx) => {
         const key = `${op.filename}-${idx}`;
         const fileObj = findFile(op);
         const content = fileObj?.content || '';
         const lower = op.filename.toLowerCase();
-        const ext = lower.split('.').pop() || '';
+        const ext = lower.includes('.') ? lower.split('.').pop() || '' : '';
         const isSvgDoc = ext === 'svg' || /^<svg\b/i.test(content.trim());
         const isHtmlDoc = ext === 'html' || ext === 'htm';
         const isMdDoc = ext === 'md' || ext === 'markdown';
-        const canPdf = Boolean(content) && (isMdDoc || isHtmlDoc || isSvgDoc || ext === 'txt');
+        const isTextDoc = isMdDoc || ext === 'txt' || !ext;
+        const canPdf = Boolean(content) && (isTextDoc || isHtmlDoc || isSvgDoc);
         const canPng = Boolean(content) && (isSvgDoc || isHtmlDoc);
-        const title = op.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+        const canDocx = Boolean(content) && isTextDoc;
+        const title = op.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'document';
+        const downloadLabel = isSvgDoc
+          ? 'โหลด .svg'
+          : isTextDoc
+          ? 'โหลด .md'
+          : ext
+          ? `โหลด .${ext}`
+          : 'โหลดไฟล์';
+        const downloadFilename = isTextDoc && !isMdDoc ? `${title}.md` : op.filename;
 
         return (
           <div
             key={key}
-            className="rounded-lg border border-slate-800 bg-[#0B1120]/90 p-2.5"
+            className="rounded-xl border border-slate-800 bg-[#0B1120]/90 p-2.5 space-y-2 overflow-hidden max-w-full min-w-0"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <FileCode2 className="h-4 w-4 text-sky-400 shrink-0" />
-                <span className="font-mono text-xs font-medium text-slate-100 truncate">
+            {/* Header: filename wraps cleanly on narrow mobile viewports */}
+            <div className="flex items-start gap-2 min-w-0">
+              <FileCode2 className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="font-mono text-xs font-medium text-slate-100 break-all [overflow-wrap:anywhere] leading-snug">
                   {op.filename}
-                </span>
-                <span className="text-xs text-slate-500" aria-hidden="true">
-                  ·
-                </span>
-                <span className="text-xs text-slate-400 truncate">
-                  {op.action === 'create'
-                    ? 'สร้างไฟล์ใหม่'
-                    : op.action === 'overwrite'
-                    ? 'เขียนทับไฟล์'
-                    : op.status === 'failed'
-                    ? 'Patch ไม่สำเร็จ'
-                    : op.status === 'partial'
-                    ? 'Patch บางส่วน'
-                    : 'Patch สำเร็จ'}
-                  {op.version > 0 ? ` (v${op.version})` : ''}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {doneKey?.key === key && (
-                  <span className="text-[11px] font-medium text-emerald-300 whitespace-nowrap">
-                    {doneKey.label}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+                  <span>
+                    {op.action === 'create'
+                      ? 'สร้างไฟล์ใหม่'
+                      : op.action === 'overwrite'
+                      ? 'เขียนทับไฟล์'
+                      : op.status === 'failed'
+                      ? 'Patch ไม่สำเร็จ'
+                      : op.status === 'partial'
+                      ? 'Patch บางส่วน'
+                      : 'Patch สำเร็จ'}
+                    {op.version > 0 ? ` (v${op.version})` : ''}
                   </span>
-                )}
-
-                {canPdf && (
-                  <button
-                    type="button"
-                    disabled={busyKey !== null}
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      setBusyKey(`${key}-pdf`);
-                      try {
-                        if (isSvgDoc) {
-                          await exportSvgToPdf(content, `${title}.pdf`, { title, theme: 'light' });
-                        } else if (isHtmlDoc) {
-                          const htmlDoc = buildSandboxedSrcDoc('html', content, 'light', {
-                            entryFilename: op.filename,
-                            projectFiles: existingFiles,
-                            enableBundling: true,
-                          });
-                          await exportHtmlToPdf(htmlDoc, `${title}.pdf`, { title, theme: 'light' });
-                        } else {
-                          await exportMarkdownToPdf(content, `${title}.pdf`, {
-                            title,
-                            theme: 'light',
-                          });
-                        }
-                        flashDone(key, 'โหลด PDF แล้ว');
-                      } catch {
-                        flashDone(key, 'ส่งออก PDF ไม่สำเร็จ');
-                      } finally {
-                        setBusyKey(null);
-                      }
-                    }}
-                    title="ดาวน์โหลดไฟล์นี้เป็นเอกสาร PDF"
-                    className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/12 px-2 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    {busyKey === `${key}-pdf` ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <FileText className="h-3 w-3" />
-                    )}
-                    <span>PDF</span>
-                  </button>
-                )}
-
-                {canPng && (
-                  <button
-                    type="button"
-                    disabled={busyKey !== null}
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      setBusyKey(`${key}-png`);
-                      try {
-                        if (isSvgDoc) {
-                          await exportSvgToPng(content, `${title}.png`, {
-                            scale: 2,
-                            background: 'dark',
-                          });
-                        } else {
-                          const htmlDoc = buildSandboxedSrcDoc('html', content, 'dark', {
-                            entryFilename: op.filename,
-                            projectFiles: existingFiles,
-                            enableBundling: true,
-                          });
-                          await exportHtmlToPng(htmlDoc, `${title}.png`, {
-                            scale: 2,
-                            background: 'dark',
-                          });
-                        }
-                        flashDone(key, 'โหลด PNG แล้ว');
-                      } catch {
-                        flashDone(key, 'ส่งออก PNG ไม่สำเร็จ');
-                      } finally {
-                        setBusyKey(null);
-                      }
-                    }}
-                    title="ดาวน์โหลดภาพนี้เป็น PNG"
-                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    {busyKey === `${key}-png` ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <ImageIcon className="h-3 w-3" />
-                    )}
-                    <span>PNG</span>
-                  </button>
-                )}
-
-                {Boolean(content) && isMdDoc && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      exportToWordDoc({
-                        title,
-                        content,
-                        format: 'markdown',
-                        filename: `${title}.doc`,
-                      });
-                      flashDone(key, 'โหลด Word แล้ว');
-                    }}
-                    title="ดาวน์โหลดเป็น Word (.doc)"
-                    className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Download className="h-3 w-3" />
-                    <span>Word</span>
-                  </button>
-                )}
-
-                {Boolean(content) && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (isSvgDoc) {
-                        exportSvgFile(content, op.filename);
-                      } else {
-                        exportRawFile(content, op.filename);
-                      }
-                      flashDone(key, 'โหลดไฟล์แล้ว');
-                    }}
-                    title={`ดาวน์โหลดไฟล์ ${op.filename}`}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-700/90 bg-slate-800/80 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-emerald-500/45 hover:text-emerald-200 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Download className="h-3 w-3" />
-                    <span>โหลดไฟล์</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenFile(op.filename, false, op.fileId);
-                  }}
-                  className="rounded-md border border-slate-700/90 bg-slate-800/70 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  เปิดไฟล์
-                </button>
-                {op.status !== 'failed' && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenFile(op.filename, true, op.fileId);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <GitCompare className="h-3 w-3" />
-                    <span>ดู Diff</span>
-                  </button>
-                )}
+                  {doneKey?.key === key && (
+                    <span className="font-medium text-emerald-300">· {doneKey.label}</span>
+                  )}
+                </div>
               </div>
             </div>
 
             {op.summary && (
-              <div className="mt-1 text-xs text-slate-400 pl-6">{op.summary}</div>
+              <div className="text-xs text-slate-400 pl-6 break-words [overflow-wrap:anywhere] leading-relaxed">
+                {op.summary}
+              </div>
             )}
+
+            {/* Action bar: wraps cleanly inside card bounds */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/75">
+              {canPdf && (
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    setBusyKey(`${key}-pdf`);
+                    try {
+                      if (isSvgDoc) {
+                        await exportSvgToPdf(content, `${title}.pdf`, { title, theme: 'light' });
+                      } else if (isHtmlDoc) {
+                        const htmlDoc = buildSandboxedSrcDoc('html', content, 'light', {
+                          entryFilename: op.filename,
+                          projectFiles: existingFiles,
+                          enableBundling: true,
+                        });
+                        await exportHtmlToPdf(htmlDoc, `${title}.pdf`, { title, theme: 'light' });
+                      } else {
+                        await exportMarkdownToPdf(content, `${title}.pdf`, {
+                          title,
+                          theme: 'light',
+                        });
+                      }
+                      flashDone(key, 'โหลด PDF แล้ว');
+                    } catch {
+                      flashDone(key, 'ส่งออก PDF ไม่สำเร็จ');
+                    } finally {
+                      setBusyKey(null);
+                    }
+                  }}
+                  title="ดาวน์โหลดไฟล์นี้เป็นเอกสาร PDF"
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/12 px-2 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {busyKey === `${key}-pdf` ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <FileText className="h-3 w-3" />
+                  )}
+                  <span>PDF</span>
+                </button>
+              )}
+
+              {canPng && (
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    setBusyKey(`${key}-png`);
+                    try {
+                      if (isSvgDoc) {
+                        await exportSvgToPng(content, `${title}.png`, {
+                          scale: 2,
+                          background: 'dark',
+                        });
+                      } else {
+                        const htmlDoc = buildSandboxedSrcDoc('html', content, 'dark', {
+                          entryFilename: op.filename,
+                          projectFiles: existingFiles,
+                          enableBundling: true,
+                        });
+                        await exportHtmlToPng(htmlDoc, `${title}.png`, {
+                          scale: 2,
+                          background: 'dark',
+                        });
+                      }
+                      flashDone(key, 'โหลด PNG แล้ว');
+                    } catch {
+                      flashDone(key, 'ส่งออก PNG ไม่สำเร็จ');
+                    } finally {
+                      setBusyKey(null);
+                    }
+                  }}
+                  title="ดาวน์โหลดภาพนี้เป็น PNG"
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {busyKey === `${key}-png` ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <ImageIcon className="h-3 w-3" />
+                  )}
+                  <span>PNG</span>
+                </button>
+              )}
+
+              {canDocx && (
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    setBusyKey(`${key}-docx`);
+                    try {
+                      await exportToDocx({
+                        title,
+                        content,
+                        format: isMdDoc ? 'markdown' : 'text',
+                        filename: `${title}.docx`,
+                      });
+                      flashDone(key, 'โหลด .docx แล้ว');
+                    } catch {
+                      flashDone(key, 'ส่งออก Word ไม่สำเร็จ');
+                    } finally {
+                      setBusyKey(null);
+                    }
+                  }}
+                  title="ดาวน์โหลดเป็นเอกสาร Word (.docx)"
+                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {busyKey === `${key}-docx` ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  <span>Word (.docx)</span>
+                </button>
+              )}
+
+              {Boolean(content) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (isSvgDoc) {
+                      exportSvgFile(content, op.filename);
+                    } else {
+                      exportRawFile(content, downloadFilename);
+                    }
+                    flashDone(key, `${downloadLabel}แล้ว`);
+                  }}
+                  title={`ดาวน์โหลดไฟล์ ${downloadFilename}`}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700/90 bg-slate-800/80 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-emerald-500/45 hover:text-emerald-200 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>{downloadLabel}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenFile(op.filename, false, op.fileId);
+                }}
+                className="rounded-md border border-slate-700/90 bg-slate-800/70 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                เปิดไฟล์
+              </button>
+              {op.status !== 'failed' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenFile(op.filename, true, op.fileId);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <GitCompare className="h-3 w-3" />
+                  <span>ดู Diff</span>
+                </button>
+              )}
+            </div>
 
             {op.failures.map((failure, fIdx) => (
               <PatchFailureCard
@@ -1340,7 +1361,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       <div
         key={msg.id}
         data-msg-id={msg.id}
-        className={`group animate-message-enter flex items-start gap-3 rounded-xl transition-all ${
+        className={`group animate-message-enter flex items-start gap-2.5 sm:gap-3 rounded-xl transition-all min-w-0 max-w-full ${
           highlightedMsgId === msg.id ? 'ring-2 ring-sky-400/70 bg-sky-500/5 p-1.5 -m-1.5' : ''
         }`}
       >
@@ -1350,7 +1371,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         >
           {msg.speaker.slice(0, 2).toUpperCase()}
         </div>
-        <div className="flex-1 min-w-0">
+        <div className="flex-1 min-w-0 max-w-full overflow-x-hidden">
           <div className="flex items-center justify-between gap-2 mb-1">
             <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5 min-w-0">
               <span style={colorStyles.nameStyle} className="text-sm font-semibold">
@@ -3486,41 +3507,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               className="text-[10.5px] text-emerald-300/80 hover:text-white underline whitespace-nowrap shrink-0"
             >
               ล้างการย่อ
-            </button>
-          </div>
-        )}
-
-        {/* Active Skills Chips (Per-Chat) + Quick Save Skill Set */}
-        {activeSkills.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {activeSkills.map((sk) => (
-              <span
-                key={sk.id}
-                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-200"
-              >
-                {sk.enableGoogleSearch ? (
-                  <Globe className="h-3 w-3 text-emerald-400" />
-                ) : (
-                  <Sparkles className="h-3 w-3 text-sky-400" />
-                )}
-                <span className="font-mono">/{sk.slug}</span>
-                <button
-                  type="button"
-                  onClick={() => onToggleSkill(sk.id)}
-                  className="ml-0.5 rounded hover:bg-emerald-500/20 p-0.5"
-                >
-                  <X className="h-2.5 w-2.5" />
-                </button>
-              </span>
-            ))}
-            <button
-              type="button"
-              onClick={onOpenSkillsModal}
-              title="จัดการหรือบันทึกเซ็ตสกิลของแชทนี้เก็บไว้ใช้ซ้ำ"
-              className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/12 px-2 py-0.5 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25 transition-colors"
-            >
-              <BookmarkPlus className="h-3 w-3" />
-              <span>เซฟเซ็ตสกิล</span>
             </button>
           </div>
         )}

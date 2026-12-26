@@ -2,7 +2,7 @@
 
 > **Purpose:** Single source of truth for code-verified phase history, confirmed decisions, version tracking, ordered upcoming phases, and critical environment constraints. Update this file at the end of every implementation turn so any new chat or post-compaction session has full context with minimal tokens.
 
-- **Current Version:** `v3.8.0` (`2026-12-25` — **Phase 1–11 Complete: Code/SVG Visual Sketch & Blueprint Renderer, Real PDF (+ Embedded SVG) Report Generator & Multi-Format Direct File Downloads**)
+- **Current Version:** `v3.8.1` (`2026-12-25` — **Phase 11 Hotfix: Same-Document PDF & SVG Pre-Rasterization Fix, Anti-Hang PNG Exporter, Real OOXML `.docx` Generator, Explicit `.md` Downloads, Mobile Card Overflow Fix & Clean Chat Input Bar**)
 - **In-App Changelog & QA Guide:** `/src/data/changelog.ts` + `/src/components/UpdateLogModal.tsx` (collapsible by version, section, and QA item)
 - **Stack:** React 19 + TypeScript + Tailwind CSS v4 + Vite PWA + Express (`server.ts`, port `3000`) + Vercel Serverless (`/api/gemini/*.ts`) + Local-first `localStorage` & `IndexedDB` (`ma_studio_files_db_v1`) + Standalone Local CLI Bridge (`scripts/local-bridge.mjs`, port `8901`).
 - **Primary User Environment:** Android Chrome PWA (mobile-first ergonomics, zero-overflow popovers) + Android Termux (`127.0.0.1:8901` Direct Browser Stream to `agy` / `claude` / `codex` CLIs).
@@ -91,17 +91,20 @@
 - **Live Regex Tester (`RegexTesterModal.tsx`, `ArtifactWorkbench.tsx`, `Sidebar.tsx`):**
   - Real-time Regex pattern/flags (`g/i/m/s/u`) & replacement tester with live match highlighting, capture group table (`$1, $2...`), 4 SillyTavern Regex presets, pull from active Workbench file, and SillyTavern Regex Script `.json` import/export + Save to Workbench.
 
-### Phase 11 (`v3.8.0`) — Code/SVG Visual Sketching, Real PDF (+ Embedded SVG) Reports & Multi-Format File Deliverables ✅ *(Current)*
-- **Client-Side Visual & Document Export Engine (`utils/artifactExporter.ts`, `jspdf`, `html2canvas-pro`):**
-  - Pure client-side, iframe-safe (zero `window.open()`), Thai-safe exporter supporting HD `.png` rasterization (`exportSvgToPng`, `exportHtmlToPng`), standalone `.svg` download, multi-page A4 `.pdf` generation (`exportHtmlToPdf`, `exportMarkdownToPdf`, `exportSvgToPdf`) using offscreen same-origin iframe capture with `Noto Sans Thai` font loading and live `<svg>` vector diagrams embedded directly inside Markdown reports, Word-compatible `.doc` export (`exportToWordDoc`), hidden-iframe Vector Print (`printDocumentViaHiddenIframe`), and direct raw file downloads (`.csv` with UTF-8 BOM, `.json`, `.md`, `.html`, `.txt`, etc.).
-- **Auto-Rendered Inline Visual Artifacts & Direct Chat File Downloads (`MarkdownRenderer.tsx`, `MermaidBlock.tsx`, `ProposalStagingCard.tsx`, `ChatPane.tsx`):**
-  - Fenced ` ```svg ` and visual HTML/Canvas/SVG blocks in chat now auto-preview visually upon completion (Claude Artifacts style) with 1-click **`PNG`**, **`PDF`**, **`SVG`/`โหลด`**, **`เต็มจอ`**, and **`ลงไฟล์`** buttons right on the header.
-  - `MermaidBlock` now exports to **`PNG`** and **`PDF`** alongside **`SVG`**.
-  - Delivered file cards in both `ProposalStagingCard` (pending/accepted) and `FileOpsBlock` (auto-applied) expose direct **`PDF`**, **`PNG`**, **`Word`**, and **`โหลดไฟล์`** actions right inside chat bubbles, and newly created `.svg`/`.html` proposals default straight to live Preview.
+### Phase 11 (`v3.8.0` → `v3.8.1`) — Code/SVG Visual Sketching, Real PDF (+ Embedded SVG) Reports, True `.docx` Export & Mobile Chat Polish ✅ *(Current)*
+- **Client-Side Visual & Document Export Engine (`utils/artifactExporter.ts`, `jspdf`, `html2canvas-pro`, `jszip`):**
+  - Pure client-side, iframe-safe (zero `window.open()`), Thai-safe exporter supporting HD `.png` rasterization (`exportSvgToPng`, `exportHtmlToPng`) with XML `&`-entity sanitization, 4.5s image decode timeout, and automatic DOM capture fallback so PNG downloads never hang.
+  - Multi-page A4 `.pdf` generation (`exportHtmlToPdf`, `exportMarkdownToPdf`, `exportSvgToPdf`) rendered via a **same-document offscreen capture stage** (`opacity: 1` + scoped hex-only CSS + pre-rasterized inline `<svg>` → `<img>` PNGs + 16s hard timeout) eliminating blank white pages on Android Chrome.
+  - **Real Office Open XML `.docx` Generator (`exportToDocx`):** Builds valid `.docx` ZIP archives via `JSZip` (`[Content_Types].xml`, `_rels/.rels`, `word/styles.xml`, `word/document.xml`, and `word/media/imageN.png` embedding rasterized SVG diagrams via `<w:drawing>`) that open cleanly in Google Docs, Word, and WPS on Android/Desktop.
+  - Explicit **`.md` download** (`โหลด .md`) for Markdown/text deliverables across chat file cards, Workbench Markdown Preview, Workbench `...` menu, and chat code blocks, plus standalone `.svg`, hidden-iframe Vector Print, and direct raw downloads.
+- **Auto-Rendered Inline Visual Artifacts, Non-Overflowing Mobile Cards & Clean Composer (`MarkdownRenderer.tsx`, `MermaidBlock.tsx`, `ProposalStagingCard.tsx`, `AgentActivityLog.tsx`, `ChatPane.tsx`):**
+  - Fenced ` ```svg ` and visual HTML/Canvas/SVG blocks in chat auto-preview visually upon completion with 1-click **`PNG`**, **`PDF`**, **`.ext`/`.md`**, **`เต็มจอ`**, and **`ลงไฟล์`** buttons.
+  - Hardened `AgentActivityLog`, `FileOpsBlock`, `ProposalStagingCard`, and agent message containers (`min-w-0 max-w-full overflow-hidden`, `break-all` paths, dedicated wrapped action rows) so long underscored filenames and action rows never overflow narrow mobile viewports.
+  - Removed the active Skill chips bar above the chat input box (Skills remain cleanly managed via the `✨` Skills button/modal).
 - **AI Visual Sketch & Document Skills + Studio Tools Shortcuts (`data/skills.ts`, `services/geminiService.ts`, `ChatPane.tsx`):**
-  - Added 3 built-in skills: `/visual-sketch` (layered SVG/Canvas concept & system blueprints), `/pdf-report` (publication-grade Markdown/HTML reports with embedded SVG ready for `.pdf`), and `/file-deliverable` (multi-format file packaging), plus native `VISUAL_AND_DELIVERABLE_GUIDE` directives in both `xml-stream` and `roundtable` system instructions and 2 one-tap shortcuts (**`วาดภาพ SVG`** and **`สร้างไฟล์ PDF`**) inside the `+` Studio Tools Sheet.
+  - Added 3 built-in skills: `/visual-sketch`, `/pdf-report`, and `/file-deliverable`, plus `VISUAL_AND_DELIVERABLE_GUIDE` directives and 2 one-tap shortcuts (**`วาดภาพ SVG`** and **`สร้างไฟล์ PDF`**) inside the `+` Studio Tools Sheet.
 - **Export Studio in Fullscreen Preview & Workbench (`UIPreviewModal.tsx`, `ArtifactWorkbench.tsx`):**
-  - Upgraded `UIPreviewModal` with a unified **`ส่งออกไฟล์`** dropdown (PNG Dark/Light, PDF Light/Dark, `.svg`, `.html`, Vector Print) and added PDF/PNG/Word/Vector Print export actions to both the Workbench `...` overflow menu and Markdown Preview header bar.
+  - Upgraded `UIPreviewModal` with a unified **`ส่งออกไฟล์`** dropdown (PNG Dark/Light, PDF Light/Dark, `.svg`, `.html`, Vector Print) and added PDF / PNG / `Word (.docx)` / `โหลด .md` / Vector Print actions to Workbench `...` menu and Markdown Preview header bar.
 
 ---
 

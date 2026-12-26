@@ -52,9 +52,10 @@ import {
   exportHtmlToPdf,
   exportHtmlToPng,
   exportMarkdownToPdf,
+  exportRawFile,
   exportSvgToPdf,
   exportSvgToPng,
-  exportToWordDoc,
+  exportToDocx,
   markdownToBodyHtml,
   printDocumentViaHiddenIframe,
 } from '../utils/artifactExporter';
@@ -239,7 +240,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [isUiPreviewModalOpen, setIsUiPreviewModalOpen] = useState(false);
-  const [exportBusy, setExportBusy] = useState<'pdf' | 'png' | null>(null);
+  const [exportBusy, setExportBusy] = useState<'pdf' | 'png' | 'docx' | null>(null);
   const [exportToast, setExportToast] = useState<string | null>(null);
 
   const [selectionState, setSelectionState] = useState<{
@@ -423,16 +424,33 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     }
   };
 
-  const handleExportActiveAsWord = () => {
+  const handleExportActiveAsWord = async () => {
+    if (!activeFile || exportBusy) return;
+    setExportBusy('docx');
+    try {
+      const title = activeFile.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'document';
+      await exportToDocx({
+        title,
+        content: activeFile.content,
+        format: isMarkdownFile ? 'markdown' : isHtmlFile ? 'html' : isSvgFile ? 'svg' : 'text',
+        filename: `${title}.docx`,
+      });
+      flashExportToast('ส่งออก Word (.docx) แล้ว');
+    } catch {
+      flashExportToast('ส่งออก Word ไม่สำเร็จ');
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleExportActiveAsMarkdown = () => {
     if (!activeFile) return;
-    const title = activeFile.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
-    exportToWordDoc({
-      title,
-      content: activeFile.content,
-      format: isMarkdownFile ? 'markdown' : isHtmlFile ? 'html' : isSvgFile ? 'svg' : 'text',
-      filename: `${title}.doc`,
-    });
-    flashExportToast('ส่งออก Word (.doc) แล้ว');
+    const base = activeFile.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'document';
+    const targetName = activeFile.filename.toLowerCase().endsWith('.md')
+      ? activeFile.filename
+      : `${base}.md`;
+    exportRawFile(activeFile.content, targetName);
+    flashExportToast('ดาวน์โหลด .md แล้ว');
   };
 
   const handlePrintActiveVectorPdf = () => {
@@ -1091,8 +1109,26 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                     className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 disabled:opacity-40 transition-colors"
                   >
                     <Download className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>ดาวน์โหลดไฟล์ต้นฉบับ</span>
+                    <span>
+                      {activeFile
+                        ? `ดาวน์โหลดไฟล์ (${activeFile.filename.includes('.') ? '.' + activeFile.filename.split('.').pop() : 'ต้นฉบับ'})`
+                        : 'ดาวน์โหลดไฟล์ต้นฉบับ'}
+                    </span>
                   </button>
+
+                  {activeFile && !isMarkdownFile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFileActionsMenu(false);
+                        handleExportActiveAsMarkdown();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 transition-colors"
+                    >
+                      <FileText className="h-3.5 w-3.5 text-emerald-300" />
+                      <span>ดาวน์โหลดเป็น Markdown (.md)</span>
+                    </button>
+                  )}
 
                   {activeFile && (
                     <>
@@ -1130,10 +1166,11 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                           setShowFileActionsMenu(false);
                           handleExportActiveAsWord();
                         }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 transition-colors"
+                        disabled={exportBusy !== null}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 disabled:opacity-40 transition-colors"
                       >
                         <FileText className="h-3.5 w-3.5 text-sky-400" />
-                        <span>ส่งออกเป็น Word (.doc)</span>
+                        <span>ส่งออกเป็น Word (.docx)</span>
                       </button>
 
                       {(isMarkdownFile || isHtmlFile || isSvgFile) && (
@@ -1886,8 +1923,8 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                 if (isMarkdownFile) {
                   return (
                     <div className="mx-auto max-w-3xl w-full p-5 sm:p-6">
-                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0D1424] px-3 py-2 text-xs">
-                        <span className="font-medium text-slate-300 truncate">
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0D1424] px-3 py-2 text-xs min-w-0 max-w-full overflow-hidden">
+                        <span className="font-medium text-slate-300 break-all [overflow-wrap:anywhere] min-w-0">
                           พรีวิวเอกสาร · {activeFile.filename}
                         </span>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -1925,10 +1962,23 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                           <button
                             type="button"
                             onClick={handleExportActiveAsWord}
-                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/12 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 transition-colors whitespace-nowrap"
+                            disabled={exportBusy !== null}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/12 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 transition-colors whitespace-nowrap"
+                          >
+                            {exportBusy === 'docx' ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Download className="h-3 w-3" />
+                            )}
+                            <span>Word (.docx)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleExportActiveAsMarkdown}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25 transition-colors whitespace-nowrap"
                           >
                             <Download className="h-3 w-3" />
-                            <span>Word</span>
+                            <span>โหลด .md</span>
                           </button>
                         </div>
                       </div>

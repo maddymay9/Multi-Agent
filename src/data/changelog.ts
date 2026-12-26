@@ -45,10 +45,42 @@ export interface PlannedPhaseItem {
   items: string[];
 }
 
-export const APP_VERSION = 'v3.8.0';
+export const APP_VERSION = 'v3.8.1';
 export const APP_UPDATED_AT = '2026-12-25';
 
 export const RELEASE_CHANGELOG: ReleaseEntry[] = [
+  {
+    version: 'v3.8.1',
+    phaseNumber: 11,
+    phaseLabel: 'Phase 11.1',
+    date: '2026-12-25',
+    title: 'แก้บั๊ก PDF หน้าขาว, PNG ค้าง, สร้างไฟล์ Word (.docx) แท้, ปุ่มโหลด .md และแก้ UI ล้นบนมือถือ',
+    summary:
+      'ยกเครื่องเอนจินส่งออกไฟล์ให้ทำงานจริง 100% บน Android Chrome: แก้ PDF ไม่ให้เป็นหน้าขาวว่าง, แก้ PNG ไม่ให้หมุนค้าง, เปลี่ยน Word เป็นไฟล์ .docx มาตรฐานเปิดได้ใน Google Docs/Word พร้อมภาพ SVG, เพิ่มปุ่มโหลด .md ชัดเจน, แก้ชื่อไฟล์/ปุ่มล้นกรอบบนมือถือ และเอาแถบชิปสกิลรกหน้าแชทออก',
+    changes: [
+      'แก้บั๊ก PDF หน้าขาวว่าง: เปลี่ยนจากการแคปข้าม iframe มาเรนเดอร์บน Offscreen Stage ภายในเอกสารเดียวกัน (opacity: 1) พร้อมแปลงแผนภาพ <svg> ด้านในเป็นภาพคมชัดล่วงหน้าก่อนประกอบหน้า A4 PDF',
+      'แก้บั๊กโหลด PNG หมุนวนค้าง: เพิ่มตัวทำความสะอาดสัญลักษณ์ XML (& -> &amp;) ในโค้ด SVG ที่ AI เขียน พร้อมกำหนด Timeout ชัดเจนและระบบ Fallback ไปแคปผ่าน DOM/Canvas อัตโนมัติ',
+      'ไฟล์ Word (.docx) มาตรฐานเปิดได้จริง: แทนที่ไฟล์ .doc แบบเดิมด้วยตัวสร้างไฟล์ .docx (Office Open XML ZIP via JSZip) เต็มรูปแบบ รองรับหัวข้อ ตาราง โค้ด และฝังภาพแผนภาพ SVG ลงในไฟล์ Word เปิดได้ทันทีใน Google Docs / Microsoft Word / WPS',
+      'โหลดเอกสารเป็น .md ได้โดยตรง: ปุ่มดาวน์โหลดบนการ์ดไฟล์ในแชท, พรีวิว Markdown ใน Workbench, เมนู "..." และบล็อกข้อความ เปลี่ยนเป็นปุ่มระบุสกุลชัดเจน เช่น "โหลด .md" / "โหลด .svg"',
+      'แก้ UI ล้นกรอบบนมือถือ + หน้าแชทคลีนขึ้น: ปรับ AgentActivityLog, FileOpsBlock และ ProposalStagingCard ให้ตัดบรรทัดชื่อไฟล์ยาวอัตโนมัติ (break-all) และแยกแถวปุ่ม Action ให้อยู่ในกรอบสวยพอดี พร้อมนำแถบชิปสกิลที่รกเหนือช่องพิมพ์แชทออก (จัดการได้จากปุ่มสกิล ✨ เหมือนเดิม)',
+    ],
+    testChecklist: [
+      {
+        id: 'v381-pdf-docx-md',
+        where: 'การ์ดไฟล์รายงานในแชท หรือ แท็บ Preview ใน Workbench',
+        howToTest:
+          'ลองกดปุ่ม "PDF", "Word (.docx)" และ "โหลด .md" จากรายงานที่มีแผนภาพ SVG ตรวจดูว่า PDF มีเนื้อหาภาษาไทยและแผนภาพครบไม่ขาวว่าง และไฟล์ .docx เปิดอ่านใน Google Docs / Word บนมือถือได้ปกติ',
+        action: 'workbench',
+        actionLabel: 'เปิด Workbench ทดสอบส่งออก',
+      },
+      {
+        id: 'v381-png-mobile-ui',
+        where: 'บล็อกภาพ SVG ในแชท และหน้าแชทบนจอมือถือ',
+        howToTest:
+          'ลองกดปุ่ม "PNG" บนภาพ SVG ดูว่าดาวน์โหลดภาพได้จริงไม่หมุนค้าง ตรวจว่าชื่อไฟล์ยาวๆ และแถวปุ่มในการ์ดไฟล์ไม่ล้นขอบซ้าย-ขวา และไม่มีแถบชิปสกิลรกเหนือช่องพิมพ์แชทแล้ว',
+      },
+    ],
+  },
   {
     version: 'v3.8.0',
     phaseNumber: 11,

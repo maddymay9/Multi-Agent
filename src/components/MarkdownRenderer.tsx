@@ -136,39 +136,43 @@ const CodeBlockCard: React.FC<{
     }
   };
 
+  const extMap: Record<string, string> = {
+    svg: 'svg',
+    html: 'html',
+    htm: 'html',
+    md: 'md',
+    markdown: 'md',
+    txt: 'md',
+    text: 'md',
+    plaintext: 'md',
+    csv: 'csv',
+    json: 'json',
+    xml: 'xml',
+    css: 'css',
+    js: 'js',
+    ts: 'ts',
+    tsx: 'tsx',
+    jsx: 'jsx',
+    py: 'py',
+    sql: 'sql',
+  };
+  const normLang = lang.trim().toLowerCase();
+  const resolvedExt =
+    extMap[normLang] || (previewKind === 'svg' ? 'svg' : previewKind === 'html' ? 'html' : 'md');
+  const isMarkdownBlock =
+    normLang === 'md' || normLang === 'markdown' || normLang === 'txt' || normLang === 'text';
+
   const handleDownloadRaw = () => {
-    const extMap: Record<string, string> = {
-      svg: 'svg',
-      html: 'html',
-      htm: 'html',
-      md: 'md',
-      markdown: 'md',
-      csv: 'csv',
-      json: 'json',
-      xml: 'xml',
-      css: 'css',
-      js: 'js',
-      ts: 'ts',
-      tsx: 'tsx',
-      jsx: 'jsx',
-      py: 'py',
-      sql: 'sql',
-    };
-    const norm = lang.trim().toLowerCase();
-    const ext = extMap[norm] || (previewKind === 'svg' ? 'svg' : previewKind === 'html' ? 'html' : 'txt');
-    if (ext === 'svg') {
+    if (resolvedExt === 'svg') {
       exportSvgFile(code, `studio-visual-${Date.now()}.svg`);
     } else {
-      exportRawFile(code, `studio-file-${Date.now()}.${ext}`);
+      exportRawFile(code, `studio-file-${Date.now()}.${resolvedExt}`);
     }
-    showDoneBadge(`โหลด .${ext} แล้ว`);
+    showDoneBadge(`โหลด .${resolvedExt} แล้ว`);
   };
 
-  const normLang = lang.trim().toLowerCase();
-  const isMarkdownBlock = normLang === 'md' || normLang === 'markdown';
-
   return (
-    <div className="my-3 rounded-xl border border-slate-800 bg-[#080D1A] overflow-hidden">
+    <div className="my-3 rounded-xl border border-slate-800 bg-[#080D1A] overflow-hidden max-w-full min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0B1120] px-3 py-1.5">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[11px] font-mono text-slate-400 truncate">
@@ -276,13 +280,11 @@ const CodeBlockCard: React.FC<{
             <button
               type="button"
               onClick={handleDownloadRaw}
-              title="ดาวน์โหลดบล็อกนี้เป็นไฟล์ลงเครื่องทันที"
+              title={`ดาวน์โหลดบล็อกนี้เป็นไฟล์ .${resolvedExt} ลงเครื่องทันที`}
               className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-slate-800/70 px-2 py-0.5 text-[11px] text-slate-300 hover:border-sky-500/40 hover:text-sky-200 transition-colors whitespace-nowrap"
             >
               <Download className="h-3 w-3" />
-              <span className="hidden sm:inline">
-                {previewKind === 'svg' ? 'SVG' : 'โหลด'}
-              </span>
+              <span>.{resolvedExt}</span>
             </button>
           )}
           {onSaveCodeToFile && (

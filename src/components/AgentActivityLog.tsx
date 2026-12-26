@@ -135,10 +135,10 @@ export const AgentActivityLog: React.FC<AgentActivityLogProps> = ({
   const totalBatchCount = workReport?.batches?.length ?? 0;
 
   return (
-    <div className="mt-2.5 space-y-2">
+    <div className="mt-2.5 space-y-2 min-w-0 max-w-full overflow-hidden">
       {/* 1. Claude-Style Collapsible Activity Strip */}
       {hasSteps && steps && (
-        <div className="rounded-lg border border-slate-800/90 bg-[#0A101E]">
+        <div className="rounded-lg border border-slate-800/90 bg-[#0A101E] overflow-hidden max-w-full">
           <button
             type="button"
             onClick={() => setActivityExpanded((prev) => !prev)}
@@ -164,26 +164,28 @@ export const AgentActivityLog: React.FC<AgentActivityLogProps> = ({
               {steps.map((step) => (
                 <div
                   key={step.id}
-                  className="flex items-start justify-between gap-2 px-3 py-2 text-[11.5px]"
+                  className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 px-3 py-2 text-[11.5px] min-w-0"
                 >
                   <div className="flex items-start gap-2 min-w-0 flex-1">
-                    <span className="mt-0.5">{getStepIcon(step.kind)}</span>
+                    <span className="mt-0.5 shrink-0">{getStepIcon(step.kind)}</span>
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5 text-slate-200">
-                        <span className="font-medium">{step.label}</span>
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-slate-200 min-w-0">
+                        <span className="font-medium break-all [overflow-wrap:anywhere] leading-snug">
+                          {step.label}
+                        </span>
                         {step.lineRange && (
-                          <span className="font-mono text-[10.5px] text-sky-300 tabular-nums">
+                          <span className="font-mono text-[10.5px] text-sky-300 tabular-nums shrink-0">
                             ({step.lineRange})
                           </span>
                         )}
                         {step.actor && step.targetActor && (
-                          <span className="text-[11px] text-violet-300">
+                          <span className="text-[11px] text-violet-300 break-words">
                             {step.actor} → {step.targetActor}
                           </span>
                         )}
                       </div>
                       {step.detail && (
-                        <div className="text-[11px] text-slate-400 leading-snug break-words">
+                        <div className="text-[11px] text-slate-400 leading-snug break-words [overflow-wrap:anywhere]">
                           {step.detail}
                         </div>
                       )}
@@ -270,17 +272,17 @@ export const AgentActivityLog: React.FC<AgentActivityLogProps> = ({
             {(workReport.currentTask || workReport.nextTask) && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                 {workReport.currentTask && (
-                  <div className="space-y-0.5">
+                  <div className="space-y-0.5 min-w-0">
                     <div className="text-slate-500">งานที่ทำในรอบนี้</div>
-                    <div className="text-slate-200 leading-snug">
+                    <div className="text-slate-200 leading-snug break-words [overflow-wrap:anywhere]">
                       {workReport.currentTask}
                     </div>
                   </div>
                 )}
                 {workReport.nextTask && (
-                  <div className="space-y-0.5">
+                  <div className="space-y-0.5 min-w-0">
                     <div className="text-slate-500">สิ่งที่จะทำต่อ</div>
-                    <div className="text-slate-300 leading-snug">
+                    <div className="text-slate-300 leading-snug break-words [overflow-wrap:anywhere]">
                       {workReport.nextTask}
                     </div>
                   </div>
