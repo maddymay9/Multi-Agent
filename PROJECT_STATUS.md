@@ -2,7 +2,7 @@
 
 > **Purpose:** Single source of truth for code-verified phase history, confirmed decisions, version tracking, ordered upcoming phases, and critical environment constraints. Update this file at the end of every implementation turn so any new chat or post-compaction session has full context with minimal tokens.
 
-- **Current Version:** `v3.8.1` (`2026-12-25` — **Phase 11 Hotfix: Same-Document PDF & SVG Pre-Rasterization Fix, Anti-Hang PNG Exporter, Real OOXML `.docx` Generator, Explicit `.md` Downloads, Mobile Card Overflow Fix & Clean Chat Input Bar**)
+- **Current Version:** `v3.10.0` (`2026-12-26` — **Phase 1–13 Complete: GitHub Repo Studio with Dual Selectable Auth (PAT + GitHub OAuth 2.0), Repo Creation, Selective Pull, Atomic Multi-File Commit/PR, and GitHub Actions CI Handoff**)
 - **In-App Changelog & QA Guide:** `/src/data/changelog.ts` + `/src/components/UpdateLogModal.tsx` (collapsible by version, section, and QA item)
 - **Stack:** React 19 + TypeScript + Tailwind CSS v4 + Vite PWA + Express (`server.ts`, port `3000`) + Vercel Serverless (`/api/gemini/*.ts`) + Local-first `localStorage` & `IndexedDB` (`ma_studio_files_db_v1`) + Standalone Local CLI Bridge (`scripts/local-bridge.mjs`, port `8901`).
 - **Primary User Environment:** Android Chrome PWA (mobile-first ergonomics, zero-overflow popovers) + Android Termux (`127.0.0.1:8901` Direct Browser Stream to `agy` / `claude` / `codex` CLIs).
@@ -105,6 +105,28 @@
   - Added 3 built-in skills: `/visual-sketch`, `/pdf-report`, and `/file-deliverable`, plus `VISUAL_AND_DELIVERABLE_GUIDE` directives and 2 one-tap shortcuts (**`วาดภาพ SVG`** and **`สร้างไฟล์ PDF`**) inside the `+` Studio Tools Sheet.
 - **Export Studio in Fullscreen Preview & Workbench (`UIPreviewModal.tsx`, `ArtifactWorkbench.tsx`):**
   - Upgraded `UIPreviewModal` with a unified **`ส่งออกไฟล์`** dropdown (PNG Dark/Light, PDF Light/Dark, `.svg`, `.html`, Vector Print) and added PDF / PNG / `Word (.docx)` / `โหลด .md` / Vector Print actions to Workbench `...` menu and Markdown Preview header bar.
+
+### Phase 12 (`v3.9.0`) — Multi-File Combined Book Export & Visual Gallery / Media Shelf ✅
+- **Multi-File Combined Book Export Engine (`utils/bookExporter.ts`, `components/BookExportModal.tsx`):**
+  - Pick and reorder any combination of Workbench files (e.g., GDD `.md` + multiple `.svg` architecture diagrams + `.html` visual pages + code appendices) and compile them into a single publication with customizable cover title, subtitle, author/team, paper theme (`light` / `dark`), orientation (`portrait` / `landscape`), optional Cover Page, and automatic Table of Contents (`สารบัญอัตโนมัติ`).
+  - Supports **4 publication formats**:
+    1. **Combined PDF Book (`.pdf`):** Renders each chapter independently onto same-document offscreen stages (avoiding Android mobile max-canvas-height limits), computes **mathematically exact starting page numbers** for every chapter & sub-heading in the automatic TOC, and outputs paginated A4 PDF with cover, TOC, running chapter headers, and `X / Y` page footers.
+    2. **Combined Word Book (`.docx`):** Real Office Open XML ZIP via `JSZip` with Cover, TOC, page breaks between chapters, Markdown headings/tables/code, and rasterized SVG diagrams embedded as crisp PNGs (`word/media/`).
+    3. **Interactive HTML E-Book (`.html`):** Standalone self-contained HTML book with sticky sidebar TOC jump links, infinite-zoom inline `<svg>` diagrams, and native `@media print` vector PDF support.
+    4. **Combined Markdown Bundle (`.md`):** Unified Markdown compendium with auto-generated TOC and fenced SVG/code blocks.
+- **Visual Gallery / Media Shelf in Workbench (`components/VisualGalleryShelf.tsx`, `ArtifactWorkbench.tsx`, `types.ts`):**
+  - Added dedicated **`แกลเลอรี`** (`WorkbenchViewMode = 'gallery'`) tab inside the single-line Workbench view switcher (`Code | Preview | Diff | แกลเลอรี`) plus 1-click **`รวมเล่ม`** toolbar button and `...` menu entries.
+  - Responsive thumbnail card grid displaying live scaled inline SVG previews, miniature sandboxed HTML/Canvas iframe thumbnails, and editorial Markdown dossier cover cards (with extracted headings and miniature previews of embedded SVG diagrams), complete with category filters (`ภาพ & รายงาน`, `ภาพ SVG`, `HTML / UI`, `รายงาน .md`, `ทุกไฟล์`), live search, quick per-card export (`PDF`, `PNG`, `DOCX`, `.md`/`.svg`), and multi-select checkboxes feeding directly into `BookExportModal`.
+
+### Phase 13 (`v3.10.0`) — GitHub Repo Studio (Dual Auth: PAT + OAuth 2.0, Pull / Push / PR & CI Actions) ✅ *(Current)*
+- **Server-Side GitHub OAuth 2.0 & Authenticated Proxy (`/lib/githubOAuth.ts`, `/server.ts`, `/.env.example`, `/vercel.json`):**
+  - Enabled `app.set('trust proxy', 1)` in Express `server.ts` and mounted `GET /api/auth/github/status`, `GET /api/auth/github/url`, `GET ['/auth/callback', '/auth/callback/']`, `POST /api/auth/github/logout`, and `POST /api/github/proxy`.
+  - Enforces single-use CSRF `state` bound to an unpartitioned `HttpOnly; Secure; SameSite=None` `oauth_state_nonce` cookie (verified in constant time via SHA-256 + `crypto.timingSafeEqual`), bounded `globalThis` TTL stores, server-side OAuth access token storage behind `HttpOnly; Secure; SameSite=None` session cookie (never exposed to browser), strict `Origin` header CSRF checks on cookie mutations, and strict `https://api.github.com` allowlist validation on proxy paths.
+- **Unified Client GitHub Engine (`/src/utils/githubClient.ts`):**
+  - Abstracts both **Personal Access Token (PAT)** direct REST calls (works everywhere including AI Studio, Vercel, and mobile PWA) and **OAuth 2.0** server-proxied calls behind one interface.
+  - Implements UTF-8 Base64 encoding/decoding (Thai-safe), repo listing & creation (`POST /user/repos`), branch listing, recursive Git tree browsing with binary/`node_modules` guards, multi-file blob Pull, **Atomic Multi-File Commit** via Git Data API (`Blob → Tree → Commit → Ref`) with empty-repo initial-commit fallback, **Safe Branch + Pull Request creation**, and **GitHub Actions** workflow run & failed-job inspection.
+- **GitHub Repo Studio Modal & App Integration (`/src/components/GitHubStudioModal.tsx`, `Sidebar.tsx`, `ArtifactWorkbench.tsx`, `App.tsx`):**
+  - Accessible from Sidebar (`GitHub Repo Studio`) and Workbench `...` menu, featuring a top **Dual Auth Switcher** (`Personal Token (PAT)` vs `GitHub OAuth Login` with direct provider popup + `popup.closed` polling + exact `window.location.origin` `postMessage` verification), per-team saved repo/branch links, and 4 focused tabs (`Repo & สร้างใหม่`, `ดึงไฟล์ (Pull)`, `ส่งขึ้น GitHub (Push/PR)`, `CI / Actions` with 1-click error handoff to the AI team).
 
 ---
 

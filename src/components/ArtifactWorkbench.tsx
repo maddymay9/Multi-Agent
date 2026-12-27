@@ -40,6 +40,9 @@ import {
   Image as ImageIcon,
   Printer,
   Loader2,
+  LayoutGrid,
+  BookOpen,
+  FolderGit2,
 } from 'lucide-react';
 import { ProjectFile, SelectionSnippet, WorkbenchViewMode } from '../types';
 import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
@@ -70,6 +73,8 @@ import {
 import { UIPreviewFrame } from './UIPreviewFrame';
 import { UIPreviewModal } from './UIPreviewModal';
 import { CrossChatDiffModal } from './CrossChatDiffModal';
+import { BookExportModal } from './BookExportModal';
+import { VisualGalleryShelf } from './VisualGalleryShelf';
 
 export type FileScopeTarget = 'chat' | 'shared';
 
@@ -102,6 +107,7 @@ interface ArtifactWorkbenchProps {
   onSetAllContextFiles: (includeAll: boolean) => void;
   onOpenRegexTester?: () => void;
   onOpenCardStudio?: () => void;
+  onOpenGitHubStudio?: () => void;
 }
 
 function getFileIcon(filename: string) {
@@ -181,6 +187,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   onSetAllContextFiles,
   onOpenRegexTester,
   onOpenCardStudio,
+  onOpenGitHubStudio,
 }) => {
   const [scopeFilter, setScopeFilter] = useState<'all' | 'chat' | 'shared'>('all');
   const [createScope, setCreateScope] = useState<FileScopeTarget>(defaultFileScope);
@@ -242,6 +249,8 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   const [isUiPreviewModalOpen, setIsUiPreviewModalOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState<'pdf' | 'png' | 'docx' | null>(null);
   const [exportToast, setExportToast] = useState<string | null>(null);
+  const [isBookExportOpen, setIsBookExportOpen] = useState(false);
+  const [bookExportInitialIds, setBookExportInitialIds] = useState<string[] | undefined>(undefined);
 
   const [selectionState, setSelectionState] = useState<{
     snippet: SelectionSnippet;
@@ -1087,6 +1096,20 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                     </button>
                   )}
 
+                  {onOpenGitHubStudio && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFileActionsMenu(false);
+                        onOpenGitHubStudio();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 transition-colors"
+                    >
+                      <FolderGit2 className="h-3.5 w-3.5 text-sky-400" />
+                      <span>GitHub Repo Studio (Pull / Push / PR)</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
@@ -1188,6 +1211,32 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                       )}
                     </>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBookExportInitialIds(undefined);
+                      setIsBookExportOpen(true);
+                      setShowFileActionsMenu(false);
+                    }}
+                    disabled={files.length === 0}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-sky-200 hover:bg-sky-500/12 disabled:opacity-40 transition-colors"
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-sky-400" />
+                    <span>รวมเล่มหลายไฟล์ (PDF / DOCX / HTML)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeViewMode('gallery');
+                      setShowFileActionsMenu(false);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 transition-colors"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5 text-amber-400" />
+                    <span>เปิด Visual Gallery / คลังภาพ</span>
+                  </button>
 
                   <button
                     type="button"
@@ -1325,7 +1374,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
       )}
 
       {/* Strictly Single-Line Workbench Secondary Toolbar */}
-      {activeFile && (
+      {(activeFile || files.length > 0 || viewMode === 'gallery') && (
         <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0F172A]/75 px-2.5 h-10 shrink-0">
           <div className="inline-flex items-center rounded-lg border border-slate-800 bg-[#0B1120] p-0.5 shrink-0">
             <button
@@ -1364,10 +1413,37 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
               <GitCompare className="h-3.5 w-3.5" />
               <span>Diff</span>
             </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('gallery')}
+              title="Visual Gallery: ดูรูปย่อภาพ SVG, หน้าเว็บ HTML และรายงานทั้งหมด"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                viewMode === 'gallery'
+                  ? 'bg-amber-500/20 text-amber-200'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span className="hidden xs:inline sm:inline">แกลเลอรี</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {isJsonFile && (
+            {files.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBookExportInitialIds(undefined);
+                  setIsBookExportOpen(true);
+                }}
+                title="รวมหลายไฟล์ส่งออกเป็นเล่มเดียว (PDF พร้อมสารบัญ / Word .docx / HTML)"
+                className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11.5px] font-medium text-sky-300 hover:bg-sky-500/20 transition-colors whitespace-nowrap"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">รวมเล่ม</span>
+              </button>
+            )}
+            {isJsonFile && viewMode !== 'gallery' && (
               <button
                 type="button"
                 onClick={handleValidateAndFormatJson}
@@ -1379,7 +1455,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
               </button>
             )}
 
-            {hasUnsavedManualChanges && (
+            {activeFile && viewMode !== 'gallery' && hasUnsavedManualChanges && (
               <button
                 type="button"
                 onClick={() => onSaveManualVersion(activeFile.id, 'บันทึกการแก้ไขด้วยมือ')}
@@ -1391,19 +1467,21 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={handleCopyContent}
-              title="คัดลอกเนื้อหาทั้งไฟล์"
-              aria-label="คัดลอกเนื้อหาทั้งไฟล์"
-              className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
-            >
-              {copiedCode ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-            </button>
+            {activeFile && viewMode !== 'gallery' && (
+              <button
+                type="button"
+                onClick={handleCopyContent}
+                title="คัดลอกเนื้อหาทั้งไฟล์"
+                aria-label="คัดลอกเนื้อหาทั้งไฟล์"
+                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+              >
+                {copiedCode ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
 
             {/* Smart Context File Selector & Token Meter */}
             <div className="relative" ref={contextMenuRef}>
@@ -1493,6 +1571,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
             </div>
 
             {/* Version History Dropdown */}
+            {activeFile && viewMode !== 'gallery' && (
             <div className="relative" ref={versionMenuRef}>
               <button
                 type="button"
@@ -1561,6 +1640,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                 </div>
               )}
             </div>
+            )}
           </div>
         </div>
       )}
@@ -1737,7 +1817,21 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
         )}
 
         <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
-          {!activeFile ? (
+          {viewMode === 'gallery' ? (
+            <VisualGalleryShelf
+              files={displayedFiles}
+              allProjectFiles={files}
+              onOpenFile={(fileId, targetMode) => {
+                onSelectFile(fileId);
+                onChangeViewMode(targetMode);
+              }}
+              onOpenBookExport={(selectedIds) => {
+                setBookExportInitialIds(selectedIds.length > 0 ? selectedIds : undefined);
+                setIsBookExportOpen(true);
+              }}
+              onCreateNewFile={() => setIsCreatingFile(true)}
+            />
+          ) : !activeFile ? (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/60 text-slate-400 mb-3.5">
                 <FileCode2 className="h-5 w-5" />
@@ -2319,6 +2413,19 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
           onCopyFileToCurrentChat?.(sourceFileId);
         }}
         onClose={() => setCrossChatDiffSource(null)}
+      />
+      {/* Multi-File Combined Book Exporter (Phase 12) */}
+      <BookExportModal
+        isOpen={isBookExportOpen}
+        files={files}
+        initialSelectedIds={bookExportInitialIds}
+        defaultTitle={
+          activeSessionTitle && activeSessionTitle !== 'แชทหลัก'
+            ? activeSessionTitle
+            : teamName || 'Studio Compiled Dossier'
+        }
+        defaultAuthor={teamName || 'Multi-Agent AI Studio'}
+        onClose={() => setIsBookExportOpen(false)}
       />
     </section>
   );

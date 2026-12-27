@@ -9,6 +9,13 @@ import {
   handleSyncModelsPayload,
   handleTestConnectionPayload,
 } from './lib/aiProxy.js';
+import {
+  handleGithubApiProxy,
+  handleGithubAuthUrl,
+  handleGithubLogout,
+  handleGithubOAuthCallback,
+  handleGithubStatus,
+} from './lib/githubOAuth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,6 +23,8 @@ const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
   const app = express();
+  // Required behind AI Studio's TLS-terminating reverse proxy so Secure SameSite=None cookies work
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/gemini/status', (_req, res) => {
@@ -73,6 +82,13 @@ async function startServer() {
     res.status(result.status).json(result.payload);
   });
 
+  // GitHub OAuth 2.0 & Server-Side Proxy Routes
+  app.get('/api/auth/github/status', handleGithubStatus);
+  app.get('/api/auth/github/url', handleGithubAuthUrl);
+  app.get(['/auth/callback', '/auth/callback/'], handleGithubOAuthCallback);
+  app.post('/api/auth/github/logout', handleGithubLogout);
+  app.post('/api/github/proxy', handleGithubApiProxy);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -83,7 +99,7 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get(/.*/, (_req, res) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);

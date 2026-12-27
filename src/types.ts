@@ -567,7 +567,7 @@ export interface ApiUsageRecord {
   usedFallback?: boolean;
 }
 
-export type WorkbenchViewMode = 'code' | 'preview' | 'diff';
+export type WorkbenchViewMode = 'code' | 'preview' | 'diff' | 'gallery';
 
 export interface WorkspaceBackupPayload {
   schemaVersion: 2 | 3;

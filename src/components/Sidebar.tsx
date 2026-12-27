@@ -18,6 +18,7 @@ import {
   Home,
   IdCard,
   Regex,
+  FolderGit2,
 } from 'lucide-react';
 import { ApiSettings, TeamPreset } from '../types';
 import { getAgentColorInlineStyles } from '../data/presets';
@@ -46,6 +47,7 @@ interface SidebarProps {
   onOpenBundleShare: () => void;
   onOpenCardStudio: () => void;
   onOpenRegexTester: () => void;
+  onOpenGitHubStudio: () => void;
   onOpenStudioSettings: (tab?: StudioSettingsTabInput) => void;
   onOpenUpdateLog: () => void;
   onOpenHandbook: (topic?: string) => void;
@@ -72,6 +74,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenBundleShare,
   onOpenCardStudio,
   onOpenRegexTester,
+  onOpenGitHubStudio,
   onOpenStudioSettings,
   onOpenUpdateLog,
   onOpenHandbook,
@@ -251,6 +254,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="inline-flex items-center gap-2 min-w-0">
               <Regex className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
               <span className="truncate">Live Regex Tester</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenGitHubStudio}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800/55 hover:text-slate-100 transition-colors"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <FolderGit2 className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+              <span className="truncate">GitHub Repo Studio</span>
             </span>
           </button>
           <button

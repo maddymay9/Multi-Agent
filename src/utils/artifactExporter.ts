@@ -169,7 +169,7 @@ export function exportSvgFile(svgCode: string, filename = 'visual-diagram.svg'):
   downloadBlob(blob, sanitizeExportFilename(filename, 'svg'));
 }
 
-async function rasterizeSvgToPngCanvas(
+export async function rasterizeSvgToPngCanvas(
   svgCode: string,
   options: ImageExportOptions = {}
 ): Promise<{ canvas: HTMLCanvasElement; width: number; height: number }> {
@@ -270,7 +270,7 @@ export async function exportSvgToPng(
   downloadBlob(pngBlob, sanitizeExportFilename(filename, 'png'));
 }
 
-function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise<Blob>((resolve, reject) => {
     try {
       canvas.toBlob((blob) => {
@@ -508,7 +508,7 @@ export function markdownToBodyHtml(markdown: string): string {
   return htmlParts.join('\n');
 }
 
-function buildScopedDocumentCss(rootSelector: string, theme: DocumentPaperTheme): string {
+export function buildScopedDocumentCss(rootSelector: string, theme: DocumentPaperTheme): string {
   const isDark = theme === 'dark';
   return `
   ${rootSelector}, ${rootSelector} * { box-sizing: border-box; }
@@ -791,7 +791,7 @@ async function preRasterizeStageSvgs(stageEl: HTMLElement): Promise<void> {
   }
 }
 
-async function captureSameDocHtmlToCanvas(
+export async function captureSameDocHtmlToCanvas(
   htmlOrFragment: string,
   options: {
     widthPx?: number;

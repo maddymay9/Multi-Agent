@@ -117,6 +117,8 @@ import { StudioSplashScreen } from './components/StudioSplashScreen';
 import { HomeHubView, HomeStarterTemplateId } from './components/HomeHubView';
 import { SillyTavernCardModal } from './components/SillyTavernCardModal';
 import { RegexTesterModal } from './components/RegexTesterModal';
+import { GitHubStudioModal } from './components/GitHubStudioModal';
+import { GitHubPulledFile } from './utils/githubClient';
 import { OfflineIndicator, PWAUpdateToast } from './components/PWAInstallButton';
 import {
   acquireGenerationWakeLock,
@@ -288,6 +290,7 @@ export default function App() {
   );
   const [isCardStudioOpen, setIsCardStudioOpen] = useState(false);
   const [isRegexTesterOpen, setIsRegexTesterOpen] = useState(false);
+  const [isGitHubStudioOpen, setIsGitHubStudioOpen] = useState(false);
 
   // Modals
   const [isApiModalOpen, setIsApiModalOpen] = useState(false);
@@ -927,6 +930,92 @@ export default function App() {
         ),
       };
     });
+    setIsHomeHubOpen(false);
+    if (!isDesktop) setMobilePane('workbench');
+  };
+
+  const handleImportFilesFromGitHub = (
+    pulledFiles: GitHubPulledFile[],
+    scope: FileScopeTarget,
+    sourceLabel: string
+  ) => {
+    if (pulledFiles.length === 0) return;
+    const now = Date.now();
+    const targetSessionId = activeSession.id;
+    const importedIds: string[] = [];
+
+    updateWorkspace(activeTeam.id, (ws) => {
+      let nextFiles = [...ws.files];
+      pulledFiles.forEach((pf, idx) => {
+        const clean = pf.filename.trim().replace(/^\/+/, '');
+        if (!clean) return;
+        const existingIdx = nextFiles.findIndex(
+          (f) =>
+            normalizeFileKey(f.filename) === normalizeFileKey(clean) &&
+            (scope === 'shared' ? !f.sessionId : f.sessionId === targetSessionId || !f.sessionId)
+        );
+        if (existingIdx >= 0) {
+          const existing = nextFiles[existingIdx];
+          const nextVer = (existing.versions[existing.versions.length - 1]?.version || 0) + 1;
+          nextFiles[existingIdx] = {
+            ...existing,
+            content: pf.content,
+            updatedAt: now + idx,
+            versions: [
+              ...existing.versions,
+              {
+                version: nextVer,
+                content: pf.content,
+                timestamp: now + idx,
+                summary: `ดึงจาก GitHub (${sourceLabel})`,
+                author: 'GitHub',
+              },
+            ],
+          };
+          importedIds.push(existing.id);
+        } else {
+          const id = `file-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+          const created: ProjectFile = {
+            id,
+            filename: clean,
+            content: pf.content,
+            updatedAt: now + idx,
+            sessionId: scope === 'shared' ? null : targetSessionId,
+            versions: [
+              {
+                version: 1,
+                content: pf.content,
+                timestamp: now + idx,
+                summary: `ดึงจาก GitHub (${sourceLabel})`,
+                author: 'GitHub',
+              },
+            ],
+          };
+          nextFiles.push(created);
+          importedIds.push(id);
+        }
+      });
+
+      const firstId = importedIds[0] || ws.activeFileId;
+      return {
+        ...ws,
+        files: nextFiles,
+        activeFileId: firstId,
+        sessions: ws.sessions.map((s) => {
+          if (s.id !== targetSessionId) return s;
+          const nextContextIds = Array.isArray(s.contextFileIds)
+            ? Array.from(new Set([...s.contextFileIds, ...importedIds]))
+            : s.contextFileIds;
+          return {
+            ...s,
+            activeFileId: firstId,
+            contextFileIds: nextContextIds,
+          };
+        }),
+      };
+    });
+
+    setWorkbenchViewMode('code');
     setIsHomeHubOpen(false);
     if (!isDesktop) setMobilePane('workbench');
   };
@@ -4117,6 +4206,7 @@ btn.addEventListener('click', () => {
       onOpenBundleShare={() => setIsBundleModalOpen(true)}
       onOpenCardStudio={() => setIsCardStudioOpen(true)}
       onOpenRegexTester={() => setIsRegexTesterOpen(true)}
+      onOpenGitHubStudio={() => setIsGitHubStudioOpen(true)}
       onOpenStudioSettings={(tab = 'appearance') =>
         setStudioSettingsModal({ open: true, tab })
       }
@@ -4176,6 +4266,9 @@ btn.addEventListener('click', () => {
         break;
       case 'regex-tester':
         setIsRegexTesterOpen(true);
+        break;
+      case 'github-studio':
+        setIsGitHubStudioOpen(true);
         break;
       case 'workbench':
         setIsHomeHubOpen(false);
@@ -4333,6 +4426,7 @@ btn.addEventListener('click', () => {
       onSetAllContextFiles={handleSetAllContextFiles}
       onOpenRegexTester={() => setIsRegexTesterOpen(true)}
       onOpenCardStudio={() => setIsCardStudioOpen(true)}
+      onOpenGitHubStudio={() => setIsGitHubStudioOpen(true)}
     />
   );
 
@@ -4832,6 +4926,21 @@ btn.addEventListener('click', () => {
           handleSaveGeneratedStudioFile(filename, content);
         }}
         onClose={() => setIsRegexTesterOpen(false)}
+      />
+
+      <GitHubStudioModal
+        isOpen={isGitHubStudioOpen}
+        teamId={activeTeam.id}
+        teamName={activeTeam.name}
+        workbenchFiles={sessionVisibleFiles}
+        defaultFileScope={defaultFileScope}
+        onImportFiles={handleImportFilesFromGitHub}
+        onSendPromptToTeam={(promptText) => {
+          setIsHomeHubOpen(false);
+          if (!isDesktop) setMobilePane('chat');
+          executeTeamTurn({ userText: promptText });
+        }}
+        onClose={() => setIsGitHubStudioOpen(false)}
       />
 
       <HandbookModal

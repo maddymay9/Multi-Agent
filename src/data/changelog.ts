@@ -15,6 +15,7 @@ export type UpdateLogDeepLinkAction =
   | 'home-hub'
   | 'card-studio'
   | 'regex-tester'
+  | 'github-studio'
   | 'workbench'
   | 'handbook';
 
@@ -45,10 +46,77 @@ export interface PlannedPhaseItem {
   items: string[];
 }
 
-export const APP_VERSION = 'v3.8.1';
-export const APP_UPDATED_AT = '2026-12-25';
+export const APP_VERSION = 'v3.10.0';
+export const APP_UPDATED_AT = '2026-12-26';
 
 export const RELEASE_CHANGELOG: ReleaseEntry[] = [
+  {
+    version: 'v3.10.0',
+    phaseNumber: 13,
+    phaseLabel: 'Phase 13',
+    date: '2026-12-26',
+    title: 'GitHub Repo Studio (เชื่อมได้ทั้ง Personal Token & GitHub OAuth · Pull / Push / เปิด PR / CI Actions)',
+    summary:
+      'เชื่อมต่อแอปเข้ากับ GitHub Repository จริงได้ 2 แนวทางให้เลือกอิสระ (Personal Access Token ใช้งานทันทีทุกแพลตฟอร์ม หรือ GitHub OAuth 2.0 Login แบบเก็บ Token บนเซิร์ฟเวอร์) รองรับสร้าง Repo ใหม่, ดึงโค้ดจาก Repo เข้า Workbench, ส่งหลายไฟล์พร้อมกันใน Commit เดียว หรือแตก Branch + เปิด Pull Request อัตโนมัติ และส่งผล GitHub Actions CI ที่พังให้ทีม AI ช่วยแก้ในคลิกเดียว',
+    changes: [
+      'รองรับการเชื่อมต่อ GitHub 2 แนวทางในหน้าเดียว (เลือกสลับได้ตลอด): โหมด Personal Access Token (PAT) ใช้ได้ทันทีบน AI Studio / Vercel / มือถือ PWA พร้อมคู่มือสิทธิ์แบบย่อในตัว และโหมด GitHub OAuth 2.0 ("Sign in with GitHub") ที่แลก Token และส่งคำขอผ่าน Express Proxy ฝั่งเซิร์ฟเวอร์โดยไม่ส่ง Token ลงเบราว์เซอร์',
+      'เลือก & สร้าง GitHub Repository ใหม่จากในแอป: ค้นหา Repo เดิม เปลี่ยน Branch ที่ใช้งาน จดจำ Repo ประจำแต่ละทีม หรือสร้าง Repo ใหม่ (Public/Private + Auto README) ได้ทันที',
+      'ดึงไฟล์จาก GitHub เข้า Workbench (Selective Pull): เปิดดูโครงสร้างไฟล์ทั้งหมดของ Repo พร้อมตัวกรองซ่อน Binary / node_modules, ปุ่มเลือกไฟล์โค้ดหลักอัตโนมัติ, เลือกเก็บเป็นไฟล์เฉพาะแชทหรือไฟล์กลางทีม และปุ่มส่งรายชื่อไฟล์ให้ทีม AI วิเคราะห์ต่อทันที',
+      'ส่งไฟล์ขึ้น GitHub แบบ Atomic Multi-File Commit & Safe Pull Request: รวมหลายไฟล์ใน Workbench เป็น Commit เดียวผ่าน Git Data API (รองรับทั้ง Repo ว่างที่ยังไม่มี Commit แรก), เลือก Push ตรงเข้า Branch หรือแตก Branch ใหม่ + เปิด Pull Request ให้รีวิว Diff ก่อน Merge',
+      'เช็กสถานะ GitHub Actions (CI / Build) & 1-Click ส่งให้ทีม AI ช่วยแก้: ดูรายการ Workflow Run ล่าสุดพร้อมสถานะผ่าน/พัง และกดส่งสรุป Job/Step ที่พังเข้าห้องแชทให้ทีม AI ช่วยวิเคราะห์และแก้โค้ดได้ทันที',
+    ],
+    testChecklist: [
+      {
+        id: 'v310-connect-github',
+        where: 'แถบซ้าย -> GitHub Repo Studio หรือ Workbench -> เมนู "..." -> GitHub Repo Studio',
+        howToTest:
+          'ลองสลับแท็บ Personal Token (PAT) และ GitHub OAuth Login จากนั้นเชื่อมด้วย PAT (หรือ OAuth หลังตั้งค่า Secrets) แล้วเช็กว่าชื่อบัญชีและรายการ Repo โหลดขึ้นมาครบ',
+        action: 'github-studio',
+        actionLabel: 'เปิด GitHub Repo Studio',
+      },
+      {
+        id: 'v310-pull-push-pr',
+        where: 'GitHub Repo Studio -> แท็บ "ดึงไฟล์ (Pull)" และ "ส่งขึ้น GitHub (Push/PR)"',
+        howToTest:
+          'เลือก Repo -> ดึงไฟล์บางส่วนเข้า Workbench -> ให้ทีม AI แก้โค้ด -> เปิดแท็บส่งขึ้น GitHub เลือกโหมด "แตก Branch ใหม่ + เปิด Pull Request" แล้วกดส่งเพื่อเช็กลิงก์ Commit และ PR บน GitHub',
+        action: 'github-studio',
+        actionLabel: 'ทดสอบ Pull / Push / PR',
+      },
+    ],
+  },
+  {
+    version: 'v3.9.0',
+    phaseNumber: 12,
+    phaseLabel: 'Phase 12',
+    date: '2026-12-25',
+    title: 'รวมเล่มหลายไฟล์พร้อมสารบัญอัตโนมัติ (PDF / DOCX / HTML / MD) & Visual Gallery คลังภาพใน Workbench',
+    summary:
+      'เลือกหลายไฟล์ใน Workbench เช่น GDD + แผนภาพ SVG + หน้าเว็บ HTML มารวมเล่มเป็นเอกสารเดียวพร้อมหน้าปกและสารบัญคำนวณเลขหน้าจริง (รองรับทั้ง PDF, Word .docx, Interactive HTML E-Book และ Markdown) พร้อมเพิ่มแท็บ Visual Gallery / Media Shelf ดูรูปย่อภาพร่างและรายงานทั้งหมดที่ทีมเคยสร้างได้ในหน้าเดียว',
+    changes: [
+      'Multi-File Combined PDF Book Export พร้อมสารบัญคำนวณเลขหน้าจริง: เลือกและเรียงลำดับบทได้อิสระ ปรับชื่อหนังสือ คำโปรย ผู้จัดทำ โทนกระดาษขาว/มืด แนวตั้ง/แนวนอน A4 โดยระบบจัดหน้าทีละบทเพื่อไม่ให้ค้างบนมือถือ และคำนวณเลขหน้าเริ่มต้นของทุกบทใส่ในสารบัญอัตโนมัติอย่างแม่นยำ',
+      'รองรับส่งออกรวมเล่มครบ 4 ฟอร์แมต: นอกจาก PDF Book (.pdf) ยังส่งออกเป็น Word Book (.docx เปิดได้จริงใน Google Docs/Word พร้อมแบ่งหน้าและฝังภาพแผนภาพ SVG), Interactive HTML E-Book (.html ไฟล์เดียวมีแถบสารบัญคลิกข้ามบท + ภาพ SVG ซูมไม่แตก + สั่งพิมพ์ Vector PDF) และ Markdown Bundle (.md)',
+      'Visual Gallery / Media Shelf ใน Workbench: เพิ่มแท็บ "แกลเลอรี" ข้าง Code / Preview / Diff แสดงการ์ดพรีวิวรูปย่อจริงทั้งภาพ SVG, หน้าเว็บ HTML/Canvas และปกรายงาน Markdown (พร้อมหัวข้อย่อยและรูปย่อ SVG ที่ฝังด้านใน)',
+      'กรอง ค้นหา และติ๊กเลือกรวมเล่มจากแกลเลอรีได้ทันที: มีตัวกรองแยกหมวด (ภาพ & รายงาน / ภาพ SVG / HTML / รายงาน .md / ทุกไฟล์) ช่องค้นหา ปุ่มโหลดเร็วรายใบ (PDF / PNG / DOCX / .md / .svg) และช่องติ๊กเลือกหลายการ์ดเพื่อส่งเข้าหน้ารวมเล่มได้ในคลิกเดียว',
+    ],
+    testChecklist: [
+      {
+        id: 'v390-visual-gallery',
+        where: 'Workbench -> แท็บ "แกลเลอรี" (ข้าง Code / Preview / Diff)',
+        howToTest:
+          'สลับไปที่แท็บ "แกลเลอรี" ลองกดกรองตามประเภทไฟล์ (ภาพ SVG / HTML / รายงาน .md) ดูรูปย่อพรีวิวของแต่ละไฟล์ กดเปิดดูหรือกดโหลดเร็วบนการ์ด และลองติ๊กเลือกหลายไฟล์',
+        action: 'workbench',
+        actionLabel: 'เปิด Workbench & แกลเลอรี',
+      },
+      {
+        id: 'v390-book-export',
+        where: 'Workbench -> ปุ่ม "รวมเล่ม" บนแถบเครื่องมือ หรือปุ่ม "รวมเล่ม PDF / DOCX" ในแกลเลอรี',
+        howToTest:
+          'เลือกไฟล์รายงาน .md และภาพ .svg อย่างน้อย 2 ไฟล์ ลองกดเลื่อนขึ้น-ลงจัดลำดับบท ตั้งชื่อหนังสือ แล้วกดสร้าง PDF Book (.pdf), Word Book (.docx) หรือ Interactive HTML (.html) เพื่อตรวจดูหน้าปกและสารบัญอัตโนมัติ',
+        action: 'workbench',
+        actionLabel: 'เปิดหน้าต่างรวมเล่ม',
+      },
+    ],
+  },
   {
     version: 'v3.8.1',
     phaseNumber: 11,
