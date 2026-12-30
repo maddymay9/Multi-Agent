@@ -48,7 +48,7 @@ import { ProjectFile, SelectionSnippet, WorkbenchViewMode } from '../types';
 import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
 import { detectLanguage, TOKEN_CLASSES, tokenizeLine } from '../utils/syntax';
 import { estimateTextTokens, formatTokenCount } from '../utils/tokens';
-import { isLargeFile } from '../utils/largeFileEngine';
+import { isEditorVirtualFile, isLargeFile } from '../utils/largeFileEngine';
 import { downloadProjectAsZip } from '../utils/exporters';
 import {
   buildStyledDocumentHtml,
@@ -243,7 +243,24 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
-  const [forceVirtualMode, setForceVirtualMode] = useState<boolean | null>(null);
+  const [virtualEditorPref, setVirtualEditorPref] = useState<'auto' | 'on' | 'off'>(() => {
+    try {
+      const saved = window.localStorage.getItem('ma_studio_virtual_editor_mode_v1');
+      if (saved === 'on' || saved === 'off' || saved === 'auto') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'auto';
+  });
+
+  const updateVirtualEditorPref = (next: 'auto' | 'on' | 'off') => {
+    setVirtualEditorPref(next);
+    try {
+      window.localStorage.setItem('ma_studio_virtual_editor_mode_v1', next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [isCreatingFile, setIsCreatingFile] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -311,7 +328,6 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
     setSelectionState(null);
     setShowVersionMenu(false);
     setDiffBaseVersion(null);
-    setForceVirtualMode(null);
     setHunkSavedToast(false);
   }, [activeFile?.id]);
 
@@ -353,8 +369,15 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   );
 
   const activeIsLarge = Boolean(activeFile && isLargeFile(activeFile.content));
+  const activeNeedsVirtualEditor = Boolean(
+    activeFile && isEditorVirtualFile(activeFile.content)
+  );
   const useVirtualizedEditor =
-    forceVirtualMode !== null ? forceVirtualMode : activeIsLarge;
+    virtualEditorPref === 'on'
+      ? true
+      : virtualEditorPref === 'off'
+      ? false
+      : activeNeedsVirtualEditor;
 
   const isJsonFile = Boolean(
     activeFile && activeFile.filename.toLowerCase().endsWith('.json')
@@ -1073,9 +1096,10 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          setForceVirtualMode(!useVirtualizedEditor);
+                          updateVirtualEditorPref(useVirtualizedEditor ? 'off' : 'on');
                           setShowFileActionsMenu(false);
                         }}
+                        title="จำค่าไว้ถาวรแม้สลับไปหน้าแชท (ไม่กระทบการค้นหาอัจฉริยะของ AI)"
                         className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-slate-200 hover:bg-slate-800/70 transition-colors"
                       >
                         <span className="inline-flex items-center gap-2">

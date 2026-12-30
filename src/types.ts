@@ -416,6 +416,19 @@ export interface MessageMetrics {
   truncationReason?: 'timeout' | 'max_tokens' | 'unknown';
 }
 
+export interface ChatAttachmentMeta {
+  fileId: string;
+  filename: string;
+  kind: 'image' | 'pdf' | 'file';
+  mimeType?: string;
+  binarySize?: number;
+  imageWidth?: number;
+  imageHeight?: number;
+  pageCount?: number;
+  scope?: 'chat' | 'shared';
+  source?: 'upload' | 'paste' | 'drop';
+}
+
 export interface ChatMessage {
   id: string;
   senderType: 'user' | 'agent' | 'system';
@@ -437,6 +450,8 @@ export interface ChatMessage {
   proposals?: PendingFileProposal[];
   decisions?: DecisionCardData[];
   bibleUpdates?: AppliedBibleUpdate[];
+  /** Compact media attachment metadata referencing a Workbench ProjectFile by fileId */
+  attachmentMeta?: ChatAttachmentMeta;
   /** Claude-style collapsible tool/file/handoff activity log for this turn */
   activityLog?: AgentActivityStep[];
   /** Structured owner/handoff/sub-batch progress report */

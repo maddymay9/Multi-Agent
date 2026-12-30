@@ -1,8 +1,12 @@
 import { ProjectFile } from '../types';
 
-/** Threshold above which a file switches to Smart Outline + Line-Range / Agentic Read mode */
+/** Threshold above which AI switches to Smart Outline + Autonomous Search/Read mode (saves tokens) */
 export const LARGE_FILE_CHAR_THRESHOLD = 28000;
 export const LARGE_FILE_LINE_THRESHOLD = 450;
+
+/** Higher threshold above which the UI Code Editor auto-switches to Virtualized DOM mode */
+export const EDITOR_VIRTUAL_CHAR_THRESHOLD = 85000;
+export const EDITOR_VIRTUAL_LINE_THRESHOLD = 1500;
 
 export interface OutlineEntry {
   line: number;
@@ -17,6 +21,18 @@ export function isLargeFile(content: string): boolean {
     if (content.charCodeAt(i) === 10) {
       newlineCount++;
       if (newlineCount >= LARGE_FILE_LINE_THRESHOLD) return true;
+    }
+  }
+  return false;
+}
+
+export function isEditorVirtualFile(content: string): boolean {
+  if (content.length >= EDITOR_VIRTUAL_CHAR_THRESHOLD) return true;
+  let newlineCount = 0;
+  for (let i = 0; i < content.length; i++) {
+    if (content.charCodeAt(i) === 10) {
+      newlineCount++;
+      if (newlineCount >= EDITOR_VIRTUAL_LINE_THRESHOLD) return true;
     }
   }
   return false;
@@ -210,32 +226,66 @@ export interface AgentFileInspectRequest {
   query?: string;
 }
 
+function parseTagAttributes(attrString: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRegex = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRegex.exec(attrString)) !== null) {
+    attrs[m[1].toLowerCase()] = (m[2] ?? m[3] ?? '').trim();
+  }
+  return attrs;
+}
+
 export function extractAgentFileInspectRequests(rawText: string): AgentFileInspectRequest[] {
   const requests: AgentFileInspectRequest[] = [];
+  const seen = new Set<string>();
 
-  const readRegex =
-    /<read_range\s+[^>]*file="([^"]+)"[^>]*start="(\d+)"[^>]*end="(\d+)"[^>]*\/?>/gi;
+  const tagRegex = /<(read_range|search_file)\b([^>]*?)\/?>/gi;
   let m: RegExpExecArray | null;
-  while ((m = readRegex.exec(rawText)) !== null) {
-    requests.push({
-      type: 'read_range',
-      file: m[1].trim(),
-      start: Number(m[2]),
-      end: Number(m[3]),
-    });
+  while ((m = tagRegex.exec(rawText)) !== null) {
+    const tag = m[1].toLowerCase();
+    const attrs = parseTagAttributes(m[2] || '');
+    const file = attrs.file || attrs.filename || attrs.path || '';
+    if (!file) continue;
+
+    if (tag === 'read_range') {
+      const start = Number(attrs.start ?? attrs.from ?? attrs.line);
+      const end = Number(attrs.end ?? attrs.to ?? (Number.isFinite(start) ? start + 140 : NaN));
+      if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+      const key = `read:${file.toLowerCase()}:${start}:${end}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      requests.push({ type: 'read_range', file, start, end });
+    } else if (tag === 'search_file') {
+      const query = attrs.query || attrs.q || attrs.keyword || '';
+      if (!query) continue;
+      const key = `search:${file.toLowerCase()}:${query.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      requests.push({ type: 'search_file', file, query });
+    }
   }
 
-  const searchRegex =
-    /<search_file\s+[^>]*file="([^"]+)"[^>]*query="([^"]+)"[^>]*\/?>/gi;
-  while ((m = searchRegex.exec(rawText)) !== null) {
-    requests.push({
-      type: 'search_file',
-      file: m[1].trim(),
-      query: m[2].trim(),
-    });
-  }
+  return requests.slice(0, 6);
+}
 
-  return requests.slice(0, 4);
+/**
+ * Finds the end line of a Markdown section starting at `headingLine` (1-indexed),
+ * stopping right before the next heading of the same or higher level (capped at `maxLines`).
+ */
+function findMarkdownSectionEnd(lines: string[], headingLine: number, maxLines = 120): number {
+  const startIdx = headingLine - 1;
+  const headingMatch = lines[startIdx]?.match(/^(#{1,6})\s+/);
+  if (!headingMatch) return Math.min(lines.length, headingLine + 35);
+  const level = headingMatch[1].length;
+  const hardLimit = Math.min(lines.length, headingLine + maxLines - 1);
+  for (let i = startIdx + 1; i < hardLimit; i++) {
+    const nextHeading = lines[i].match(/^(#{1,6})\s+/);
+    if (nextHeading && nextHeading[1].length <= level) {
+      return i; // 1-indexed line right before the next heading
+    }
+  }
+  return hardLimit;
 }
 
 export function fulfillAgentFileInspectRequests(
@@ -245,11 +295,15 @@ export function fulfillAgentFileInspectRequests(
   const chunks: string[] = [];
 
   for (const req of requests) {
-    const target = files.find(
-      (f) =>
-        f.filename.toLowerCase() === req.file.toLowerCase() ||
-        f.filename.toLowerCase().endsWith(`/${req.file.toLowerCase()}`)
-    );
+    const normalizedReq = req.file.toLowerCase();
+    const target =
+      files.find(
+        (f) =>
+          f.filename.toLowerCase() === normalizedReq ||
+          f.filename.toLowerCase().endsWith(`/${normalizedReq}`)
+      ) ||
+      files.find((f) => f.filename.toLowerCase().includes(normalizedReq));
+
     if (!target) {
       chunks.push(`[ไม่พบไฟล์ "${req.file}" ใน Workbench]`);
       continue;
@@ -261,20 +315,45 @@ export function fulfillAgentFileInspectRequests(
         `--- READ_RANGE: ${target.filename} (L${sliced.start}–L${sliced.end} of ${sliced.totalLines}) ---\n${sliced.numberedText}`
       );
     } else if (req.type === 'search_file' && req.query) {
-      const hits = searchInFile(target.content, req.query, false, 20);
+      const hits = searchInFile(target.content, req.query, false, 25);
       if (hits.length === 0) {
         chunks.push(`--- SEARCH_FILE: ${target.filename} query="${req.query}" -> ไม่พบผลลัพธ์ ---`);
       } else {
+        const lines = target.content.split('\n');
         const hitLines = hits.map((h) => `  L${h.line}: ${h.preview}`).join('\n');
-        // Also attach ±15 lines around first match for instant context
-        const firstCtx = sliceFileLines(
-          target.content,
-          Math.max(1, hits[0].line - 15),
-          hits[0].line + 25,
-          45
+
+        // Prioritize Markdown heading hits & body hits (skip short TOC lines near the top if body hits exist)
+        const headingHits = hits.filter((h) => /^#{1,6}\s+/.test(lines[h.line - 1] || ''));
+        const bodyHits = hits.filter(
+          (h) => h.line > 40 && !/^\s*\d+\.\s+/.test(lines[h.line - 1] || '')
         );
+        const prioritized = [
+          ...headingHits,
+          ...bodyHits,
+          ...hits,
+        ];
+
+        const excerpts: string[] = [];
+        const coveredRanges: Array<{ start: number; end: number }> = [];
+
+        for (const h of prioritized) {
+          if (excerpts.length >= 3) break;
+          if (coveredRanges.some((r) => h.line >= r.start && h.line <= r.end)) continue;
+
+          const isHeading = /^#{1,6}\s+/.test(lines[h.line - 1] || '');
+          const start = isHeading ? h.line : Math.max(1, h.line - 12);
+          const end = isHeading
+            ? findMarkdownSectionEnd(lines, h.line, 110)
+            : Math.min(lines.length, h.line + 24);
+          const sliced = sliceFileLines(target.content, start, end, 110);
+          coveredRanges.push({ start: sliced.start, end: sliced.end });
+          excerpts.push(
+            `ช่วงบริบท (L${sliced.start}–L${sliced.end}):\n${sliced.numberedText}`
+          );
+        }
+
         chunks.push(
-          `--- SEARCH_FILE: ${target.filename} query="${req.query}" (พบ ${hits.length} จุด) ---\n${hitLines}\n\nบริบทรอบจุดแรก (L${firstCtx.start}–L${firstCtx.end}):\n${firstCtx.numberedText}`
+          `--- SEARCH_FILE: ${target.filename} query="${req.query}" (พบ ${hits.length} จุด) ---\n${hitLines}\n\n${excerpts.join('\n\n')}`
         );
       }
     }

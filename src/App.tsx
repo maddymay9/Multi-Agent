@@ -2049,7 +2049,8 @@ btn.addEventListener('click', () => {
   const handleUploadFile = async (
     file: File,
     announceInChat = false,
-    scope: FileScopeTarget = 'chat'
+    scope: FileScopeTarget = 'chat',
+    source: 'upload' | 'paste' | 'drop' = 'upload'
   ) => {
     const targetTeamId = activeTeam.id;
     const targetSessionId = activeSession.id;
@@ -2145,15 +2146,39 @@ btn.addEventListener('click', () => {
         const nextSessionContext = Array.isArray(s.contextFileIds)
           ? Array.from(new Set([...s.contextFileIds, focusId]))
           : s.contextFileIds;
+        const attachmentKind: 'image' | 'pdf' | 'file' =
+          processed.mimeType === 'application/pdf'
+            ? 'pdf'
+            : processed.mimeType?.startsWith('image/') && processed.mimeType !== 'image/svg+xml'
+            ? 'image'
+            : 'file';
+        const sourcePrefix =
+          source === 'paste'
+            ? 'วางจากคลิปบอร์ด'
+            : source === 'drop'
+            ? 'ลากวางไฟล์'
+            : 'แนบไฟล์';
         const nextMessages = announceInChat
           ? [
               ...s.messages,
               {
-                id: `sys-upload-${now}`,
+                id: `sys-upload-${now}-${Math.random().toString(36).slice(2, 5)}`,
                 senderType: 'system' as const,
                 speaker: 'Studio',
-                content: `แนบไฟล์ "${file.name}" (${scope === 'shared' ? 'กลางทีม' : 'เฉพาะแชทนี้'}) เรียบร้อยแล้ว — ${processed.summaryText}`,
+                content: `${sourcePrefix} "${file.name}" (${scope === 'shared' ? 'กลางทีม' : 'เฉพาะแชทนี้'}) เรียบร้อยแล้ว — ${processed.summaryText}`,
                 timestamp: now,
+                attachmentMeta: {
+                  fileId: focusId,
+                  filename: file.name,
+                  kind: attachmentKind,
+                  mimeType: processed.mimeType,
+                  binarySize: processed.binarySize,
+                  imageWidth: processed.imageWidth,
+                  imageHeight: processed.imageHeight,
+                  pageCount: processed.pageCount,
+                  scope,
+                  source,
+                },
               },
             ]
           : s.messages;
@@ -4387,7 +4412,7 @@ btn.addEventListener('click', () => {
       onStopPipeline={handleStopPipeline}
       onCancelGeneration={handleCancelGeneration}
       onToggleMemberMute={handleToggleMemberMute}
-      onUploadProjectFile={(file) => handleUploadFile(file, true, defaultFileScope)}
+      onUploadProjectFile={(file, source) => handleUploadFile(file, true, defaultFileScope, source || 'upload')}
       onOpenFile={handleOpenFileByName}
       onSaveCodeBlockToFile={handleSaveCodeBlockToFile}
       onPickElementToChat={handleSendSelectionToChat}

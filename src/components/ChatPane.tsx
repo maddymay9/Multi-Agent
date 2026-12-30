@@ -124,6 +124,13 @@ import {
   exportSvgToPng,
   exportToDocx,
 } from '../utils/artifactExporter';
+import { BinaryMediaPreview } from './BinaryMediaPreview';
+import {
+  formatFileSize,
+  isBinaryImageProjectFile,
+  isLegacyCorruptedBinaryFile,
+  isPdfProjectFile,
+} from '../utils/binaryFileProcessor';
 
 interface ChatPaneProps {
   team: TeamPreset;
@@ -195,7 +202,7 @@ interface ChatPaneProps {
   onStopPipeline: () => void;
   onCancelGeneration: () => void;
   onToggleMemberMute: (memberId: string) => void;
-  onUploadProjectFile: (file: File) => void;
+  onUploadProjectFile: (file: File, source?: 'upload' | 'paste' | 'drop') => void;
   onOpenFile: (filename: string, openDiff?: boolean, fileId?: string) => void;
   onSaveCodeBlockToFile: (code: string, lang: string) => void;
   onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
@@ -836,12 +843,37 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   }, [uiPrefs.defaultPodcastAutoRead]);
 
+  const [expandedMediaFileId, setExpandedMediaFileId] = useState<string | null>(null);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const [isComposerDragOver, setIsComposerDragOver] = useState(false);
+  const pasteNoticeTimerRef = useRef<number | null>(null);
+
+  const expandedMediaFile = useMemo(
+    () =>
+      expandedMediaFileId
+        ? existingFiles.find((f) => f.id === expandedMediaFileId) || null
+        : null,
+    [expandedMediaFileId, existingFiles]
+  );
+
+  useEffect(() => {
+    if (!expandedMediaFile) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpandedMediaFileId(null);
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [expandedMediaFile]);
+
   useEffect(() => {
     const unsub = podcastVoicePlayer.subscribe(setPodcastSnap);
     return () => {
       unsub();
       recognizerRef.current?.stop();
       podcastVoicePlayer.stop();
+      if (pasteNoticeTimerRef.current !== null) {
+        window.clearTimeout(pasteNoticeTimerRef.current);
+      }
     };
   }, []);
 
@@ -1275,12 +1307,123 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   };
 
-  const handleFilePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      onUploadProjectFile(file);
+  const flashPasteNotice = (text: string) => {
+    setPasteNotice(text);
+    if (pasteNoticeTimerRef.current !== null) {
+      window.clearTimeout(pasteNoticeTimerRef.current);
     }
+    pasteNoticeTimerRef.current = window.setTimeout(() => {
+      setPasteNotice(null);
+      pasteNoticeTimerRef.current = null;
+    }, 2600);
+  };
+
+  const createNamedClipboardFile = (rawFile: File, idx: number): File => {
+    const existingName = (rawFile.name || '').trim();
+    const isGenericName =
+      !existingName ||
+      /^(image|blob|clipboard|pasted)(\.[a-z0-9]+)?$/i.test(existingName);
+    if (!isGenericName) return rawFile;
+
+    const mime = rawFile.type || 'image/png';
+    const ext =
+      mime === 'image/jpeg'
+        ? 'jpg'
+        : mime === 'image/webp'
+        ? 'webp'
+        : mime === 'image/gif'
+        ? 'gif'
+        : mime === 'application/pdf'
+        ? 'pdf'
+        : 'png';
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(
+      d.getHours()
+    )}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    const suffix = idx > 0 ? `-${idx + 1}` : '';
+    const prefix = ext === 'pdf' ? 'pasted-doc' : 'pasted-image';
+    return new File([rawFile], `${prefix}-${stamp}${suffix}.${ext}`, {
+      type: mime,
+      lastModified: Date.now(),
+    });
+  };
+
+  const handleFilePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files || []);
+    picked.forEach((file) => onUploadProjectFile(file, 'upload'));
     e.target.value = '';
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (isGenerating || autoDebate.active) return;
+    const dt = e.clipboardData;
+    if (!dt) return;
+
+    const pastedFiles: File[] = [];
+    const seenKeys = new Set<string>();
+
+    if (dt.items && dt.items.length > 0) {
+      for (let i = 0; i < dt.items.length; i += 1) {
+        const item = dt.items[i];
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) {
+            const key = `${f.name}-${f.size}-${f.type}-${i}`;
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              pastedFiles.push(f);
+            }
+          }
+        }
+      }
+    } else if (dt.files && dt.files.length > 0) {
+      for (let i = 0; i < dt.files.length; i += 1) {
+        pastedFiles.push(dt.files[i]);
+      }
+    }
+
+    if (pastedFiles.length === 0) return;
+
+    const plainText = dt.getData('text/plain');
+    if (!plainText || !plainText.trim()) {
+      e.preventDefault();
+    }
+
+    const namedFiles = pastedFiles.map((f, idx) => createNamedClipboardFile(f, idx));
+    namedFiles.forEach((file) => onUploadProjectFile(file, 'paste'));
+    flashPasteNotice(
+      namedFiles.length === 1
+        ? `วางจากคลิปบอร์ดแล้ว: ${namedFiles[0].name}`
+        : `วาง ${namedFiles.length} ไฟล์จากคลิปบอร์ดแล้ว`
+    );
+  };
+
+  const handleComposerDragOver = (e: React.DragEvent<HTMLFormElement>) => {
+    if (isGenerating || autoDebate.active) return;
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      if (!isComposerDragOver) setIsComposerDragOver(true);
+    }
+  };
+
+  const handleComposerDragLeave = (e: React.DragEvent<HTMLFormElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setIsComposerDragOver(false);
+  };
+
+  const handleComposerDrop = (e: React.DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setIsComposerDragOver(false);
+    if (isGenerating || autoDebate.active) return;
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    if (dropped.length === 0) return;
+    dropped.forEach((file) => onUploadProjectFile(file, 'drop'));
+    flashPasteNotice(
+      dropped.length === 1
+        ? `แนบไฟล์แล้ว: ${dropped[0].name}`
+        : `แนบ ${dropped.length} ไฟล์เรียบร้อยแล้ว`
+    );
   };
 
   const triggerPin = (msg: ChatMessage) => {
@@ -2830,6 +2973,190 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         ) : (
           messages.map((msg, idx) => {
             if (msg.senderType === 'system') {
+              const meta = msg.attachmentMeta;
+              const matchedLegacyFilename = !meta
+                ? msg.content.match(/^(?:แนบไฟล์|วางจากคลิปบอร์ด|ลากวางไฟล์)\s+"([^"]+)"/)?.[1]
+                : undefined;
+              const linkedFile = meta
+                ? existingFiles.find((f) => f.id === meta.fileId) ||
+                  existingFiles.find((f) => f.filename === meta.filename)
+                : matchedLegacyFilename
+                ? existingFiles.find((f) => f.filename === matchedLegacyFilename)
+                : undefined;
+              const isMediaCard = Boolean(
+                (meta && (meta.kind === 'image' || meta.kind === 'pdf')) ||
+                  (linkedFile &&
+                    (isBinaryImageProjectFile(linkedFile) ||
+                      isPdfProjectFile(linkedFile) ||
+                      isLegacyCorruptedBinaryFile(linkedFile)))
+              );
+
+              if (isMediaCard) {
+                const displayFilename =
+                  linkedFile?.filename || meta?.filename || matchedLegacyFilename || 'ไฟล์แนบ';
+                const isPdf =
+                  meta?.kind === 'pdf' || (linkedFile ? isPdfProjectFile(linkedFile) : false);
+                const isImage =
+                  !isPdf &&
+                  (meta?.kind === 'image' ||
+                    (linkedFile ? isBinaryImageProjectFile(linkedFile) : false));
+                const isLegacy = linkedFile ? isLegacyCorruptedBinaryFile(linkedFile) : false;
+                const thumbSrc = isImage
+                  ? linkedFile?.binaryDataUrl || linkedFile?.previewThumbnailUrl
+                  : isPdf
+                  ? linkedFile?.previewThumbnailUrl
+                  : undefined;
+                const fileExt =
+                  displayFilename.split('.').pop()?.toUpperCase() || (isPdf ? 'PDF' : 'IMG');
+                const sizeVal = linkedFile?.binarySize ?? meta?.binarySize;
+                const imgW = linkedFile?.imageWidth ?? meta?.imageWidth;
+                const imgH = linkedFile?.imageHeight ?? meta?.imageHeight;
+                const pages = linkedFile?.pageCount ?? meta?.pageCount;
+                const sourceLabel =
+                  meta?.source === 'paste'
+                    ? 'วางจากคลิปบอร์ด'
+                    : meta?.source === 'drop'
+                    ? 'ลากวาง'
+                    : meta?.scope === 'shared'
+                    ? 'กลางทีม'
+                    : 'เฉพาะแชทนี้';
+
+                return (
+                  <div
+                    key={msg.id}
+                    data-msg-id={msg.id}
+                    className="group animate-message-enter flex items-center gap-3 rounded-xl border border-slate-800/90 bg-[#0C1324]/90 p-2.5 text-xs min-w-0 max-w-full overflow-hidden"
+                  >
+                    {/* Clickable Compact Thumbnail */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (linkedFile) {
+                          setExpandedMediaFileId(linkedFile.id);
+                        } else {
+                          onOpenFile(displayFilename, false, meta?.fileId);
+                        }
+                      }}
+                      title="คลิกเพื่อขยายดูภาพ/เอกสารเต็มจอ"
+                      aria-label={`ขยายดู ${displayFilename}`}
+                      className="relative h-16 w-16 sm:h-[72px] sm:w-[72px] shrink-0 overflow-hidden rounded-lg border border-slate-700/80 bg-[#070B16] hover:border-sky-400/70 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                    >
+                      {thumbSrc ? (
+                        <img
+                          src={thumbSrc}
+                          alt={displayFilename}
+                          referrerPolicy="no-referrer"
+                          className={
+                            isPdf
+                              ? 'h-full w-full object-contain bg-white p-0.5'
+                              : 'h-full w-full object-cover'
+                          }
+                        />
+                      ) : (
+                        <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-slate-400">
+                          {isPdf ? (
+                            <FileText className="h-5 w-5 text-rose-400" />
+                          ) : (
+                            <ImageIcon className="h-5 w-5 text-amber-400" />
+                          )}
+                          <span className="font-mono text-[9.5px] text-slate-500">{fileExt}</span>
+                        </div>
+                      )}
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-1 bottom-1 flex h-5 w-5 items-center justify-center rounded bg-slate-950/75 text-slate-200 opacity-85 group-hover:opacity-100"
+                      >
+                        <Maximize2 className="h-3 w-3" />
+                      </span>
+                    </button>
+
+                    {/* Clean Unboxed File Metadata & Actions */}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (linkedFile) {
+                            setExpandedMediaFileId(linkedFile.id);
+                          } else {
+                            onOpenFile(displayFilename, false, meta?.fileId);
+                          }
+                        }}
+                        className="block max-w-full text-left text-xs font-semibold text-slate-100 hover:text-sky-300 truncate transition-colors cursor-pointer"
+                      >
+                        {displayFilename}
+                      </button>
+
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-400 font-mono tabular-nums">
+                        <span className={isPdf ? 'text-rose-300' : 'text-amber-300'}>
+                          {isPdf ? 'PDF' : fileExt}
+                        </span>
+                        {isImage && imgW && imgH && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {imgW}×{imgH}
+                            </span>
+                          </>
+                        )}
+                        {isPdf && pages && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{pages} หน้า</span>
+                          </>
+                        )}
+                        {typeof sizeVal === 'number' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatFileSize(sizeVal)}</span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="font-sans text-slate-400">{sourceLabel}</span>
+                        {!isLegacy && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-sans text-emerald-300/90">
+                              {isPdf ? 'ทีม AI อ่านได้' : 'ทีม AI มองเห็นได้'}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {linkedFile && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedMediaFileId(linkedFile.id)}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/12 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <Maximize2 className="h-3 w-3" />
+                            <span>ขยายดู</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onOpenFile(displayFilename, false, linkedFile?.id || meta?.fileId)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-800/70 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-600 hover:text-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span>เปิดในไฟล์</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onDeleteMessage(msg.id)}
+                      title="ลบข้อความนี้"
+                      aria-label="ลบข้อความนี้"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 opacity-70 lg:opacity-0 lg:group-hover:opacity-100 hover:bg-slate-800 hover:text-rose-400 shrink-0 transition-opacity cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              }
+
               return (
                 <div
                   key={msg.id}
@@ -3118,6 +3445,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept=".txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.mmd,.csv,.xml,.yaml,.yml,.svg,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,image/*,application/pdf"
           onChange={handleFilePicked}
           className="hidden"
@@ -3685,16 +4013,48 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           )}
 
+          {/* Clipboard Paste / Drop Instant Feedback Strip */}
+          {(pasteNotice || isComposerDragOver) && (
+            <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/12 px-3 py-1.5 text-[11.5px] text-sky-200">
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <ImageIcon className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                <span className="truncate">
+                  {isComposerDragOver
+                    ? 'ปล่อยไฟล์ภาพหรือเอกสาร PDF ตรงนี้เพื่อแนบเข้าแชททันที'
+                    : pasteNotice}
+                </span>
+              </span>
+              {pasteNotice && !isComposerDragOver && (
+                <button
+                  type="button"
+                  onClick={() => setPasteNotice(null)}
+                  aria-label="ปิดการแจ้งเตือน"
+                  className="text-sky-300/70 hover:text-sky-100 shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Unified Rounded Composer Dock */}
           <form
             onSubmit={handleSubmit}
-            className="rounded-2xl border border-slate-700/80 bg-[#0B1120] focus-within:border-sky-500/70 transition-colors"
+            onDragOver={handleComposerDragOver}
+            onDragLeave={handleComposerDragLeave}
+            onDrop={handleComposerDrop}
+            className={`rounded-2xl border bg-[#0B1120] transition-colors ${
+              isComposerDragOver
+                ? 'border-sky-400 ring-2 ring-sky-500/35'
+                : 'border-slate-700/80 focus-within:border-sky-500/70'
+            }`}
           >
             <textarea
               ref={textareaRef}
               rows={1}
               value={input}
               onChange={handleInputChange}
+              onPaste={handleComposerPaste}
               onClick={(e) =>
                 updateTriggersFromCursor(
                   e.currentTarget.value,
@@ -3721,7 +4081,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   ? `พิมพ์แทรกกลางวงได้เลย (@${team.members[0]?.name || 'สมาชิก'})...`
                   : activeCount === 0
                   ? 'เปิดเสียงสมาชิกอย่างน้อย 1 คนด้านบนก่อนพิมพ์...'
-                  : 'พิมพ์คุย, @ชื่อสมาชิก หรือ /สกิล...'
+                  : 'พิมพ์คุย, @ชื่อสมาชิก, /สกิล หรือวางภาพ (Ctrl+V)...'
               }
               className="block w-full min-h-[40px] max-h-[150px] overflow-y-auto bg-transparent px-3.5 pt-2.5 pb-1 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 focus:outline-none resize-none disabled:opacity-50"
             />
@@ -3997,7 +4357,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <div className="hidden sm:flex mt-1.5 items-center justify-between gap-2 px-1 text-[10.5px] text-slate-500">
             <span className="inline-flex items-center gap-1 truncate">
               <CornerDownLeft className="h-3 w-3 shrink-0" />
-              <span>@ เรียกชื่อ · / เปิดสกิล · Ctrl+Enter ส่ง</span>
+              <span>@ เรียกชื่อ · / เปิดสกิล · Ctrl+V วางภาพ · Ctrl+Enter ส่ง</span>
             </span>
             <button
               type="button"
@@ -4017,6 +4377,70 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Fullscreen Media Lightbox Modal for Chat Image / PDF Thumbnails */}
+      {expandedMediaFile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`พรีวิว ${expandedMediaFile.filename}`}
+          onClick={() => setExpandedMediaFileId(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-2 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-[#080D1A] shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-[#0D1424] px-3.5 py-2.5 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                {isPdfProjectFile(expandedMediaFile) ? (
+                  <FileText className="h-4 w-4 text-rose-400 shrink-0" />
+                ) : (
+                  <ImageIcon className="h-4 w-4 text-amber-400 shrink-0" />
+                )}
+                <span className="text-xs font-semibold text-slate-100 truncate">
+                  {expandedMediaFile.filename}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = expandedMediaFile;
+                    setExpandedMediaFileId(null);
+                    onOpenFile(target.filename, false, target.id);
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 text-xs font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-200 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>เปิดใน Workbench</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandedMediaFileId(null)}
+                  aria-label="ปิดหน้าต่างพรีวิว"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+              <BinaryMediaPreview
+                file={expandedMediaFile}
+                onRequestReupload={() => {
+                  setExpandedMediaFileId(null);
+                  fileInputRef.current?.click();
+                }}
+                onSendSelectionToChat={(snippet, instruction) => {
+                  setExpandedMediaFileId(null);
+                  onPickElementToChat?.(snippet, instruction);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

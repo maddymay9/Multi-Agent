@@ -683,6 +683,7 @@ function buildSharedContextPrompt(params: {
   customDirective?: string;
   debateRoundInfo?: { current: number; total: number };
   extraInspectContext?: string;
+  allowMoreInspect?: boolean;
   xmlSpeakerReminder?: string[];
 }): { promptText: string; hasLargeFiles: boolean } {
   const {
@@ -699,6 +700,7 @@ function buildSharedContextPrompt(params: {
     customDirective,
     debateRoundInfo,
     extraInspectContext,
+    allowMoreInspect,
     xmlSpeakerReminder,
   } = params;
 
@@ -762,7 +764,11 @@ ${activeBible
     : '';
 
   const inspectSection = extraInspectContext
-    ? `\n\n=== ผลการดึงช่วงบรรทัด/ค้นหาจากไฟล์ขนาดใหญ่ที่ทีมร้องขอ ===\n${extraInspectContext}\n(ใช้ข้อมูลด้านบนตอบคำถามและเสนอแผน/Patch ให้แม่นยำ ไม่ต้องส่ง <read_range> หรือ <search_file> ซ้ำอีก)`
+    ? `\n\n=== ผลการดึงช่วงบรรทัด/ค้นหาจากไฟล์ขนาดใหญ่ที่ทีมร้องขอ ===\n${extraInspectContext}\n${
+        allowMoreInspect
+          ? '(ใช้ข้อมูลด้านบนตอบคำถามหรือเสนอแผน/Patch ได้เลย หากยังต้องการเจาะอ่านช่วงบรรทัดเฉพาะจุดเพิ่มเติมอีก 1 ครั้ง สามารถส่ง <read_range> หรือ <search_file> เพิ่มได้)'
+          : '(ใช้ข้อมูลด้านบนตอบคำถามและเสนอแผน/Patch ให้แม่นยำ ไม่ต้องส่ง <read_range> หรือ <search_file> ซ้ำอีก)'
+      }`
     : '';
 
   let directive = '';
@@ -2004,14 +2010,44 @@ export async function runTeamStreamTurn(
     let streamRes = await runXmlPass(built.promptText);
     const activityLog: AgentActivityStep[] = [];
 
-    // 2-Pass Agentic Large-File Read/Search Loop
+    // Multi-Hop Agentic Large-File Search & Read Loop (up to 2 autonomous hops like Claude Code)
     if (built.hasLargeFiles && !signal?.aborted) {
-      const inspectReqs = extractAgentFileInspectRequests(streamRes.text);
-      if (inspectReqs.length > 0) {
-        inspectReqs.forEach((req, idx) => {
+      const MAX_INSPECT_HOPS = 2;
+      const executedKeys = new Set<string>();
+      const accumulatedInspectChunks: string[] = [];
+
+      for (let hop = 0; hop < MAX_INSPECT_HOPS && !signal?.aborted; hop += 1) {
+        const rawReqs = extractAgentFileInspectRequests(streamRes.text);
+        const freshReqs = rawReqs.filter((req) => {
+          const key =
+            req.type === 'read_range'
+              ? `read:${req.file.toLowerCase()}:${req.start}:${req.end}`
+              : `search:${req.file.toLowerCase()}:${(req.query || '').toLowerCase()}`;
+          if (executedKeys.has(key)) return false;
+          executedKeys.add(key);
+          return true;
+        });
+
+        if (freshReqs.length === 0) break;
+
+        // Show live Claude-style inspecting status while fetching excerpts locally
+        const firstReq = freshReqs[0];
+        onProgress({
+          messages: [],
+          activeSpeaker: {
+            speaker: fallbackSpeaker.speaker,
+            role:
+              firstReq.type === 'search_file'
+                ? `กำลังค้นหา "${firstReq.query}" ใน ${firstReq.file}...`
+                : `กำลังอ่าน ${firstReq.file} (L${firstReq.start}–L${firstReq.end})...`,
+            modelUsed: cleanDefaultModel,
+          },
+        });
+
+        freshReqs.forEach((req, idx) => {
           if (req.type === 'read_range') {
             activityLog.push({
-              id: `act-read-${Date.now()}-${idx}`,
+              id: `act-read-${Date.now()}-${hop}-${idx}`,
               kind: 'read_file',
               label: `อ่านไฟล์ ${req.file}`,
               filename: req.file,
@@ -2027,7 +2063,7 @@ export async function runTeamStreamTurn(
             });
           } else {
             activityLog.push({
-              id: `act-search-${Date.now()}-${idx}`,
+              id: `act-search-${Date.now()}-${hop}-${idx}`,
               kind: 'search_file',
               label: `ค้นหาใน ${req.file}`,
               filename: req.file,
@@ -2036,25 +2072,29 @@ export async function runTeamStreamTurn(
             });
           }
         });
-        const fulfilled = fulfillAgentFileInspectRequests(inspectReqs, files);
-        if (fulfilled) {
-          const pass2Built = buildSharedContextPrompt({
-            history,
-            compactedMemory,
-            compactedUpToCount,
-            files,
-            bible,
-            userPrompt,
-            snippet,
-            replyTo,
-            isContinueDebate,
-            customDirective,
-            debateRoundInfo,
-            extraInspectContext: fulfilled,
-            xmlSpeakerReminder: xmlSpeakerNames,
-          });
-          streamRes = await runXmlPass(pass2Built.promptText);
-        }
+
+        const fulfilled = fulfillAgentFileInspectRequests(freshReqs, files);
+        if (!fulfilled) break;
+        accumulatedInspectChunks.push(fulfilled);
+
+        const isLastHop = hop >= MAX_INSPECT_HOPS - 1;
+        const nextPassBuilt = buildSharedContextPrompt({
+          history,
+          compactedMemory,
+          compactedUpToCount,
+          files,
+          bible,
+          userPrompt,
+          snippet,
+          replyTo,
+          isContinueDebate,
+          customDirective,
+          debateRoundInfo,
+          extraInspectContext: accumulatedInspectChunks.join('\n\n'),
+          allowMoreInspect: !isLastHop,
+          xmlSpeakerReminder: xmlSpeakerNames,
+        });
+        streamRes = await runXmlPass(nextPassBuilt.promptText);
       }
     }
 
