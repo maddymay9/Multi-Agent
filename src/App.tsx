@@ -119,6 +119,7 @@ import { SillyTavernCardModal } from './components/SillyTavernCardModal';
 import { RegexTesterModal } from './components/RegexTesterModal';
 import { GitHubStudioModal } from './components/GitHubStudioModal';
 import { GitHubPulledFile } from './utils/githubClient';
+import { processUploadedFile } from './utils/binaryFileProcessor';
 import { OfflineIndicator, PWAUpdateToast } from './components/PWAInstallButton';
 import {
   acquireGenerationWakeLock,
@@ -2045,110 +2046,137 @@ btn.addEventListener('click', () => {
     });
   };
 
-  const handleUploadFile = (
+  const handleUploadFile = async (
     file: File,
     announceInChat = false,
     scope: FileScopeTarget = 'chat'
   ) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const content = typeof reader.result === 'string' ? reader.result : '';
-      const now = Date.now();
-      const targetTeamId = activeTeam.id;
-      const targetSessionId = activeSession.id;
-      const desiredSessionId = scope === 'shared' ? null : targetSessionId;
+    const targetTeamId = activeTeam.id;
+    const targetSessionId = activeSession.id;
+    const desiredSessionId = scope === 'shared' ? null : targetSessionId;
 
-      updateWorkspace(targetTeamId, (ws) => {
-        // Match existing file ONLY within the same scope so other chats' files are never overwritten
-        const existing = ws.files.find(
-          (f) =>
-            (scope === 'shared' ? !f.sessionId : f.sessionId === targetSessionId) &&
-            normalizeFileKey(f.filename) === normalizeFileKey(file.name)
-        );
-        let nextFiles: ProjectFile[];
-        let focusId: string;
+    let processed;
+    try {
+      processed = await processUploadedFile(file);
+    } catch {
+      const fallbackText = await file.text().catch(() => '');
+      processed = {
+        content: fallbackText,
+        summaryText: `${fallbackText.length.toLocaleString()} ตัวอักษร`,
+      };
+    }
 
-        if (existing) {
-          const nextVer =
-            existing.versions.length > 0
-              ? existing.versions[existing.versions.length - 1].version + 1
-              : 1;
-          focusId = existing.id;
-          nextFiles = ws.files.map((f) =>
-            f.id === existing.id
-              ? {
-                  ...f,
-                  content,
-                  updatedAt: now,
-                  versions: [
-                    ...f.versions,
-                    {
-                      version: nextVer,
-                      content,
-                      timestamp: now,
-                      summary: `อัปโหลดไฟล์ทับ (${file.name})`,
-                      author: 'User Upload',
-                    },
-                  ],
-                }
-              : f
-          );
-        } else {
-          const created: ProjectFile = {
-            id: `file-${now}-${Math.random().toString(36).slice(2, 6)}`,
-            filename: file.name,
-            content,
-            updatedAt: now,
-            sessionId: desiredSessionId,
-            versions: [
-              {
-                version: 1,
+    const content = processed.content;
+    const now = Date.now();
+    const isMediaAttachment = Boolean(processed.binaryDataUrl);
+
+    updateWorkspace(targetTeamId, (ws) => {
+      // Match existing file ONLY within the same scope so other chats' files are never overwritten
+      const existing = ws.files.find(
+        (f) =>
+          (scope === 'shared' ? !f.sessionId : f.sessionId === targetSessionId) &&
+          normalizeFileKey(f.filename) === normalizeFileKey(file.name)
+      );
+      let nextFiles: ProjectFile[];
+      let focusId: string;
+
+      if (existing) {
+        const nextVer =
+          existing.versions.length > 0
+            ? existing.versions[existing.versions.length - 1].version + 1
+            : 1;
+        focusId = existing.id;
+        nextFiles = ws.files.map((f) =>
+          f.id === existing.id
+            ? {
+                ...f,
                 content,
+                updatedAt: now,
+                mimeType: processed.mimeType,
+                binaryDataUrl: processed.binaryDataUrl,
+                binarySize: processed.binarySize,
+                imageWidth: processed.imageWidth,
+                imageHeight: processed.imageHeight,
+                pageCount: processed.pageCount,
+                previewThumbnailUrl: processed.previewThumbnailUrl,
+                versions: [
+                  ...f.versions,
+                  {
+                    version: nextVer,
+                    content,
+                    timestamp: now,
+                    summary: `อัปโหลดไฟล์ทับ (${file.name})`,
+                    author: 'User Upload',
+                  },
+                ],
+              }
+            : f
+        );
+      } else {
+        const created: ProjectFile = {
+          id: `file-${now}-${Math.random().toString(36).slice(2, 6)}`,
+          filename: file.name,
+          content,
+          updatedAt: now,
+          sessionId: desiredSessionId,
+          mimeType: processed.mimeType,
+          binaryDataUrl: processed.binaryDataUrl,
+          binarySize: processed.binarySize,
+          imageWidth: processed.imageWidth,
+          imageHeight: processed.imageHeight,
+          pageCount: processed.pageCount,
+          previewThumbnailUrl: processed.previewThumbnailUrl,
+          versions: [
+            {
+              version: 1,
+              content,
+              timestamp: now,
+              summary: `อัปโหลดไฟล์ ${file.name}`,
+              author: 'User Upload',
+            },
+          ],
+        };
+        focusId = created.id;
+        nextFiles = [...ws.files, created];
+      }
+
+      const nextSessions = ws.sessions.map((s) => {
+        if (s.id !== targetSessionId) return s;
+        const nextSessionContext = Array.isArray(s.contextFileIds)
+          ? Array.from(new Set([...s.contextFileIds, focusId]))
+          : s.contextFileIds;
+        const nextMessages = announceInChat
+          ? [
+              ...s.messages,
+              {
+                id: `sys-upload-${now}`,
+                senderType: 'system' as const,
+                speaker: 'Studio',
+                content: `แนบไฟล์ "${file.name}" (${scope === 'shared' ? 'กลางทีม' : 'เฉพาะแชทนี้'}) เรียบร้อยแล้ว — ${processed.summaryText}`,
                 timestamp: now,
-                summary: `อัปโหลดไฟล์ ${file.name}`,
-                author: 'User Upload',
               },
-            ],
-          };
-          focusId = created.id;
-          nextFiles = [...ws.files, created];
-        }
-
-        const nextSessions = ws.sessions.map((s) => {
-          if (s.id !== targetSessionId) return s;
-          const nextSessionContext = Array.isArray(s.contextFileIds)
-            ? Array.from(new Set([...s.contextFileIds, focusId]))
-            : s.contextFileIds;
-          const nextMessages = announceInChat
-            ? [
-                ...s.messages,
-                {
-                  id: `sys-upload-${now}`,
-                  senderType: 'system' as const,
-                  speaker: 'Studio',
-                  content: `แนบไฟล์ "${file.name}" (${scope === 'shared' ? 'กลางทีม' : 'เฉพาะแชทนี้'}) เรียบร้อยแล้ว (${content.length.toLocaleString()} ตัวอักษร) ทีม AI พร้อมอ่านและอ้างอิงไฟล์นี้`,
-                  timestamp: now,
-                },
-              ]
-            : s.messages;
-          return {
-            ...s,
-            activeFileId: focusId,
-            contextFileIds: nextSessionContext,
-            updatedAt: announceInChat ? now : s.updatedAt,
-            messages: nextMessages,
-          };
-        });
-
+            ]
+          : s.messages;
         return {
-          ...ws,
-          files: nextFiles,
+          ...s,
           activeFileId: focusId,
-          sessions: nextSessions,
+          contextFileIds: nextSessionContext,
+          updatedAt: announceInChat ? now : s.updatedAt,
+          messages: nextMessages,
         };
       });
-    };
-    reader.readAsText(file);
+
+      return {
+        ...ws,
+        files: nextFiles,
+        activeFileId: focusId,
+        sessions: nextSessions,
+      };
+    });
+
+    if (isMediaAttachment) {
+      setWorkbenchViewMode('preview');
+    }
   };
 
   const handleUpdateFileContent = (fileId: string, content: string) => {

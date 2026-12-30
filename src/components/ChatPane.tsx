@@ -3118,7 +3118,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.mmd,.csv,.xml,.yaml,.yml"
+          accept=".txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.mmd,.csv,.xml,.yaml,.yml,.svg,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,image/*,application/pdf"
           onChange={handleFilePicked}
           className="hidden"
         />

@@ -364,8 +364,20 @@ export function loadWorkspaces(teams: TeamPreset[]): Record<string, TeamWorkspac
  * so if localStorage hits quota we automatically store lightweight metadata stubs for huge files.
  */
 export function saveWorkspaces(workspaces: Record<string, TeamWorkspace>): void {
+  const lightMirror: Record<string, TeamWorkspace> = {};
+  for (const [teamId, ws] of Object.entries(workspaces)) {
+    lightMirror[teamId] = {
+      ...ws,
+      files: ws.files.map((f) => {
+        if (!f.binaryDataUrl && !f.previewThumbnailUrl) return f;
+        const { binaryDataUrl: _b, previewThumbnailUrl: _p, ...rest } = f;
+        return rest;
+      }),
+    };
+  }
+
   try {
-    localStorage.setItem(STORAGE_KEYS.WORKSPACES, JSON.stringify(workspaces));
+    localStorage.setItem(STORAGE_KEYS.WORKSPACES, JSON.stringify(lightMirror));
     return;
   } catch {
     // Fallback: strip large file payloads (> 28KB) from localStorage mirror; IndexedDB holds full files
@@ -373,7 +385,7 @@ export function saveWorkspaces(workspaces: Record<string, TeamWorkspace>): void 
 
   try {
     const slim: Record<string, TeamWorkspace> = {};
-    for (const [teamId, ws] of Object.entries(workspaces)) {
+    for (const [teamId, ws] of Object.entries(lightMirror)) {
       slim[teamId] = {
         ...ws,
         files: ws.files.map((f) => {

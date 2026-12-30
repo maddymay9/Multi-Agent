@@ -75,6 +75,14 @@ import { UIPreviewModal } from './UIPreviewModal';
 import { CrossChatDiffModal } from './CrossChatDiffModal';
 import { BookExportModal } from './BookExportModal';
 import { VisualGalleryShelf } from './VisualGalleryShelf';
+import { BinaryMediaPreview } from './BinaryMediaPreview';
+import {
+  isBinaryImageFilename,
+  isBinaryImageProjectFile,
+  isLegacyCorruptedBinaryFile,
+  isPdfFilename,
+  isPdfProjectFile,
+} from '../utils/binaryFileProcessor';
 
 export type FileScopeTarget = 'chat' | 'shared';
 
@@ -112,6 +120,12 @@ interface ArtifactWorkbenchProps {
 
 function getFileIcon(filename: string) {
   const lower = filename.toLowerCase();
+  if (isBinaryImageFilename(filename))
+    return <ImageIcon className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
+  if (isPdfFilename(filename))
+    return <FileText className="h-3.5 w-3.5 text-rose-400 shrink-0" />;
+  if (lower.endsWith('.svg'))
+    return <ImageIcon className="h-3.5 w-3.5 text-pink-400 shrink-0" />;
   if (lower.endsWith('.json')) return <FileJson className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
   if (lower.endsWith('.html') || lower.endsWith('.htm'))
     return <Globe className="h-3.5 w-3.5 text-emerald-400 shrink-0" />;
@@ -365,6 +379,10 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
       (activeFile.filename.toLowerCase().endsWith('.svg') ||
         /^<svg\b/i.test(activeFile.content.trim()))
   );
+  const isBinaryImageFile = isBinaryImageProjectFile(activeFile);
+  const isPdfFile = isPdfProjectFile(activeFile);
+  const isLegacyBinaryFile = isLegacyCorruptedBinaryFile(activeFile);
+  const isBinaryMediaFile = isBinaryImageFile || isPdfFile || isLegacyBinaryFile;
 
   const flashExportToast = (label: string) => {
     setExportToast(label);
@@ -643,11 +661,21 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
 
   const handleDownloadActiveFile = () => {
     if (!activeFile) return;
+    const downloadName = activeFile.filename.split('/').pop() || activeFile.filename;
+    if (activeFile.binaryDataUrl) {
+      const link = document.createElement('a');
+      link.href = activeFile.binaryDataUrl;
+      link.download = downloadName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
     const blob = new Blob([activeFile.content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = activeFile.filename.split('/').pop() || activeFile.filename;
+    link.download = downloadName;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -908,7 +936,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
           ref={uploadInputRef}
           type="file"
           multiple
-          accept=".txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.mmd,.csv,.xml,.yaml,.yml"
+          accept=".txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.mmd,.csv,.xml,.yaml,.yml,.svg,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,image/*,application/pdf"
           onChange={handleUploadPicked}
           className="hidden"
         />
@@ -1860,16 +1888,39 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
               </div>
             </div>
           ) : viewMode === 'code' ? (
-            useVirtualizedEditor ? (
-              <VirtualizedCodeEditor
+            isBinaryImageFile || isLegacyBinaryFile ? (
+              <BinaryMediaPreview
                 file={activeFile}
-                onUpdateContent={(next) => {
-                  onUpdateFileContent(activeFile.id, next);
-                  setJsonStatus(null);
-                }}
+                onRequestReupload={() => uploadInputRef.current?.click()}
                 onSendSelectionToChat={onSendSelectionToChat}
               />
             ) : (
+              <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+                {isPdfFile && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-950/20 px-3.5 py-2 text-xs shrink-0">
+                    <span className="text-rose-200/90">
+                      กำลังดูข้อความที่สกัดจาก PDF (แก้ไข/ไฮไลต์ส่งให้ทีมได้)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onChangeViewMode('preview')}
+                      className="inline-flex items-center gap-1 rounded-md border border-rose-400/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-500/30 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Eye className="h-3 w-3" />
+                      <span>ดูหน้า PDF จริง</span>
+                    </button>
+                  </div>
+                )}
+                {useVirtualizedEditor ? (
+                  <VirtualizedCodeEditor
+                    file={activeFile}
+                    onUpdateContent={(next) => {
+                      onUpdateFileContent(activeFile.id, next);
+                      setJsonStatus(null);
+                    }}
+                    onSendSelectionToChat={onSendSelectionToChat}
+                  />
+                ) : (
               /* STANDARD SYNTAX-HIGHLIGHT CODE EDITOR */
               <div
                 ref={editorContainerRef}
@@ -1945,11 +1996,22 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                   </button>
                 )}
               </div>
+                )}
+              </div>
             )
           ) : viewMode === 'preview' ? (
             /* PREVIEW MODE */
             <div className="flex-1 min-h-0 overflow-auto bg-[#0B1120] flex flex-col">
               {(() => {
+                if (isBinaryMediaFile) {
+                  return (
+                    <BinaryMediaPreview
+                      file={activeFile}
+                      onRequestReupload={() => uploadInputRef.current?.click()}
+                      onSendSelectionToChat={onSendSelectionToChat}
+                    />
+                  );
+                }
                 const uiPreviewKind =
                   detectPreviewableUIByFilename(activeFile.filename, activeFile.content) ||
                   (isHtmlFile ? 'html' : null);

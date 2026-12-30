@@ -16,6 +16,78 @@ export interface TokenUsageInfo {
   isExact: boolean;
 }
 
+export interface ProxyMultimodalAttachment {
+  filename: string;
+  mimeType: string;
+  base64Data: string;
+}
+
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/bmp',
+  'image/avif',
+  'application/pdf',
+]);
+
+export function sanitizeAttachments(raw: unknown): ProxyMultimodalAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ProxyMultimodalAttachment[] = [];
+  let totalChars = 0;
+  const maxTotalBase64Chars = 12 * 1024 * 1024;
+  for (const item of raw) {
+    if (out.length >= 5) break;
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { filename?: unknown; mimeType?: unknown; base64Data?: unknown };
+    const mimeType = typeof rec.mimeType === 'string' ? rec.mimeType.trim().toLowerCase() : '';
+    const base64Data = typeof rec.base64Data === 'string' ? rec.base64Data.trim() : '';
+    const filename =
+      typeof rec.filename === 'string' && rec.filename.trim() ? rec.filename.trim() : 'attachment';
+    if (!ALLOWED_ATTACHMENT_MIMES.has(mimeType) || !base64Data) continue;
+    if (totalChars + base64Data.length > maxTotalBase64Chars) continue;
+    totalChars += base64Data.length;
+    out.push({ filename, mimeType, base64Data });
+  }
+  return out;
+}
+
+function buildGeminiUserParts(
+  promptText: string,
+  attachments?: ProxyMultimodalAttachment[]
+): Array<Record<string, unknown>> {
+  const parts: Array<Record<string, unknown>> = [{ text: promptText }];
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    for (const att of attachments) {
+      parts.push({
+        inlineData: {
+          mimeType: att.mimeType,
+          data: att.base64Data,
+        },
+      });
+    }
+  }
+  return parts;
+}
+
+function buildOpenAIUserContent(
+  promptText: string,
+  attachments?: ProxyMultimodalAttachment[]
+): string | Array<Record<string, unknown>> {
+  const images = (attachments || []).filter((a) => a.mimeType.startsWith('image/'));
+  if (images.length === 0) return promptText;
+  return [
+    { type: 'text', text: promptText },
+    ...images.map((img) => ({
+      type: 'image_url',
+      image_url: {
+        url: `data:${img.mimeType};base64,${img.base64Data}`,
+      },
+    })),
+  ];
+}
+
 const MODELS_NO_TEMPERATURE = new Set([
   'gemini-helium',
   'gemini-4-hydrogen',
@@ -144,6 +216,7 @@ export async function callGeminiRestGenerateContent(params: {
   model: string;
   systemInstruction?: string;
   promptText: string;
+  attachments?: ProxyMultimodalAttachment[];
   temperature?: number;
   enableGoogleSearch?: boolean;
   timeoutMs: number;
@@ -155,6 +228,7 @@ export async function callGeminiRestGenerateContent(params: {
     model,
     systemInstruction,
     promptText,
+    attachments,
     temperature,
     enableGoogleSearch,
     timeoutMs,
@@ -165,7 +239,7 @@ export async function callGeminiRestGenerateContent(params: {
   const url = `${baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent${keyParam}`;
 
   const body: Record<string, unknown> = {
-    contents: [{ role: 'user', parts: [{ text: promptText }] }],
+    contents: [{ role: 'user', parts: buildGeminiUserParts(promptText, attachments) }],
   };
   if (systemInstruction) {
     body.system_instruction = { parts: [{ text: systemInstruction }] };
@@ -240,6 +314,7 @@ export async function streamGeminiRestGenerateContent(params: {
   model: string;
   systemInstruction?: string;
   promptText: string;
+  attachments?: ProxyMultimodalAttachment[];
   temperature?: number;
   reasoningEffort?: string;
   enableGoogleSearch?: boolean;
@@ -257,6 +332,7 @@ export async function streamGeminiRestGenerateContent(params: {
     model,
     systemInstruction,
     promptText,
+    attachments,
     temperature,
     reasoningEffort,
     enableGoogleSearch,
@@ -275,7 +351,7 @@ export async function streamGeminiRestGenerateContent(params: {
   const thinkingConfig = buildGeminiThinkingConfig(reasoningEffort);
   const buildBody = (includeThinking: boolean): Record<string, unknown> => {
     const body: Record<string, unknown> = {
-      contents: [{ role: 'user', parts: [{ text: promptText }] }],
+      contents: [{ role: 'user', parts: buildGeminiUserParts(promptText, attachments) }],
       generationConfig: {
         maxOutputTokens: 16384,
         ...(typeof temperature === 'number' && supportsGeminiTemperature(cleanModel)
@@ -429,12 +505,22 @@ export async function callOpenAICompatibleChat(params: {
   model: string;
   systemInstruction?: string;
   promptText: string;
+  attachments?: ProxyMultimodalAttachment[];
   temperature?: number;
   timeoutMs: number;
   signal?: AbortSignal;
 }): Promise<string> {
-  const { baseUrl, apiKey, model, systemInstruction, promptText, temperature, timeoutMs, signal } =
-    params;
+  const {
+    baseUrl,
+    apiKey,
+    model,
+    systemInstruction,
+    promptText,
+    attachments,
+    temperature,
+    timeoutMs,
+    signal,
+  } = params;
   const url = `${baseUrl}/chat/completions`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -442,9 +528,9 @@ export async function callOpenAICompatibleChat(params: {
   };
   if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
-  const messages: Array<{ role: string; content: string }> = [];
+  const messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> = [];
   if (systemInstruction) messages.push({ role: 'system', content: systemInstruction });
-  messages.push({ role: 'user', content: promptText });
+  messages.push({ role: 'user', content: buildOpenAIUserContent(promptText, attachments) });
 
   const body: Record<string, unknown> = { model, messages };
   if (typeof temperature === 'number') body.temperature = temperature;
@@ -489,6 +575,7 @@ export async function streamOpenAICompatibleChat(params: {
   model: string;
   systemInstruction?: string;
   promptText: string;
+  attachments?: ProxyMultimodalAttachment[];
   temperature?: number;
   reasoningEffort?: string;
   timeoutMs: number;
@@ -504,6 +591,7 @@ export async function streamOpenAICompatibleChat(params: {
     model,
     systemInstruction,
     promptText,
+    attachments,
     temperature,
     reasoningEffort,
     timeoutMs,
@@ -520,9 +608,9 @@ export async function streamOpenAICompatibleChat(params: {
   };
   if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
-  const messages: Array<{ role: string; content: string }> = [];
+  const messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> = [];
   if (systemInstruction) messages.push({ role: 'system', content: systemInstruction });
-  messages.push({ role: 'user', content: promptText });
+  messages.push({ role: 'user', content: buildOpenAIUserContent(promptText, attachments) });
 
   const normalizedEffort =
     reasoningEffort === 'low' || reasoningEffort === 'medium' || reasoningEffort === 'high'
@@ -924,6 +1012,7 @@ export async function executeChatStream(params: {
 
   const reasoningEffort =
     typeof body?.reasoningEffort === 'string' ? body.reasoningEffort : undefined;
+  const attachments = sanitizeAttachments(body?.attachments);
 
   try {
     let totalChars = 0;
@@ -959,6 +1048,7 @@ export async function executeChatStream(params: {
           model,
           systemInstruction,
           promptText,
+          attachments,
           temperature,
           reasoningEffort,
           enableGoogleSearch,
@@ -993,6 +1083,7 @@ export async function executeChatStream(params: {
             model,
             systemInstruction,
             promptText,
+            attachments,
             temperature,
             reasoningEffort,
             enableGoogleSearch: false,
@@ -1016,6 +1107,7 @@ export async function executeChatStream(params: {
         model,
         systemInstruction,
         promptText,
+        attachments,
         temperature,
         reasoningEffort,
         timeoutMs: CHAT_TIMEOUT_MS,
@@ -1025,8 +1117,10 @@ export async function executeChatStream(params: {
         onUsage,
         onFinishReason,
       });
-    } else if (customBaseUrl) {
-      totalChars = await runGeminiRestWithSearchFallback(customBaseUrl);
+    } else if (customBaseUrl || attachments.length > 0) {
+      totalChars = await runGeminiRestWithSearchFallback(
+        customBaseUrl || OFFICIAL_GEMINI_REST_BASE
+      );
     } else {
       const ai = createAiClient(apiKey, CHAT_TIMEOUT_MS);
       try {
@@ -1168,6 +1262,7 @@ export async function handleChatNonStreamPayload(body: Record<string, unknown>):
     const customBaseUrl = sanitizeBaseUrl(body?.baseUrl);
     const systemInstruction = String(body?.systemInstruction || '');
     const promptText = String(body?.promptText || '');
+    const attachments = sanitizeAttachments(body?.attachments);
 
     if (!promptText.trim()) {
       return { status: 400, payload: { error: 'Prompt cannot be empty' } };
@@ -1190,6 +1285,7 @@ export async function handleChatNonStreamPayload(body: Record<string, unknown>):
         model,
         systemInstruction,
         promptText,
+        attachments,
         temperature,
         timeoutMs: CHAT_TIMEOUT_MS,
       });
@@ -1202,13 +1298,14 @@ export async function handleChatNonStreamPayload(body: Record<string, unknown>):
         };
       }
 
-      if (customBaseUrl) {
+      if (customBaseUrl || attachments.length > 0) {
         const res = await callGeminiRestGenerateContent({
-          baseUrl: customBaseUrl,
+          baseUrl: customBaseUrl || OFFICIAL_GEMINI_REST_BASE,
           apiKey,
           model,
           systemInstruction,
           promptText,
+          attachments,
           temperature,
           enableGoogleSearch,
           timeoutMs: CHAT_TIMEOUT_MS,

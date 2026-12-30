@@ -32,6 +32,11 @@ import {
   extractBookChapterMeta,
 } from '../utils/bookExporter';
 import { buildSandboxedSrcDoc } from '../utils/uiPreviewBuilder';
+import {
+  formatFileSize,
+  isBinaryImageProjectFile,
+  isPdfProjectFile,
+} from '../utils/binaryFileProcessor';
 
 interface VisualGalleryShelfProps {
   files: ProjectFile[];
@@ -85,6 +90,14 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
   const items = useMemo(() => {
     return files.map((file) => {
       const meta = extractBookChapterMeta(file);
+      const isBinaryImage = isBinaryImageProjectFile(file);
+      const isPdfDoc = isPdfProjectFile(file);
+      const binaryImageUrl = isBinaryImage
+        ? file.binaryDataUrl || file.previewThumbnailUrl || null
+        : null;
+      const pdfThumbUrl = isPdfDoc ? file.previewThumbnailUrl || null : null;
+      const isVisualMedia = isBinaryImage || isPdfDoc;
+
       const inlineSvg =
         meta.kind === 'svg'
           ? sanitizeSvgForThumbnail(file.content)
@@ -103,7 +116,17 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
             })
           : null;
 
-      return { file, meta, inlineSvg, htmlSrcDoc };
+      return {
+        file,
+        meta,
+        inlineSvg,
+        htmlSrcDoc,
+        isBinaryImage,
+        isPdfDoc,
+        binaryImageUrl,
+        pdfThumbUrl,
+        isVisualMedia,
+      };
     });
   }, [files, allProjectFiles]);
 
@@ -113,21 +136,21 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
     let markdown = 0;
     let visualDocs = 0;
     for (const item of items) {
-      if (item.meta.kind === 'svg') svg++;
+      if (item.meta.kind === 'svg' || item.isBinaryImage) svg++;
       else if (item.meta.kind === 'html') html++;
-      else if (item.meta.kind === 'markdown') markdown++;
-      if (item.meta.kind !== 'code') visualDocs++;
+      else if (item.meta.kind === 'markdown' || item.isPdfDoc) markdown++;
+      if (item.meta.kind !== 'code' || item.isVisualMedia) visualDocs++;
     }
     return { svg, html, markdown, visualDocs, all: items.length };
   }, [items]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return items.filter(({ file, meta }) => {
-      if (filter === 'visual_docs' && meta.kind === 'code') return false;
-      if (filter === 'svg' && meta.kind !== 'svg') return false;
+    return items.filter(({ file, meta, isBinaryImage, isPdfDoc, isVisualMedia }) => {
+      if (filter === 'visual_docs' && meta.kind === 'code' && !isVisualMedia) return false;
+      if (filter === 'svg' && meta.kind !== 'svg' && !isBinaryImage) return false;
       if (filter === 'html' && meta.kind !== 'html') return false;
-      if (filter === 'markdown' && meta.kind !== 'markdown') return false;
+      if (filter === 'markdown' && meta.kind !== 'markdown' && !isPdfDoc) return false;
       if (!q) return true;
       return (
         file.filename.toLowerCase().includes(q) ||
@@ -231,6 +254,16 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
   };
 
   const handleQuickRaw = (file: ProjectFile, kind: BookChapterKind, ext: string) => {
+    if (file.binaryDataUrl) {
+      const link = document.createElement('a');
+      link.href = file.binaryDataUrl;
+      link.download = file.filename.split('/').pop() || file.filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      flashToast(file.id, `โหลด .${ext || 'file'} แล้ว`);
+      return;
+    }
     const base = file.filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'document';
     if (kind === 'svg') {
       exportSvgFile(file.content, file.filename);
@@ -247,9 +280,9 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
 
   const filterTabs: Array<{ id: GalleryFilter; label: string; count: number }> = [
     { id: 'visual_docs', label: 'ภาพ & รายงาน', count: counts.visualDocs },
-    { id: 'svg', label: 'ภาพ SVG', count: counts.svg },
+    { id: 'svg', label: 'ภาพ / SVG', count: counts.svg },
     { id: 'html', label: 'HTML / UI', count: counts.html },
-    { id: 'markdown', label: 'รายงาน .md', count: counts.markdown },
+    { id: 'markdown', label: 'PDF / รายงาน', count: counts.markdown },
     { id: 'all', label: 'ทุกไฟล์', count: counts.all },
   ];
 
@@ -389,7 +422,18 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
-            {filteredItems.map(({ file, meta, inlineSvg, htmlSrcDoc }) => {
+            {filteredItems.map(
+              ({
+                file,
+                meta,
+                inlineSvg,
+                htmlSrcDoc,
+                isBinaryImage,
+                isPdfDoc,
+                binaryImageUrl,
+                pdfThumbUrl,
+                isVisualMedia,
+              }) => {
               const isSelected = selectedSet.has(file.id);
               const rawExtLabel =
                 meta.kind === 'svg'
@@ -401,6 +445,8 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
                 file.versions.length > 0
                   ? file.versions[file.versions.length - 1].version
                   : 1;
+              const defaultOpenMode =
+                isVisualMedia || meta.kind !== 'code' ? 'preview' : 'code';
 
               return (
                 <article
@@ -434,12 +480,38 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
                     {/* Clickable Preview Surface */}
                     <button
                       type="button"
-                      onClick={() =>
-                        onOpenFile(file.id, meta.kind === 'code' ? 'code' : 'preview')
-                      }
+                      onClick={() => onOpenFile(file.id, defaultOpenMode)}
                       className="block h-full w-full text-left cursor-pointer focus:outline-none"
                     >
-                      {meta.kind === 'svg' && inlineSvg ? (
+                      {isBinaryImage && binaryImageUrl ? (
+                        <div
+                          className="h-full w-full p-2.5 flex items-center justify-center"
+                          style={{
+                            backgroundImage:
+                              'radial-gradient(rgba(148,163,184,0.12) 1px, transparent 1px)',
+                            backgroundSize: '14px 14px',
+                          }}
+                        >
+                          <img
+                            src={binaryImageUrl}
+                            alt={file.filename}
+                            className="h-full w-full object-contain rounded"
+                          />
+                        </div>
+                      ) : isPdfDoc && pdfThumbUrl ? (
+                        <div className="relative h-full w-full p-2.5 flex items-center justify-center bg-[#0B1222]">
+                          <img
+                            src={pdfThumbUrl}
+                            alt={`หน้าแรก ${file.filename}`}
+                            className="h-full w-auto max-w-full object-contain rounded border border-slate-700/80 bg-white shadow"
+                          />
+                          {file.pageCount && (
+                            <span className="absolute right-2.5 bottom-2 rounded bg-[#070B16]/90 border border-slate-700/80 px-1.5 py-0.5 font-mono text-[10px] text-rose-200">
+                              PDF · {file.pageCount} หน้า
+                            </span>
+                          )}
+                        </div>
+                      ) : meta.kind === 'svg' && inlineSvg ? (
                         <div
                           className="h-full w-full p-3 flex items-center justify-center"
                           style={{
@@ -509,19 +581,19 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
                     <div className="space-y-1 min-w-0">
                       <button
                         type="button"
-                        onClick={() =>
-                          onOpenFile(file.id, meta.kind === 'code' ? 'code' : 'preview')
-                        }
+                        onClick={() => onOpenFile(file.id, defaultOpenMode)}
                         className="block w-full text-left text-xs font-semibold text-slate-100 hover:text-sky-300 transition-colors truncate cursor-pointer"
                       >
-                        {meta.displayTitle}
+                        {isBinaryImage || isPdfDoc ? file.filename : meta.displayTitle}
                       </button>
 
                       {/* Quiet Unboxed Metadata Line */}
                       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-400 font-mono tabular-nums">
                         <span className="inline-flex items-center gap-1">
-                          {meta.kind === 'svg' ? (
+                          {isBinaryImage || meta.kind === 'svg' ? (
                             <ImageIcon className="h-3 w-3 text-amber-400" />
+                          ) : isPdfDoc ? (
+                            <FileText className="h-3 w-3 text-rose-400" />
                           ) : meta.kind === 'html' ? (
                             <Globe className="h-3 w-3 text-emerald-400" />
                           ) : meta.kind === 'markdown' ? (
@@ -530,7 +602,11 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
                             <FileCode2 className="h-3 w-3 text-slate-400" />
                           )}
                           <span>
-                            {meta.kind === 'svg'
+                            {isBinaryImage
+                              ? (meta.ext || 'IMG').toUpperCase()
+                              : isPdfDoc
+                              ? 'PDF'
+                              : meta.kind === 'svg'
                               ? 'SVG'
                               : meta.kind === 'html'
                               ? 'HTML'
@@ -541,7 +617,13 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>
-                          {meta.svgDimensions
+                          {isBinaryImage && file.imageWidth && file.imageHeight
+                            ? `${file.imageWidth}×${file.imageHeight}`
+                            : isPdfDoc && file.pageCount
+                            ? `${file.pageCount} หน้า`
+                            : typeof file.binarySize === 'number'
+                            ? formatFileSize(file.binarySize)
+                            : meta.svgDimensions
                             ? `${meta.svgDimensions.width}×${meta.svgDimensions.height}`
                             : meta.subHeadings.length > 0
                             ? `${meta.subHeadings.length} หัวข้อ`
@@ -564,9 +646,7 @@ export const VisualGalleryShelf: React.FC<VisualGalleryShelfProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/75">
                       <button
                         type="button"
-                        onClick={() =>
-                          onOpenFile(file.id, meta.kind === 'code' ? 'code' : 'preview')
-                        }
+                        onClick={() => onOpenFile(file.id, defaultOpenMode)}
                         className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-200 transition-colors whitespace-nowrap"
                       >
                         <Eye className="h-3 w-3" />

@@ -46,10 +46,43 @@ export interface PlannedPhaseItem {
   items: string[];
 }
 
-export const APP_VERSION = 'v3.10.0';
-export const APP_UPDATED_AT = '2026-12-26';
+export const APP_VERSION = 'v3.10.1';
+export const APP_UPDATED_AT = '2026-12-30';
 
 export const RELEASE_CHANGELOG: ReleaseEntry[] = [
+  {
+    version: 'v3.10.1',
+    phaseNumber: 13,
+    phaseLabel: 'Phase 13 · Multimodal Hotfix',
+    date: '2026-12-30',
+    title: 'แนบภาพ (PNG/JPG/WEBP) และ PDF จริง · พรีวิวหน้า PDF + ส่งให้ AI มองเห็นแบบ Multimodal Vision',
+    summary:
+      'แก้ปัญหาการอัปโหลดไฟล์ภาพ (.png/.jpg/.webp) และเอกสาร .pdf ที่เดิมถูกอ่านเป็นรหัสไบนารีอ่านไม่ออก ให้ระบบแปลงเป็นภาพจริง/หน้า PDF จริง พร้อมสกัดข้อความภาษาไทย-อังกฤษจาก PDF อัตโนมัติ, แสดงพรีวิวภาพและหน้า PDF บน `<canvas>` (รองรับ Android Chrome/PWA เต็มรูปแบบ), แสดงรูปย่อในแกลเลอรี และส่งภาพ/PDF จริงแบบ Multimodal ให้ทีม AI มองเห็นและอ่านได้ทันที',
+    changes: [
+      'ตัวประมวลผลไฟล์ไบนารีแบบเนทีฟ (`binaryFileProcessor.ts` + `pdfjs-dist`): อัปโหลดภาพ (.png/.jpg/.jpeg/.webp/.gif/.bmp/.avif) จะเก็บเป็นภาพจริงพร้อมปรับขนาดอัตโนมัติ (ไม่ล้น localStorage โดยเก็บตัวไฟล์เต็มใน IndexedDB) และอัปโหลด .pdf จะสกัดข้อความทีละหน้าพร้อมเรนเดอร์ภาพปกหน้าแรก',
+      'Multimodal AI Transport (`lib/aiProxy.ts` & `geminiService.ts`): ส่งไฟล์ภาพและ PDF จริงเป็น `inlineData` (Gemini REST) และ `image_url` (OpenAI-compatible) พร้อมแนบข้อความที่สกัดจาก PDF ให้โมเดลทุกตัว (รวมถึง Termux CLI Bridge) อ่านเนื้อหาได้ครบถ้วน',
+      'หน้าพรีวิวภาพ & PDF จริงใน Workbench (`BinaryMediaPreview.tsx`): ดูภาพจริงพร้อมปุ่มซูม `พอดีจอ / ขนาดจริง` + ดาวน์โหลดภาพต้นฉบับ, ดูเอกสาร PDF ทีละหน้าบน `<canvas>` พร้อมปุ่มเปลี่ยนหน้า/ซูม/ดาวน์โหลด PDF จริง และสลับแท็บไปอ่านหรือคลุมข้อความที่สกัดได้เพื่อส่งต่อให้ทีม AI',
+      'Visual Gallery & Legacy Recovery: แสดงภาพจริงและภาพปกหน้าแรกของ PDF ในหน้า แกลเลอรี และตรวจจับไฟล์ภาพ/PDF เก่าที่เคยอัปโหลดก่อนอัปเดตพร้อมปุ่ม 1-Click อัปโหลดใหม่',
+    ],
+    testChecklist: [
+      {
+        id: 'v3-10-1-upload-image',
+        where: 'ปุ่มคลิปหนีบกระดาษในช่องแชท หรือเมนูอัปโหลดใน Workbench',
+        howToTest:
+          'ลองแนบไฟล์ภาพ .png หรือ .jpg — ระบบจะเปิดแท็บ Preview แสดงภาพจริงทันที พร้อมระบุว่า "ทีม AI มองเห็นภาพนี้ได้" และเมื่อพิมพ์ถามเกี่ยวกับภาพ ทีม AI จะอธิบายรายละเอียดในภาพได้จริง',
+        action: 'workbench',
+        actionLabel: 'เปิดหน้าไฟล์ Workbench',
+      },
+      {
+        id: 'v3-10-1-upload-pdf',
+        where: 'ปุ่มคลิปหนีบกระดาษในช่องแชท -> เลือกไฟล์ .pdf',
+        howToTest:
+          'แนบเอกสาร .pdf แล้วตรวจสอบหน้า Preview: ควรเห็นหน้าเอกสาร PDF จริงพร้อมปุ่มเลื่อนหน้า/ซูม และกดสลับแท็บ "ข้อความที่สกัดได้" เพื่ออ่านข้อความภาษาไทยที่สกัดออกมาได้ชัดเจน',
+        action: 'workbench',
+        actionLabel: 'เปิดดูพรีวิว PDF',
+      },
+    ],
+  },
   {
     version: 'v3.10.0',
     phaseNumber: 13,

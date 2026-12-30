@@ -14,6 +14,7 @@ import {
   GeminiModelInfo,
   MeetingMinutesData,
   MessageMetrics,
+  MultimodalAttachment,
   ProjectBibleItem,
   ProjectFile,
   ReasoningEffort,
@@ -819,6 +820,7 @@ async function tryDirectBrowserStream(params: {
   enableGoogleSearch?: boolean;
   systemInstruction: string;
   promptText: string;
+  attachments?: MultimodalAttachment[];
   signal: AbortSignal;
   onDelta: (delta: string) => void;
   onThought: (thought: string) => void;
@@ -850,11 +852,25 @@ async function tryDirectBrowserStream(params: {
       const url = `${cleanBase}/chat/completions`;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (cleanKey) headers['Authorization'] = `Bearer ${cleanKey}`;
-      const messages: Array<{ role: string; content: string }> = [];
+      const imageAttachments = (params.attachments || []).filter((a) =>
+        a.mimeType.startsWith('image/')
+      );
+      const userContent: string | Array<Record<string, unknown>> =
+        imageAttachments.length > 0
+          ? [
+              { type: 'text', text: params.promptText },
+              ...imageAttachments.map((img) => ({
+                type: 'image_url',
+                image_url: { url: `data:${img.mimeType};base64,${img.base64Data}` },
+              })),
+            ]
+          : params.promptText;
+      const messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> =
+        [];
       if (params.systemInstruction) {
         messages.push({ role: 'system', content: params.systemInstruction });
       }
-      messages.push({ role: 'user', content: params.promptText });
+      messages.push({ role: 'user', content: userContent });
 
       const effortVal =
         params.reasoningEffort === 'low' ||
@@ -1007,8 +1023,19 @@ async function tryDirectBrowserStream(params: {
         : undefined;
 
     const makeBody = (withThinking: boolean, withSearch: boolean) => {
+      const userParts: Array<Record<string, unknown>> = [{ text: params.promptText }];
+      if (Array.isArray(params.attachments) && params.attachments.length > 0) {
+        for (const att of params.attachments) {
+          userParts.push({
+            inlineData: {
+              mimeType: att.mimeType,
+              data: att.base64Data,
+            },
+          });
+        }
+      }
       const b: Record<string, unknown> = {
-        contents: [{ role: 'user', parts: [{ text: params.promptText }] }],
+        contents: [{ role: 'user', parts: userParts }],
         generationConfig: {
           maxOutputTokens: 16384,
           ...(typeof params.temperature === 'number' ? { temperature: params.temperature } : {}),
@@ -1132,6 +1159,7 @@ async function executeSingleSseCall(params: {
   enableGoogleSearch?: boolean;
   systemInstruction: string;
   promptText: string;
+  attachments?: MultimodalAttachment[];
   signal?: AbortSignal;
   usedFallback?: boolean;
   onRawText: (fullTextSoFar: string, sourcesSoFar: WebSourceCitation[], thoughtsSoFar?: string) => void;
@@ -1251,6 +1279,7 @@ async function executeSingleSseCall(params: {
         enableGoogleSearch: params.enableGoogleSearch,
         systemInstruction: params.systemInstruction,
         promptText: params.promptText,
+        attachments: params.attachments,
         signal: timeoutController.signal,
         onDelta: (delta) => {
           if (firstTokenMs === undefined) {
@@ -1359,6 +1388,9 @@ async function executeSingleSseCall(params: {
         enableGoogleSearch: Boolean(params.enableGoogleSearch),
         systemInstruction: params.systemInstruction,
         promptText: params.promptText,
+        ...(params.attachments && params.attachments.length > 0
+          ? { attachments: params.attachments }
+          : {}),
       }),
     });
   } catch (err) {
@@ -1518,6 +1550,7 @@ async function fetchSseWithFallback(params: {
   enableGoogleSearch?: boolean;
   systemInstruction: string;
   promptText: string;
+  attachments?: MultimodalAttachment[];
   signal?: AbortSignal;
   onRawText: (fullTextSoFar: string, sourcesSoFar: WebSourceCitation[], thoughtsSoFar?: string) => void;
   onUsageRecord?: (record: ApiUsageRecord) => void;
@@ -1544,6 +1577,7 @@ async function fetchSseWithFallback(params: {
         enableGoogleSearch: params.enableGoogleSearch && fb.provider === 'gemini',
         systemInstruction: params.systemInstruction,
         promptText: params.promptText,
+        attachments: params.attachments,
         signal: params.signal,
         usedFallback: true,
         onRawText: params.onRawText,
@@ -1626,6 +1660,30 @@ function stripInspectTags(text: string): string {
     .trim();
 }
 
+function extractMultimodalAttachments(files: ProjectFile[]): MultimodalAttachment[] {
+  const out: MultimodalAttachment[] = [];
+  let totalChars = 0;
+  const maxTotalBase64Chars = 10 * 1024 * 1024;
+  for (const f of files) {
+    if (out.length >= 5) break;
+    if (!f.binaryDataUrl || !f.mimeType) continue;
+    const mime = f.mimeType.toLowerCase();
+    if (!mime.startsWith('image/') && mime !== 'application/pdf') continue;
+    if (mime === 'image/svg+xml') continue;
+    const commaIdx = f.binaryDataUrl.indexOf(',');
+    const base64Data = commaIdx >= 0 ? f.binaryDataUrl.slice(commaIdx + 1) : f.binaryDataUrl;
+    if (!base64Data) continue;
+    if (totalChars + base64Data.length > maxTotalBase64Chars) continue;
+    totalChars += base64Data.length;
+    out.push({
+      filename: f.filename,
+      mimeType: mime,
+      base64Data,
+    });
+  }
+  return out;
+}
+
 export async function runTeamStreamTurn(
   params: RunTeamStreamParams
 ): Promise<RunTeamStreamResult> {
@@ -1662,6 +1720,7 @@ export async function runTeamStreamTurn(
     onUsageRecord,
   } = params;
 
+  const multimodalAttachments = extractMultimodalAttachments(files);
   const cleanDefaultModel =
     defaultModel.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
   const enableGoogleSearch = Boolean(activeSkills?.some((s) => s.enableGoogleSearch));
@@ -1725,6 +1784,7 @@ export async function runTeamStreamTurn(
       enableGoogleSearch,
       systemInstruction,
       promptText: built.promptText,
+      attachments: multimodalAttachments,
       signal,
       onUsageRecord,
       onRawText: (rawSoFar, sourcesSoFar, thoughtsSoFar) => {
@@ -1900,6 +1960,7 @@ export async function runTeamStreamTurn(
         enableGoogleSearch,
         systemInstruction,
         promptText,
+        attachments: multimodalAttachments,
         signal,
         onUsageRecord,
         onRawText: (rawSoFar, sourcesSoFar, thoughtsSoFar) => {
@@ -2108,6 +2169,7 @@ export async function runTeamStreamTurn(
         enableGoogleSearch,
         systemInstruction,
         promptText: built.promptText,
+        attachments: multimodalAttachments,
         signal,
         onUsageRecord,
         onRawText: (rawSoFar, sourcesSoFar, thoughtsSoFar) => {

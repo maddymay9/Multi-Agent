@@ -202,6 +202,12 @@ export interface FileVersion {
   author: string;
 }
 
+export interface MultimodalAttachment {
+  filename: string;
+  mimeType: string;
+  base64Data: string;
+}
+
 export interface ProjectFile {
   id: string;
   filename: string;
@@ -214,6 +220,15 @@ export interface ProjectFile {
    * - `null` or `undefined` = shared team-wide file (ไฟล์กลางทีม ใช้ร่วมกันทุกแชทในทีม)
    */
   sessionId?: string | null;
+  /** Present for binary attachments such as uploaded PNG/JPG/WEBP images and PDFs */
+  mimeType?: string;
+  /** Base64 Data URL persisted in IndexedDB for native preview & Multimodal AI vision */
+  binaryDataUrl?: string;
+  binarySize?: number;
+  imageWidth?: number;
+  imageHeight?: number;
+  pageCount?: number;
+  previewThumbnailUrl?: string;
 }
 
 export interface PatchItem {

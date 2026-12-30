@@ -2,7 +2,7 @@
 
 > **Purpose:** Single source of truth for code-verified phase history, confirmed decisions, version tracking, ordered upcoming phases, and critical environment constraints. Update this file at the end of every implementation turn so any new chat or post-compaction session has full context with minimal tokens.
 
-- **Current Version:** `v3.10.0` (`2026-12-26` — **Phase 1–13 Complete: GitHub Repo Studio with Dual Selectable Auth (PAT + GitHub OAuth 2.0), Repo Creation, Selective Pull, Atomic Multi-File Commit/PR, and GitHub Actions CI Handoff**)
+- **Current Version:** `v3.10.1` (`2026-12-30` — **Phase 1–13 Complete + Native Multimodal Image & PDF Upload/Preview Upgrade (`pdfjs-dist` Canvas Viewer, Text Extraction, and Real `inlineData` / `image_url` AI Vision)**)
 - **In-App Changelog & QA Guide:** `/src/data/changelog.ts` + `/src/components/UpdateLogModal.tsx` (collapsible by version, section, and QA item)
 - **Stack:** React 19 + TypeScript + Tailwind CSS v4 + Vite PWA + Express (`server.ts`, port `3000`) + Vercel Serverless (`/api/gemini/*.ts`) + Local-first `localStorage` & `IndexedDB` (`ma_studio_files_db_v1`) + Standalone Local CLI Bridge (`scripts/local-bridge.mjs`, port `8901`).
 - **Primary User Environment:** Android Chrome PWA (mobile-first ergonomics, zero-overflow popovers) + Android Termux (`127.0.0.1:8901` Direct Browser Stream to `agy` / `claude` / `codex` CLIs).
@@ -118,7 +118,7 @@
   - Added dedicated **`แกลเลอรี`** (`WorkbenchViewMode = 'gallery'`) tab inside the single-line Workbench view switcher (`Code | Preview | Diff | แกลเลอรี`) plus 1-click **`รวมเล่ม`** toolbar button and `...` menu entries.
   - Responsive thumbnail card grid displaying live scaled inline SVG previews, miniature sandboxed HTML/Canvas iframe thumbnails, and editorial Markdown dossier cover cards (with extracted headings and miniature previews of embedded SVG diagrams), complete with category filters (`ภาพ & รายงาน`, `ภาพ SVG`, `HTML / UI`, `รายงาน .md`, `ทุกไฟล์`), live search, quick per-card export (`PDF`, `PNG`, `DOCX`, `.md`/`.svg`), and multi-select checkboxes feeding directly into `BookExportModal`.
 
-### Phase 13 (`v3.10.0`) — GitHub Repo Studio (Dual Auth: PAT + OAuth 2.0, Pull / Push / PR & CI Actions) ✅ *(Current)*
+### Phase 13 (`v3.10.0` → `v3.10.1`) — GitHub Repo Studio & Native Multimodal Image/PDF Engine ✅ *(Current)*
 - **Server-Side GitHub OAuth 2.0 & Authenticated Proxy (`/lib/githubOAuth.ts`, `/server.ts`, `/.env.example`, `/vercel.json`):**
   - Enabled `app.set('trust proxy', 1)` in Express `server.ts` and mounted `GET /api/auth/github/status`, `GET /api/auth/github/url`, `GET ['/auth/callback', '/auth/callback/']`, `POST /api/auth/github/logout`, and `POST /api/github/proxy`.
   - Enforces single-use CSRF `state` bound to an unpartitioned `HttpOnly; Secure; SameSite=None` `oauth_state_nonce` cookie (verified in constant time via SHA-256 + `crypto.timingSafeEqual`), bounded `globalThis` TTL stores, server-side OAuth access token storage behind `HttpOnly; Secure; SameSite=None` session cookie (never exposed to browser), strict `Origin` header CSRF checks on cookie mutations, and strict `https://api.github.com` allowlist validation on proxy paths.
@@ -127,6 +127,10 @@
   - Implements UTF-8 Base64 encoding/decoding (Thai-safe), repo listing & creation (`POST /user/repos`), branch listing, recursive Git tree browsing with binary/`node_modules` guards, multi-file blob Pull, **Atomic Multi-File Commit** via Git Data API (`Blob → Tree → Commit → Ref`) with empty-repo initial-commit fallback, **Safe Branch + Pull Request creation**, and **GitHub Actions** workflow run & failed-job inspection.
 - **GitHub Repo Studio Modal & App Integration (`/src/components/GitHubStudioModal.tsx`, `Sidebar.tsx`, `ArtifactWorkbench.tsx`, `App.tsx`):**
   - Accessible from Sidebar (`GitHub Repo Studio`) and Workbench `...` menu, featuring a top **Dual Auth Switcher** (`Personal Token (PAT)` vs `GitHub OAuth Login` with direct provider popup + `popup.closed` polling + exact `window.location.origin` `postMessage` verification), per-team saved repo/branch links, and 4 focused tabs (`Repo & สร้างใหม่`, `ดึงไฟล์ (Pull)`, `ส่งขึ้น GitHub (Push/PR)`, `CI / Actions` with 1-click error handoff to the AI team).
+- **Native Multimodal Image & PDF Upload, Viewer & AI Vision (`v3.10.1` — `utils/binaryFileProcessor.ts`, `components/BinaryMediaPreview.tsx`, `lib/aiProxy.ts`, `services/geminiService.ts`, `components/ArtifactWorkbench.tsx`, `components/VisualGalleryShelf.tsx`, `components/ChatPane.tsx`, `utils/storage.ts`, `App.tsx`):**
+  - Replaced raw `readAsText` upload with `processUploadedFile` (`pdfjs-dist` + FileReader + Canvas): raster images (`.png/.jpg/.jpeg/.webp/.gif/.bmp/.avif`) are normalized and stored with `binaryDataUrl` in IndexedDB (stripped from `localStorage` mirror to prevent 5MB quota overflow), while `.pdf` documents store both `binaryDataUrl`, clean per-page Thai/English extracted Markdown text, and a Page 1 JPEG cover thumbnail.
+  - Wired real Multimodal attachments (`inlineData` for Gemini REST + `image_url` for OpenAI-compatible proxies, plus extracted PDF text for all models including Termux CLI Bridge `:8901`) across both Direct Browser Stream and `/api/gemini/chat/stream`.
+  - Built `BinaryMediaPreview.tsx` (native image viewer with zoom + original binary download, Android-safe `pdfjs-dist` `<canvas>` PDF page renderer with page navigation/zoom/download + 1-tap toggle to extracted text, and 1-click re-upload recovery for legacy corrupted binary uploads) and upgraded `VisualGalleryShelf.tsx` with real image & PDF cover thumbnails.
 
 ---
 
