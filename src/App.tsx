@@ -20,6 +20,7 @@ import {
   DecisionCardData,
   DecisionOption,
   EngineMode,
+  FileAiReadMode,
   FileIntentMode,
   MeetingMinutesData,
   NotificationEventPrefs,
@@ -1542,6 +1543,17 @@ btn.addEventListener('click', () => {
     }));
   };
 
+  const handleChangeFileAiReadMode = (fileId: string, mode: FileAiReadMode) => {
+    updateWorkspace(activeTeam.id, (ws) => ({
+      ...ws,
+      files: ws.files.map((f) =>
+        f.id === fileId
+          ? { ...f, aiReadMode: mode === 'auto' ? undefined : mode }
+          : f
+      ),
+    }));
+  };
+
   // Chat Session & Branching Management
   const handleNewChatSession = () => {
     handleCancelGeneration();
@@ -2744,6 +2756,7 @@ btn.addEventListener('click', () => {
                 turnGroupId,
                 modelUsed: m.modelUsed,
                 sources: m.sources,
+                activityLog: m.activityLog,
                 isStreaming: m.isStreaming,
               };
             })
@@ -2758,7 +2771,8 @@ btn.addEventListener('click', () => {
       if (result.messages.length === 0) return 'completed';
 
       const currentFiles = workspacesRef.current[targetTeamId]?.files ?? [];
-      const aiAuthor = `${result.messages[result.messages.length - 1].speaker} (${targetTeam.name})`;
+      const lastSpeakerName = result.messages[result.messages.length - 1].speaker;
+      const aiAuthor = `${lastSpeakerName} (${targetTeam.name})`;
 
       const directApplyOps: AIFileOperation[] = [];
       const stagedProposals: PendingFileProposal[] = [];
@@ -2819,42 +2833,53 @@ btn.addEventListener('click', () => {
           ? processIncomingBibleUpserts(targetTeamId, result.bibleUpserts, aiAuthor)
           : [];
 
-      // Assemble Claude-style collapsible activity timeline for this turn
-      const turnActivityLog: AgentActivityStep[] = [];
+      // Assemble Claude-style collapsible activity timeline with clear per-actor attribution
+      const firstMsgExtraSteps: AgentActivityStep[] = [];
+      const lastMsgExtraSteps: AgentActivityStep[] = [];
       let stepSeq = 0;
       const makeStepId = (prefix: string) => `act-${Date.now()}-${prefix}-${++stepSeq}`;
 
       // 1. User-attached code snippet / picked UI selection read by the team
       if (options.snippet) {
-        turnActivityLog.push({
+        firstMsgExtraSteps.push({
           id: makeStepId('snippet'),
           kind: 'read_file',
           label: `อ่านโค้ดที่แนบจาก ${options.snippet.filename}`,
           filename: options.snippet.filename,
           lineRange: `L${options.snippet.startLine}–L${options.snippet.endLine}`,
+          actor: result.messages[0]?.speaker,
           status: 'done',
         });
       }
 
-      // 2. 2-Pass agentic file reads & searches captured by geminiService
+      // 2. Fallback: attach any turn-level inspect steps not already attached to individual messages
+      const attachedStepIds = new Set<string>();
+      for (const m of result.messages) {
+        for (const s of m.activityLog || []) {
+          attachedStepIds.add(s.id);
+        }
+      }
       if (result.activityLog && result.activityLog.length > 0) {
         for (const step of result.activityLog) {
-          turnActivityLog.push({
+          if (attachedStepIds.has(step.id)) continue;
+          firstMsgExtraSteps.push({
             ...step,
             id: step.id || makeStepId('pass'),
+            actor: step.actor || result.messages[0]?.speaker,
           });
         }
       }
 
-      // 3. Direct applied file operations
+      // 3. Direct applied file operations (attributed to last speaker / owner)
       for (const op of engineResult.appliedOps) {
         const isCreate = op.action === 'create';
-        turnActivityLog.push({
+        lastMsgExtraSteps.push({
           id: makeStepId('apply'),
           kind: isCreate ? 'create_file' : 'edit_file',
           label: isCreate ? `สร้างไฟล์ ${op.filename}` : `แก้ไขไฟล์ ${op.filename}`,
           detail: op.summary || undefined,
           filename: op.filename,
+          actor: lastSpeakerName,
           status: op.status === 'failed' ? 'failed' : 'done',
         });
       }
@@ -2862,7 +2887,7 @@ btn.addEventListener('click', () => {
       // 4. Staged proposals (pending review)
       for (const prop of stagedProposals) {
         const isCreate = prop.action === 'create';
-        turnActivityLog.push({
+        lastMsgExtraSteps.push({
           id: makeStepId('prop'),
           kind: isCreate ? 'create_file' : 'edit_file',
           label: isCreate
@@ -2870,16 +2895,18 @@ btn.addEventListener('click', () => {
             : `เสนอแก้ไขไฟล์ ${prop.filename}`,
           detail: prop.summary || undefined,
           filename: prop.filename,
+          actor: lastSpeakerName,
           status: 'done',
         });
       }
 
       // 5. Auto-Bible updates
       for (const b of appliedBibleUpdates) {
-        turnActivityLog.push({
+        lastMsgExtraSteps.push({
           id: makeStepId('bible'),
           kind: 'bible_update',
           label: `${b.isUpdate ? 'อัปเดตกฎ' : 'เพิ่มกฎใหม่'} ใน Project Bible: ${b.title}`,
+          actor: lastSpeakerName,
           status: 'done',
         });
       }
@@ -2890,10 +2917,11 @@ btn.addEventListener('click', () => {
         0
       );
       if (totalSources > 0) {
-        turnActivityLog.push({
+        lastMsgExtraSteps.push({
           id: makeStepId('web'),
           kind: 'web_search',
           label: `ค้นข้อมูลเว็บสด ${totalSources} แหล่ง`,
+          actor: lastSpeakerName,
           status: 'done',
         });
       }
@@ -2902,12 +2930,12 @@ btn.addEventListener('click', () => {
       const effectiveOwner =
         result.workReport?.currentOwner ||
         options.stageMeta?.ownerName ||
-        result.messages[result.messages.length - 1]?.speaker;
+        lastSpeakerName;
       const effectiveNextOwner =
         result.workReport?.nextOwner || options.stageMeta?.nextOwnerName;
 
       if (effectiveNextOwner) {
-        turnActivityLog.push({
+        lastMsgExtraSteps.push({
           id: makeStepId('handoff'),
           kind: 'handoff',
           label:
@@ -2937,7 +2965,13 @@ btn.addEventListener('click', () => {
         const matchedMember = targetTeam.members.find(
           (m) => m.name.toLowerCase() === item.speaker.toLowerCase()
         );
+        const isFirst = idx === 0;
         const isLast = idx === result.messages.length - 1;
+        const mergedActivityLog: AgentActivityStep[] = [
+          ...(isFirst ? firstMsgExtraSteps : []),
+          ...(item.activityLog || []),
+          ...(isLast ? lastMsgExtraSteps : []),
+        ];
         return {
           id: `agent-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
           senderType: 'agent',
@@ -2957,7 +2991,7 @@ btn.addEventListener('click', () => {
             isLast && engineResult.appliedOps.length > 0 ? engineResult.appliedOps : undefined,
           bibleUpdates:
             isLast && appliedBibleUpdates.length > 0 ? appliedBibleUpdates : undefined,
-          activityLog: isLast && turnActivityLog.length > 0 ? turnActivityLog : undefined,
+          activityLog: mergedActivityLog.length > 0 ? mergedActivityLog : undefined,
           workReport: isLast ? resolvedWorkReport : undefined,
         };
       });
@@ -4477,6 +4511,7 @@ btn.addEventListener('click', () => {
       onSendSelectionToChat={handleSendSelectionToChat}
       onToggleContextFile={handleToggleContextFile}
       onSetAllContextFiles={handleSetAllContextFiles}
+      onChangeFileAiReadMode={handleChangeFileAiReadMode}
       onOpenRegexTester={() => setIsRegexTesterOpen(true)}
       onOpenCardStudio={() => setIsCardStudioOpen(true)}
       onOpenGitHubStudio={() => setIsGitHubStudioOpen(true)}

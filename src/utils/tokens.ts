@@ -1,4 +1,5 @@
 import { ChatMessage, ProjectBibleItem, ProjectFile } from '../types';
+import { formatSmartFilesContext } from './largeFileEngine';
 
 /**
  * Lightweight client-side token estimator calibrated for Thai + English + Code.
@@ -39,9 +40,10 @@ export function estimateWorkspaceContextTokens(params: {
     .map((m) => `${m.speaker}: ${m.content}${m.snippetRef ? m.snippetRef.text : ''}`)
     .join('\n');
 
-  const filesText = params.selectedFiles
-    .map((f) => `${f.filename}\n${f.content}`)
-    .join('\n');
+  const filesText =
+    params.selectedFiles.length > 0
+      ? formatSmartFilesContext(params.selectedFiles).text
+      : '';
 
   const bibleText = params.bible
     .filter((b) => b.enabled)

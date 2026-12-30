@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronRight,
   ChevronDown,
@@ -16,11 +16,15 @@ import {
   UserCheck,
   Send,
 } from 'lucide-react';
-import { AgentActivityStep, AgentWorkReport } from '../types';
+import { AgentActivityStep, AgentMember, AgentWorkReport } from '../types';
+import { getAgentColorInlineStyles } from '../data/presets';
 
 interface AgentActivityLogProps {
   steps?: AgentActivityStep[];
   workReport?: AgentWorkReport;
+  teamMembers?: AgentMember[];
+  isLive?: boolean;
+  placement?: 'top' | 'bottom';
   onOpenFileByName?: (filename: string) => void;
   onTriggerHandoff?: (nextOwner: string, nextTask?: string) => void;
   isBusy?: boolean;
@@ -31,6 +35,12 @@ interface AgentActivityLogProps {
  * "อ่านไฟล์ 1 ไฟล์, แก้ไขไฟล์ 2 ไฟล์, ส่งไม้ต่อ 1 ขั้น"
  */
 function buildActivitySummary(steps: AgentActivityStep[]): string {
+  const runningStep = steps.find((s) => s.status === 'running');
+  if (runningStep) {
+    const actorPrefix = runningStep.actor ? `${runningStep.actor} กำลัง` : 'กำลัง';
+    return `${actorPrefix}${runningStep.label}${runningStep.detail ? ` · ${runningStep.detail}` : ''}...`;
+  }
+
   let reads = 0;
   let searches = 0;
   let edits = 0;
@@ -70,8 +80,8 @@ function buildActivitySummary(steps: AgentActivityStep[]): string {
   }
 
   const parts: string[] = [];
-  if (reads > 0) parts.push(`อ่านไฟล์ ${reads} ไฟล์`);
   if (searches > 0) parts.push(`ค้นหา ${searches} จุด`);
+  if (reads > 0) parts.push(`อ่านไฟล์ ${reads} ช่วง`);
   if (creates > 0) parts.push(`สร้างไฟล์ ${creates} ไฟล์`);
   if (edits > 0) parts.push(`แก้ไขไฟล์ ${edits} ไฟล์`);
   if (bible > 0) parts.push(`อัปเดต Bible ${bible} ข้อ`);
@@ -82,7 +92,10 @@ function buildActivitySummary(steps: AgentActivityStep[]): string {
   return parts.length > 0 ? parts.join(', ') : `กิจกรรมทำงาน ${steps.length} รายการ`;
 }
 
-function getStepIcon(kind: AgentActivityStep['kind']) {
+function getStepIcon(kind: AgentActivityStep['kind'], status?: AgentActivityStep['status']) {
+  if (status === 'running') {
+    return <Loader2 className="h-3.5 w-3.5 text-cyan-400 animate-spin shrink-0" />;
+  }
   switch (kind) {
     case 'read_file':
       return <BookOpen className="h-3.5 w-3.5 text-sky-400 shrink-0" />;
@@ -106,12 +119,22 @@ function getStepIcon(kind: AgentActivityStep['kind']) {
 export const AgentActivityLog: React.FC<AgentActivityLogProps> = ({
   steps,
   workReport,
+  teamMembers,
+  isLive = false,
+  placement = 'bottom',
   onOpenFileByName,
   onTriggerHandoff,
   isBusy,
 }) => {
-  const [activityExpanded, setActivityExpanded] = useState(false);
+  const hasRunningStep = Boolean(steps?.some((s) => s.status === 'running'));
+  const [activityExpanded, setActivityExpanded] = useState(Boolean(isLive || hasRunningStep));
   const [batchesExpanded, setBatchesExpanded] = useState(true);
+
+  useEffect(() => {
+    if (isLive || hasRunningStep) {
+      setActivityExpanded(true);
+    }
+  }, [isLive, hasRunningStep]);
 
   const hasSteps = Boolean(steps && steps.length > 0);
   const hasReport = Boolean(
@@ -128,6 +151,14 @@ export const AgentActivityLog: React.FC<AgentActivityLogProps> = ({
     [steps]
   );
 
+  const resolveActorColor = (actorName?: string) => {
+    if (!actorName || !teamMembers || teamMembers.length === 0) return undefined;
+    const matched = teamMembers.find(
+      (m) => m.name.toLowerCase() === actorName.trim().toLowerCase()
+    );
+    return matched ? getAgentColorInlineStyles(matched.color).nameStyle : undefined;
+  };
+
   if (!hasSteps && !hasReport) return null;
 
   const doneBatchCount =
@@ -135,10 +166,20 @@ export const AgentActivityLog: React.FC<AgentActivityLogProps> = ({
   const totalBatchCount = workReport?.batches?.length ?? 0;
 
   return (
-    <div className="mt-2.5 space-y-2 min-w-0 max-w-full overflow-hidden">
+    <div
+      className={`${
+        placement === 'top' ? 'mb-2.5' : 'mt-2.5'
+      } space-y-2 min-w-0 max-w-full overflow-hidden`}
+    >
       {/* 1. Claude-Style Collapsible Activity Strip */}
       {hasSteps && steps && (
-        <div className="rounded-lg border border-slate-800/90 bg-[#0A101E] overflow-hidden max-w-full">
+        <div
+          className={`rounded-lg border overflow-hidden max-w-full ${
+            isLive || hasRunningStep
+              ? 'border-cyan-500/35 bg-cyan-950/20'
+              : 'border-slate-800/90 bg-[#0A101E]'
+          }`}
+        >
           <button
             type="button"
             onClick={() => setActivityExpanded((prev) => !prev)}
@@ -146,11 +187,21 @@ export const AgentActivityLog: React.FC<AgentActivityLogProps> = ({
             className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-slate-400 hover:text-slate-200 transition-colors"
           >
             <span className="inline-flex items-center gap-1.5 min-w-0">
-              <GitCommitHorizontal className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-              <span className="truncate font-medium text-slate-300">{summaryText}</span>
+              {hasRunningStep ? (
+                <Loader2 className="h-3.5 w-3.5 text-cyan-400 animate-spin shrink-0" />
+              ) : (
+                <GitCommitHorizontal className="h-3.5 w-3.5 text-sky-400/80 shrink-0" />
+              )}
+              <span
+                className={`truncate font-medium ${
+                  hasRunningStep ? 'text-cyan-200' : 'text-slate-300'
+                }`}
+              >
+                {summaryText}
+              </span>
             </span>
             <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-500 whitespace-nowrap shrink-0">
-              <span>{activityExpanded ? 'ย่อ' : 'ดูขั้นตอน'}</span>
+              <span>{activityExpanded ? 'ย่อ' : `ดู ${steps.length} ขั้นตอน`}</span>
               {activityExpanded ? (
                 <ChevronDown className="h-3.5 w-3.5 text-sky-400" />
               ) : (
@@ -161,48 +212,64 @@ export const AgentActivityLog: React.FC<AgentActivityLogProps> = ({
 
           {activityExpanded && (
             <div className="border-t border-slate-800/80 divide-y divide-slate-800/60">
-              {steps.map((step) => (
-                <div
-                  key={step.id}
-                  className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 px-3 py-2 text-[11.5px] min-w-0"
-                >
-                  <div className="flex items-start gap-2 min-w-0 flex-1">
-                    <span className="mt-0.5 shrink-0">{getStepIcon(step.kind)}</span>
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-slate-200 min-w-0">
-                        <span className="font-medium break-all [overflow-wrap:anywhere] leading-snug">
-                          {step.label}
-                        </span>
-                        {step.lineRange && (
-                          <span className="font-mono text-[10.5px] text-sky-300 tabular-nums shrink-0">
-                            ({step.lineRange})
+              {steps.map((step) => {
+                const actorStyle = resolveActorColor(step.actor);
+                return (
+                  <div
+                    key={step.id}
+                    className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 px-3 py-2 text-[11.5px] min-w-0"
+                  >
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      <span className="mt-0.5 shrink-0">
+                        {getStepIcon(step.kind, step.status)}
+                      </span>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-slate-200 min-w-0">
+                          {step.actor && !step.targetActor && (
+                            <span
+                              style={actorStyle}
+                              className="font-semibold text-sky-300 shrink-0"
+                            >
+                              {step.actor}
+                            </span>
+                          )}
+                          {step.actor && !step.targetActor && (
+                            <span className="text-slate-600">·</span>
+                          )}
+                          <span className="font-medium break-all [overflow-wrap:anywhere] leading-snug">
+                            {step.label}
                           </span>
-                        )}
-                        {step.actor && step.targetActor && (
-                          <span className="text-[11px] text-violet-300 break-words">
-                            {step.actor} → {step.targetActor}
-                          </span>
+                          {step.lineRange && (
+                            <span className="font-mono text-[10.5px] text-sky-300 tabular-nums shrink-0">
+                              ({step.lineRange})
+                            </span>
+                          )}
+                          {step.actor && step.targetActor && (
+                            <span className="text-[11px] text-violet-300 break-words">
+                              {step.actor} → {step.targetActor}
+                            </span>
+                          )}
+                        </div>
+                        {step.detail && (
+                          <div className="text-[11px] text-slate-400 leading-snug break-words [overflow-wrap:anywhere]">
+                            {step.detail}
+                          </div>
                         )}
                       </div>
-                      {step.detail && (
-                        <div className="text-[11px] text-slate-400 leading-snug break-words [overflow-wrap:anywhere]">
-                          {step.detail}
-                        </div>
-                      )}
                     </div>
-                  </div>
 
-                  {step.filename && onOpenFileByName && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenFileByName(step.filename!)}
-                      className="rounded border border-slate-700/80 bg-slate-800/60 px-2 py-0.5 text-[10.5px] text-sky-300 hover:border-sky-500/40 hover:text-sky-200 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      เปิดไฟล์
-                    </button>
-                  )}
-                </div>
-              ))}
+                    {step.filename && onOpenFileByName && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenFileByName(step.filename!)}
+                        className="rounded border border-slate-700/80 bg-slate-800/60 px-2 py-0.5 text-[10.5px] text-sky-300 hover:border-sky-500/40 hover:text-sky-200 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        เปิดไฟล์
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

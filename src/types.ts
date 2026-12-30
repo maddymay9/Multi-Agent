@@ -208,6 +208,8 @@ export interface MultimodalAttachment {
   base64Data: string;
 }
 
+export type FileAiReadMode = 'auto' | 'full' | 'outline';
+
 export interface ProjectFile {
   id: string;
   filename: string;
@@ -220,6 +222,8 @@ export interface ProjectFile {
    * - `null` or `undefined` = shared team-wide file (ไฟล์กลางทีม ใช้ร่วมกันทุกแชทในทีม)
    */
   sessionId?: string | null;
+  /** Per-file AI read policy: 'auto' (outline if large), 'full' (force full read), 'outline' (outline-only to save tokens) */
+  aiReadMode?: FileAiReadMode;
   /** Present for binary attachments such as uploaded PNG/JPG/WEBP images and PDFs */
   mimeType?: string;
   /** Base64 Data URL persisted in IndexedDB for native preview & Multimodal AI vision */

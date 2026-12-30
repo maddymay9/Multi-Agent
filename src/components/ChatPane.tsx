@@ -1705,12 +1705,24 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </div>
             )}
 
+            {/* Claude-Style Live & Completed Activity Log (Top of card — before & after answering) */}
+            {msg.activityLog && msg.activityLog.length > 0 && (
+              <AgentActivityLog
+                steps={msg.activityLog}
+                teamMembers={team.members}
+                isLive={isLiveStream}
+                placement="top"
+                onOpenFileByName={(filename) => onOpenFile(filename)}
+              />
+            )}
+
             {msg.content ? (
               <>
                 <MarkdownRenderer
                   content={shownContent}
                   compact={uiPrefs.fontSize === 'sm'}
                   isStreaming={isLiveStream || continuingMessageId === msg.id}
+                  teamMembers={team.members}
                   onSaveCodeToFile={
                     isLiveStream || continuingMessageId === msg.id
                       ? undefined
@@ -1799,22 +1811,21 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 />
               ))}
 
-            {/* Claude-Style Collapsible Activity Log & Handoff / Sub-Batch Report */}
-            {!isLiveStream &&
-              ((msg.activityLog && msg.activityLog.length > 0) || msg.workReport) && (
-                <AgentActivityLog
-                  steps={msg.activityLog}
-                  workReport={msg.workReport}
-                  onOpenFileByName={(filename) => onOpenFile(filename)}
-                  onTriggerHandoff={(nextOwner, nextTask) => {
-                    const directive = nextTask
-                      ? `@${nextOwner} รับไม้ต่อเลยครับ — งานถัดไป: ${nextTask}`
-                      : `@${nextOwner} รับไม้ต่อจากรอบก่อนหน้าและทำขั้นถัดไปต่อเลยครับ`;
-                    onSendMessage(directive);
-                  }}
-                  isBusy={isGenerating || autoDebate.active || pipeline.active}
-                />
-              )}
+            {/* Handoff & Sub-Batch Progress Report Card */}
+            {!isLiveStream && msg.workReport && (
+              <AgentActivityLog
+                workReport={msg.workReport}
+                teamMembers={team.members}
+                onOpenFileByName={(filename) => onOpenFile(filename)}
+                onTriggerHandoff={(nextOwner, nextTask) => {
+                  const directive = nextTask
+                    ? `@${nextOwner} รับไม้ต่อเลยครับ — งานถัดไป: ${nextTask}`
+                    : `@${nextOwner} รับไม้ต่อจากรอบก่อนหน้าและทำขั้นถัดไปต่อเลยครับ`;
+                  onSendMessage(directive);
+                }}
+                isBusy={isGenerating || autoDebate.active || pipeline.active}
+              />
+            )}
 
             {/* Proposal Diff Staging Cards */}
             {!isLiveStream && msg.proposals && msg.proposals.length > 0 && (

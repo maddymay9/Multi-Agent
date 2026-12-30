@@ -479,6 +479,11 @@ export async function testBackendConnection(params: {
   }
 }
 
+const FILE_CONSOLIDATION_RULE = `กฎกันสร้างไฟล์ซ้ำซ้อน (Consolidate & Patch-First — สำคัญมาก!):
+- **ตรวจรายชื่อไฟล์ที่มีอยู่ใน Workbench ก่อนทุกครั้ง**: หากมีไฟล์เรื่องเดียวกัน/รายงานหลักอยู่แล้ว และรอบนี้เป็นการปรับแก้ ขยายเนื้อหา หรือเพิ่มหัวข้อย่อย ให้ใช้ \`action="patch"\` แก้หรือต่อเติมหัวข้อ \`##\` ใหม่เข้าไปในไฟล์เดิม — **ห้ามสร้างไฟล์ใหม่ชื่อคล้ายๆ กันสะสมทุกเทิร์น!**
+- ใช้ \`action="create"\` เฉพาะเมื่อเป็นหัวข้อใหม่แยกชัดเจน, ชนิดไฟล์ต่างกัน (เช่น \`.svg\`, \`.html\`, \`.json\`), หรือผู้ใช้สั่งชัดเจนให้แยกเป็นไฟล์ใหม่
+- แม้ผู้ใช้จะเปิดสกิลสร้างไฟล์/รายงานไว้ หากเทิร์นนี้เป็นแค่การคุย/ถามตอบ/ระดมสมองเบื้องต้น ไม่จำเป็นต้องสร้างไฟล์ใหม่ทุกครั้ง`;
+
 function getFileOpsInstruction(fileIntentMode: FileIntentMode): string {
   if (fileIntentMode === 'chat-only') {
     return `กติกาไฟล์โปรเจค (โหมดคุยอย่างเดียว):
@@ -488,7 +493,8 @@ function getFileOpsInstruction(fileIntentMode: FileIntentMode): string {
   if (fileIntentMode === 'auto-apply') {
     return `กติกาไฟล์โปรเจค (โหมดเขียนลงไฟล์ทันที):
 - เมื่อมีการร่างเอกสาร โค้ด หรือแก้ไขไฟล์ ให้ส่งแท็ก <file_op mode="apply" action="create|overwrite|patch" filename="ชื่อไฟล์" summary="คำอธิบาย"> ด้านล่างสุดหลังจบการสนทนา
-- หากเป็นแค่การทักทายหรือยังไม่มีเนื้อหาลงไฟล์ ไม่ต้องส่ง <file_op>`;
+- หากเป็นแค่การทักทายหรือยังไม่มีเนื้อหาลงไฟล์ ไม่ต้องส่ง <file_op>
+${FILE_CONSOLIDATION_RULE}`;
   }
 
   return `กติกาการจัดการไฟล์แบบอัตโนมัติอัจฉริยะ (Auto-Intent File Director):
@@ -496,6 +502,8 @@ function getFileOpsInstruction(fileIntentMode: FileIntentMode): string {
 1. **ยังอยู่ระหว่างคุย/ปรึกษา/แตกไอเดียเบื้องต้น**: ไม่ต้องส่งแท็ก <file_op> เลย — โฟกัสที่การคุยและวิเคราะห์ให้ลึกเต็มที่ก่อน
 2. **ไอเดียเริ่มตกผลึก หรือมีร่างเอกสาร/โค้ด/Blueprint ที่ควรขึ้นเป็นไฟล์ให้ผู้ใช้ตรวจ**: ส่งแท็ก <file_op mode="propose" action="create|overwrite|patch" filename="..." summary="..."> เพื่อให้ระบบขึ้นการ์ด Proposal พร้อม Diff ให้ผู้ใช้กด Accept / Reject เอง
 3. **ผู้ใช้สั่งชัดเจนให้เขียน/สร้าง/แก้ไขไฟล์ทันที** (เช่น "เขียนลงไฟล์เลย", "อัปเดต GDD ให้หน่อย", "แก้โค้ดท่อนนี้"): ส่งแท็ก <file_op mode="apply" action="create|overwrite|patch" filename="..." summary="..."> (หรือ mode="propose" หากเป็นการแก้ใหญ่ที่มีความเสี่ยง)
+
+${FILE_CONSOLIDATION_RULE}
 
 รูปแบบแท็ก <file_op>:
 - สำหรับสร้างใหม่หรือเขียนทับทั้งไฟล์:
@@ -544,8 +552,8 @@ const WORK_REPORT_TAG_GUIDE = `รายงานคืบหน้า Sub-batch
 </work_status>`;
 
 const VISUAL_AND_DELIVERABLE_GUIDE = `ความสามารถสร้างภาพด้วยโค้ด (SVG/Canvas) และส่งออกไฟล์จริง (PDF/PNG/SVG/Word/CSV):
-- **เมื่อผู้ใช้ขอให้วาดภาพร่าง แผนภาพระบบ ภาพสรุป Infographic หรืออยาก "เห็นภาพ"**: ให้วาดด้วยโค้ด \`\`\`svg ... \`\`\` คุณภาพสูง (ระบุ \`viewBox="0 0 960 600"\` หรือสัดส่วนที่เหมาะ, ใช้ \`<defs>\` ไล่สี/เงา, จัดเลย์เอาต์การ์ด กล่อง ลูกศร ไอคอนเวกเตอร์ และข้อความภาษาไทยให้อ่านชัดเจนไม่ซ้อนทับกัน) หรือ \`\`\`html ... \`\`\` (HTML+CSS+SVG/Canvas) — แอปจะเรนเดอร์เป็นภาพสดในแชทให้อัตโนมัติพร้อมปุ่มโหลด **PNG / SVG / PDF**
-- **เมื่อผู้ใช้ขอให้สร้างไฟล์ PDF / รายงานพร้อมภาพ / หรือส่งไฟล์ฟอร์แมตอื่นๆ (.csv, .json, .html, .svg, .md, .txt)**: ให้สร้างไฟล์ฉบับสมบูรณ์ผ่านแท็ก \`<file_op>\` (สำหรับรายงาน PDF ให้สร้างไฟล์ \`.md\` ที่ฝังแผนภาพ \`\`\`svg ... \`\`\` ด้านใน หรือไฟล์ \`.html\` สไตล์รายงาน A4 สะอาดตา) — แอปจะมีปุ่ม **โหลด PDF / โหลด PNG / โหลด Word (.doc) / โหลดไฟล์ต้นฉบับ** ให้ผู้ใช้กดรับไฟล์จริงได้ทันทีจากทั้งในแชทและ Workbench`;
+- **เมื่อผู้ใช้ขอให้วาดภาพร่าง แผนภาพระบบ ภาพสรุป Infographic หรืออยาก "เห็นภาพ"**: ให้วาดด้วยโค้ด \`\`\`svg ... \`\`\` คุณภาพสูง (ระบุ \`viewBox="0 0 960 600"\` และ \`width="960" height="600"\` หรือสัดส่วนที่เหมาะ, ใช้ \`<defs>\` ไล่สี/เงา, จัดเลย์เอาต์การ์ด กล่อง ลูกศร ไอคอนเวกเตอร์ และข้อความภาษาไทยให้อ่านชัดเจนไม่ซ้อนทับกัน) หรือ \`\`\`html ... \`\`\` (HTML+CSS+SVG/Canvas) — แอปจะเรนเดอร์เป็นภาพสดในแชทให้อัตโนมัติพร้อมปุ่มโหลด **PNG / SVG / PDF**
+- **เมื่อผู้ใช้ขอให้สร้างหรืออัปเดตไฟล์ PDF / รายงาน / หรือไฟล์ฟอร์แมตอื่นๆ (.csv, .json, .html, .svg, .md, .txt)**: ตรวจไฟล์ที่มีอยู่ก่อนเสมอ หากมีรายงานเดิมเรื่องเดียวกันให้ใช้ \`action="patch"\` แก้หรือต่อเติมไฟล์เดิมแทนการสร้างไฟล์ซ้ำซ้อน (สร้างไฟล์ใหม่เฉพาะเมื่อยังไม่มีหรือผู้ใช้สั่งแยกไฟล์)`;
 
 function buildSkillsDirectiveSection(activeSkills?: SkillItem[]): string {
   if (!activeSkills || activeSkills.length === 0) return '';
@@ -1603,6 +1611,7 @@ export interface StreamProgressPayload {
     isStreaming: boolean;
     modelUsed?: string;
     sources?: WebSourceCitation[];
+    activityLog?: AgentActivityStep[];
   }>;
   activeSpeaker: { speaker: string; role: string; modelUsed?: string } | null;
 }
@@ -1649,6 +1658,7 @@ export interface RunTeamStreamResult {
     modelUsed?: string;
     metrics?: MessageMetrics;
     sources?: WebSourceCitation[];
+    activityLog?: AgentActivityStep[];
   }>;
   fileOps: AIFileOperation[];
   decisions: DecisionCardData[];
@@ -1995,9 +2005,16 @@ export async function runTeamStreamTurn(
                     isStreaming: true,
                     modelUsed: cleanDefaultModel,
                     sources: sourcesSoFar.length > 0 ? sourcesSoFar : undefined,
+                    activityLog: activityLog.length > 0 ? [...activityLog] : undefined,
                   },
                 ]
               : [];
+          if (progressMessages.length > 0 && activityLog.length > 0) {
+            progressMessages[0] = {
+              ...progressMessages[0],
+              activityLog: [...activityLog],
+            };
+          }
           onProgress({
             messages: progressMessages,
             activeSpeaker: lastMsg
@@ -2007,8 +2024,8 @@ export async function runTeamStreamTurn(
         },
       });
 
-    let streamRes = await runXmlPass(built.promptText);
     const activityLog: AgentActivityStep[] = [];
+    let streamRes = await runXmlPass(built.promptText);
 
     // Multi-Hop Agentic Large-File Search & Read Loop (up to 2 autonomous hops like Claude Code)
     if (built.hasLargeFiles && !signal?.aborted) {
@@ -2030,12 +2047,57 @@ export async function runTeamStreamTurn(
 
         if (freshReqs.length === 0) break;
 
-        // Show live Claude-style inspecting status while fetching excerpts locally
+        // Attribute search/read step to the active speaker if found, else first active member
+        const speakerMatch = streamRes.text.match(/<message\b[^>]*\bspeaker\s*=\s*["']([^"']+)["']/i);
+        const inspectActor = speakerMatch?.[1]?.trim() || fallbackSpeaker.speaker;
+
+        const runningSteps: AgentActivityStep[] = freshReqs.map((req, idx) =>
+          req.type === 'read_range'
+            ? {
+                id: `act-read-${Date.now()}-${hop}-${idx}`,
+                kind: 'read_file',
+                label: `อ่านไฟล์ ${req.file}`,
+                filename: req.file,
+                actor: inspectActor,
+                lineRange:
+                  typeof req.start === 'number' && typeof req.end === 'number'
+                    ? `L${req.start}–L${req.end}`
+                    : undefined,
+                detail:
+                  typeof req.start === 'number' && typeof req.end === 'number'
+                    ? `เจาะอ่านบรรทัด ${req.start}–${req.end} จากไฟล์`
+                    : 'เจาะอ่านช่วงข้อมูลจากไฟล์',
+                status: 'running',
+              }
+            : {
+                id: `act-search-${Date.now()}-${hop}-${idx}`,
+                kind: 'search_file',
+                label: `ค้นหาใน ${req.file}`,
+                filename: req.file,
+                actor: inspectActor,
+                detail: req.query ? `คำค้น: "${req.query}"` : 'ค้นหาตำแหน่งในไฟล์',
+                status: 'running',
+              }
+        );
+
+        const stepStartIndex = activityLog.length;
+        activityLog.push(...runningSteps);
+
+        // Emit live Claude-style activity card BEFORE the next pass answers
         const firstReq = freshReqs[0];
         onProgress({
-          messages: [],
+          messages: [
+            {
+              speaker: inspectActor,
+              role: fallbackSpeaker.role,
+              content: '',
+              isStreaming: true,
+              modelUsed: cleanDefaultModel,
+              activityLog: [...activityLog],
+            },
+          ],
           activeSpeaker: {
-            speaker: fallbackSpeaker.speaker,
+            speaker: inspectActor,
             role:
               firstReq.type === 'search_file'
                 ? `กำลังค้นหา "${firstReq.query}" ใน ${firstReq.file}...`
@@ -2044,38 +2106,31 @@ export async function runTeamStreamTurn(
           },
         });
 
-        freshReqs.forEach((req, idx) => {
-          if (req.type === 'read_range') {
-            activityLog.push({
-              id: `act-read-${Date.now()}-${hop}-${idx}`,
-              kind: 'read_file',
-              label: `อ่านไฟล์ ${req.file}`,
-              filename: req.file,
-              lineRange:
-                typeof req.start === 'number' && typeof req.end === 'number'
-                  ? `L${req.start}–L${req.end}`
-                  : undefined,
-              detail:
-                typeof req.start === 'number' && typeof req.end === 'number'
-                  ? `ดึงช่วงบรรทัด ${req.start}–${req.end} จากไฟล์ขนาดใหญ่`
-                  : 'อ่านช่วงโค้ดจากไฟล์ขนาดใหญ่',
-              status: 'done',
-            });
-          } else {
-            activityLog.push({
-              id: `act-search-${Date.now()}-${hop}-${idx}`,
-              kind: 'search_file',
-              label: `ค้นหาใน ${req.file}`,
-              filename: req.file,
-              detail: req.query ? `คำค้น: "${req.query}"` : 'ค้นหาตำแหน่งในไฟล์',
-              status: 'done',
-            });
-          }
-        });
-
         const fulfilled = fulfillAgentFileInspectRequests(freshReqs, files);
+        for (let k = stepStartIndex; k < activityLog.length; k += 1) {
+          activityLog[k] = { ...activityLog[k], status: fulfilled ? 'done' : 'failed' };
+        }
         if (!fulfilled) break;
         accumulatedInspectChunks.push(fulfilled);
+
+        // Update completed checkmarks while waiting for next pass tokens
+        onProgress({
+          messages: [
+            {
+              speaker: inspectActor,
+              role: fallbackSpeaker.role,
+              content: '',
+              isStreaming: true,
+              modelUsed: cleanDefaultModel,
+              activityLog: [...activityLog],
+            },
+          ],
+          activeSpeaker: {
+            speaker: inspectActor,
+            role: 'กำลังสรุปและเรียบเรียงคำตอบจากข้อมูลที่ค้นเจอ...',
+            modelUsed: cleanDefaultModel,
+          },
+        });
 
         const isLastHop = hop >= MAX_INSPECT_HOPS - 1;
         const nextPassBuilt = buildSharedContextPrompt({
@@ -2120,6 +2175,7 @@ export async function runTeamStreamTurn(
             idx === messages.length - 1 && streamRes.sources.length > 0
               ? streamRes.sources
               : undefined,
+          activityLog: idx === 0 && activityLog.length > 0 ? [...activityLog] : undefined,
         }))
         .filter((m) => m.content.length > 0),
       fileOps: fileIntentMode === 'chat-only' ? [] : finalParsed.fileOps,
@@ -2131,7 +2187,7 @@ export async function runTeamStreamTurn(
     };
   }
 
-  // MODE 2: Deep Roundtable (Sequential Per-Agent Calls)
+  // MODE 2: Deep Roundtable (Sequential Per-Agent Calls + Per-Member Multi-Hop File Search/Read)
   const speakersToRun = mentionedMembers.length > 0 ? mentionedMembers : activeMembers;
   const accumulatedMessages: Array<{
     speaker: string;
@@ -2141,10 +2197,12 @@ export async function runTeamStreamTurn(
     modelUsed: string;
     metrics?: MessageMetrics;
     sources?: WebSourceCitation[];
+    activityLog?: AgentActivityStep[];
   }> = [];
   let collectedFileOps: AIFileOperation[] = [];
   let collectedDecisions: DecisionCardData[] = [];
   let collectedBibleUpserts: AIBibleUpsert[] = [];
+  const roundtableActivityLog: AgentActivityStep[] = [];
   let latestWorkReport: AgentWorkReport | undefined;
   const allSources: WebSourceCitation[] = [];
 
@@ -2154,6 +2212,7 @@ export async function runTeamStreamTurn(
     const isLast = i === speakersToRun.length - 1;
     const memberModel =
       (member.modelOverride || '').replace(/^models\//, '').trim() || cleanDefaultModel;
+    const memberActivityLog: AgentActivityStep[] = [];
 
     const systemInstruction = buildRoundtableAgentSystemInstruction(
       team,
@@ -2192,9 +2251,8 @@ export async function runTeamStreamTurn(
       activeSpeaker: { speaker: member.name, role: member.role, modelUsed: memberModel },
     });
 
-    let streamRes: SseStreamResult;
-    try {
-      streamRes = await fetchSseWithFallback({
+    const runMemberPass = (promptTextToSend: string) =>
+      fetchSseWithFallback({
         provider,
         baseUrl,
         apiKey,
@@ -2208,7 +2266,7 @@ export async function runTeamStreamTurn(
         reasoningEffort,
         enableGoogleSearch,
         systemInstruction,
-        promptText: built.promptText,
+        promptText: promptTextToSend,
         attachments: multimodalAttachments,
         signal,
         onUsageRecord,
@@ -2231,6 +2289,7 @@ export async function runTeamStreamTurn(
                 isStreaming: true,
                 modelUsed: memberModel,
                 sources: sourcesSoFar,
+                activityLog: memberActivityLog.length > 0 ? [...memberActivityLog] : undefined,
               },
             ],
             activeSpeaker: {
@@ -2241,6 +2300,135 @@ export async function runTeamStreamTurn(
           });
         },
       });
+
+    let streamRes: SseStreamResult;
+    try {
+      streamRes = await runMemberPass(built.promptText);
+
+      // Multi-Hop Agentic Large-File Search & Read Loop per Roundtable Member (up to 2 hops)
+      if (built.hasLargeFiles && !signal?.aborted) {
+        const MAX_INSPECT_HOPS = 2;
+        const executedKeys = new Set<string>();
+        const accumulatedInspectChunks: string[] = [];
+
+        for (let hop = 0; hop < MAX_INSPECT_HOPS && !signal?.aborted; hop += 1) {
+          const rawReqs = extractAgentFileInspectRequests(streamRes.text);
+          const freshReqs = rawReqs.filter((req) => {
+            const key =
+              req.type === 'read_range'
+                ? `read:${req.file.toLowerCase()}:${req.start}:${req.end}`
+                : `search:${req.file.toLowerCase()}:${(req.query || '').toLowerCase()}`;
+            if (executedKeys.has(key)) return false;
+            executedKeys.add(key);
+            return true;
+          });
+
+          if (freshReqs.length === 0) break;
+
+          const runningSteps: AgentActivityStep[] = freshReqs.map((req, idx) =>
+            req.type === 'read_range'
+              ? {
+                  id: `act-rt-read-${Date.now()}-${i}-${hop}-${idx}`,
+                  kind: 'read_file',
+                  label: `อ่านไฟล์ ${req.file}`,
+                  filename: req.file,
+                  actor: member.name,
+                  lineRange:
+                    typeof req.start === 'number' && typeof req.end === 'number'
+                      ? `L${req.start}–L${req.end}`
+                      : undefined,
+                  detail:
+                    typeof req.start === 'number' && typeof req.end === 'number'
+                      ? `เจาะอ่านบรรทัด ${req.start}–${req.end} จากไฟล์`
+                      : 'เจาะอ่านช่วงข้อมูลจากไฟล์',
+                  status: 'running',
+                }
+              : {
+                  id: `act-rt-search-${Date.now()}-${i}-${hop}-${idx}`,
+                  kind: 'search_file',
+                  label: `ค้นหาใน ${req.file}`,
+                  filename: req.file,
+                  actor: member.name,
+                  detail: req.query ? `คำค้น: "${req.query}"` : 'ค้นหาตำแหน่งในไฟล์',
+                  status: 'running',
+                }
+          );
+
+          const stepStartIdx = memberActivityLog.length;
+          memberActivityLog.push(...runningSteps);
+
+          const firstReq = freshReqs[0];
+          onProgress({
+            messages: [
+              ...accumulatedMessages.map((m) => ({ ...m, isStreaming: false })),
+              {
+                speaker: member.name,
+                role: member.role,
+                content: '',
+                isStreaming: true,
+                modelUsed: memberModel,
+                activityLog: [...memberActivityLog],
+              },
+            ],
+            activeSpeaker: {
+              speaker: member.name,
+              role:
+                firstReq.type === 'search_file'
+                  ? `กำลังค้นหา "${firstReq.query}" ใน ${firstReq.file}...`
+                  : `กำลังอ่าน ${firstReq.file} (L${firstReq.start}–L${firstReq.end})...`,
+              modelUsed: memberModel,
+            },
+          });
+
+          const fulfilled = fulfillAgentFileInspectRequests(freshReqs, files);
+          for (let k = stepStartIdx; k < memberActivityLog.length; k += 1) {
+            memberActivityLog[k] = {
+              ...memberActivityLog[k],
+              status: fulfilled ? 'done' : 'failed',
+            };
+          }
+          if (!fulfilled) break;
+          accumulatedInspectChunks.push(fulfilled);
+
+          onProgress({
+            messages: [
+              ...accumulatedMessages.map((m) => ({ ...m, isStreaming: false })),
+              {
+                speaker: member.name,
+                role: member.role,
+                content: '',
+                isStreaming: true,
+                modelUsed: memberModel,
+                activityLog: [...memberActivityLog],
+              },
+            ],
+            activeSpeaker: {
+              speaker: member.name,
+              role: 'กำลังสรุปคำตอบจากข้อมูลที่ค้นเจอ...',
+              modelUsed: memberModel,
+            },
+          });
+
+          const isLastHop = hop >= MAX_INSPECT_HOPS - 1;
+          const nextPassBuilt = buildSharedContextPrompt({
+            history,
+            compactedMemory,
+            compactedUpToCount,
+            files,
+            bible,
+            userPrompt,
+            snippet,
+            replyTo,
+            isContinueDebate,
+            customDirective,
+            debateRoundInfo,
+            sameTurnMessages: accumulatedMessages,
+            extraInspectContext: accumulatedInspectChunks.join('\n\n'),
+            allowMoreInspect: !isLastHop,
+          });
+          streamRes = await runMemberPass(nextPassBuilt.promptText);
+        }
+      }
     } catch (err) {
       if (signal?.aborted && accumulatedMessages.length > 0) {
         return {
@@ -2248,11 +2436,16 @@ export async function runTeamStreamTurn(
           fileOps: fileIntentMode === 'chat-only' ? [] : collectedFileOps,
           decisions: collectedDecisions,
           bibleUpserts: collectedBibleUpserts,
+          activityLog: roundtableActivityLog,
           sources: allSources,
           cancelled: true,
         };
       }
       throw err;
+    }
+
+    if (memberActivityLog.length > 0) {
+      roundtableActivityLog.push(...memberActivityLog);
     }
 
     const parsedFinal = parseStreamingOutput(
@@ -2282,6 +2475,8 @@ export async function runTeamStreamTurn(
               idx === parsedFinal.messages.length - 1 && streamRes.sources.length > 0
                 ? streamRes.sources
                 : undefined,
+            activityLog:
+              idx === 0 && memberActivityLog.length > 0 ? [...memberActivityLog] : undefined,
           });
         }
       });
@@ -2296,6 +2491,7 @@ export async function runTeamStreamTurn(
           modelUsed: streamRes.modelUsed,
           metrics: streamRes.metrics,
           sources: streamRes.sources.length > 0 ? streamRes.sources : undefined,
+          activityLog: memberActivityLog.length > 0 ? [...memberActivityLog] : undefined,
         });
       }
     }
@@ -2323,6 +2519,7 @@ export async function runTeamStreamTurn(
     fileOps: fileIntentMode === 'chat-only' ? [] : collectedFileOps,
     decisions: collectedDecisions,
     bibleUpserts: collectedBibleUpserts,
+    activityLog: roundtableActivityLog,
     workReport: latestWorkReport,
     sources: allSources,
   };

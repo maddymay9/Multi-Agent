@@ -172,6 +172,12 @@ export function searchInFile(
   return matches;
 }
 
+export function shouldSendFileAsOutline(file: ProjectFile): boolean {
+  if (file.aiReadMode === 'full') return false;
+  if (file.aiReadMode === 'outline') return true;
+  return isLargeFile(file.content);
+}
+
 export function formatSmartFilesContext(files: ProjectFile[]): {
   text: string;
   hasLargeFiles: boolean;
@@ -184,9 +190,11 @@ export function formatSmartFilesContext(files: ProjectFile[]): {
   const blocks = files.map((file) => {
     const ver = file.versions[file.versions.length - 1]?.version ?? 1;
     const totalLines = file.content.split('\n').length;
+    const useOutline = shouldSendFileAsOutline(file);
 
-    if (!isLargeFile(file.content)) {
-      return `=== FILE: ${file.filename} (v${ver} · ${totalLines} lines) ===\n${file.content}\n=== END FILE: ${file.filename} ===`;
+    if (!useOutline) {
+      const forcedTag = file.aiReadMode === 'full' ? ' · บังคับอ่านเต็ม' : '';
+      return `=== FILE: ${file.filename} (v${ver} · ${totalLines} lines${forcedTag}) ===\n${file.content}\n=== END FILE: ${file.filename} ===`;
     }
 
     hasLargeFiles = true;
@@ -196,10 +204,14 @@ export function formatSmartFilesContext(files: ProjectFile[]): {
         ? outline.map((e) => `  L${e.line}: ${e.label}`).join('\n')
         : '  (ไม่พบหัวข้ออัตโนมัติ — ใช้ <search_file> หรือ <read_range> เพื่อตรวจดู)';
     const headSample = sliceFileLines(file.content, 1, 35, 35).numberedText;
+    const modeNote =
+      file.aiReadMode === 'outline'
+        ? '[ผู้ใช้ตั้งค่าโหมดเฉพาะสารบัญเพื่อประหยัดโควต้า Token — ใช้ <search_file> หรือ <read_range> เพื่อเจาะอ่านเฉพาะส่วนที่ต้องการ]'
+        : '[ไฟล์นี้มีขนาดใหญ่ ระบบส่งเฉพาะสารบัญและตัวอย่างต้นไฟล์เพื่อประหยัดโควต้า Token]';
 
     return [
       `=== LARGE FILE (OUTLINE MODE): ${file.filename} (v${ver} · ${totalLines.toLocaleString()} lines · ${file.content.length.toLocaleString()} chars) ===`,
-      `[ไฟล์นี้มีขนาดใหญ่ ระบบส่งเฉพาะสารบัญและตัวอย่างต้นไฟล์เพื่อประหยัดโควต้า Token]`,
+      modeNote,
       `โครงสร้าง/สารบัญ:`,
       outlineText,
       `ตัวอย่างบรรทัด 1–35:`,

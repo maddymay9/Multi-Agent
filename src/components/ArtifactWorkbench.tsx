@@ -9,6 +9,7 @@ import {
   Download,
   Code2,
   Eye,
+  EyeOff,
   GitCompare,
   History,
   RotateCcw,
@@ -44,11 +45,11 @@ import {
   BookOpen,
   FolderGit2,
 } from 'lucide-react';
-import { ProjectFile, SelectionSnippet, WorkbenchViewMode } from '../types';
+import { FileAiReadMode, ProjectFile, SelectionSnippet, WorkbenchViewMode } from '../types';
 import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
 import { detectLanguage, TOKEN_CLASSES, tokenizeLine } from '../utils/syntax';
 import { estimateTextTokens, formatTokenCount } from '../utils/tokens';
-import { isEditorVirtualFile, isLargeFile } from '../utils/largeFileEngine';
+import { isEditorVirtualFile, isLargeFile, shouldSendFileAsOutline } from '../utils/largeFileEngine';
 import { downloadProjectAsZip } from '../utils/exporters';
 import {
   buildStyledDocumentHtml,
@@ -113,6 +114,7 @@ interface ArtifactWorkbenchProps {
   onSendSelectionToChat: (snippet: SelectionSnippet, instruction?: string) => void;
   onToggleContextFile: (fileId: string) => void;
   onSetAllContextFiles: (includeAll: boolean) => void;
+  onChangeFileAiReadMode?: (fileId: string, mode: FileAiReadMode) => void;
   onOpenRegexTester?: () => void;
   onOpenCardStudio?: () => void;
   onOpenGitHubStudio?: () => void;
@@ -199,6 +201,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   onSendSelectionToChat,
   onToggleContextFile,
   onSetAllContextFiles,
+  onChangeFileAiReadMode,
   onOpenRegexTester,
   onOpenCardStudio,
   onOpenGitHubStudio,
@@ -798,8 +801,9 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
 
         {sortedFiles.map((file) => {
           const isActive = activeFile?.id === file.id;
+          const inContext = isFileInContext(file.id);
           const shortName = file.filename.split('/').pop() || file.filename;
-          const large = isLargeFile(file.content);
+          const outlineMode = shouldSendFileAsOutline(file);
           return (
             <div
               key={file.id}
@@ -807,30 +811,75 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
               className={`group flex items-center justify-between gap-1 rounded pr-1.5 py-1 text-[11.5px] transition-colors ${
                 isActive
                   ? 'bg-sky-500/20 text-sky-200 font-medium'
-                  : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                  : inContext
+                  ? 'text-slate-300 hover:bg-slate-800/50 hover:text-slate-100'
+                  : 'text-slate-500 hover:bg-slate-800/40 hover:text-slate-300'
               }`}
             >
               <button
                 type="button"
                 onClick={() => onSelectFile(file.id)}
-                className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                className={`flex items-center gap-1.5 min-w-0 flex-1 text-left ${
+                  !inContext ? 'opacity-60' : ''
+                }`}
               >
                 {getFileIcon(file.filename)}
-                <span className="font-mono truncate">{shortName}</span>
-                {large && (
-                  <span className="rounded bg-emerald-500/20 px-1 text-[9px] font-mono text-emerald-300 shrink-0">
+                <span className={`font-mono truncate ${!inContext ? 'line-through' : ''}`}>
+                  {shortName}
+                </span>
+                {inContext && file.aiReadMode === 'full' && (
+                  <span
+                    title="บังคับให้ AI อ่านเต็มไฟล์"
+                    className="rounded bg-amber-500/20 px-1 text-[9px] font-mono text-amber-300 shrink-0"
+                  >
+                    FULL
+                  </span>
+                )}
+                {inContext && file.aiReadMode !== 'full' && outlineMode && (
+                  <span
+                    title="ส่งเฉพาะสารบัญ + ค้นหาอัตโนมัติ"
+                    className="rounded bg-emerald-500/20 px-1 text-[9px] font-mono text-emerald-300 shrink-0"
+                  >
                     L
                   </span>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => onDeleteFile(file.id)}
-                title={`ลบไฟล์ ${file.filename}`}
-                className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-slate-500 hover:text-rose-400"
-              >
-                <X className="h-3 w-3" />
-              </button>
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleContextFile(file.id);
+                  }}
+                  title={
+                    inContext
+                      ? 'ปิดชั่วคราว (ซ่อนจาก AI โดยไม่ลบไฟล์)'
+                      : 'เปิดให้ AI อ่านไฟล์นี้อีกครั้ง'
+                  }
+                  className={`rounded p-1 transition-colors ${
+                    inContext
+                      ? 'text-emerald-400/80 hover:bg-emerald-500/15 hover:text-emerald-300'
+                      : 'text-slate-500 bg-slate-800/70 hover:text-sky-300'
+                  }`}
+                >
+                  {inContext ? (
+                    <Eye className="h-3 w-3" />
+                  ) : (
+                    <EyeOff className="h-3 w-3" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteFile(file.id);
+                  }}
+                  title={`ลบไฟล์ ${file.filename}`}
+                  className="opacity-70 sm:opacity-0 sm:group-hover:opacity-100 rounded p-1 text-slate-500 hover:text-rose-400 transition-opacity"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
             </div>
           );
         })}
@@ -1585,36 +1634,83 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                       </button>
                     </div>
                   </div>
-                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/80">
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/80">
                     {files.map((file) => {
                       const checked = isFileInContext(file.id);
-                      const large = isLargeFile(file.content);
+                      const readMode: FileAiReadMode = file.aiReadMode || 'auto';
+                      const effectiveOutline = shouldSendFileAsOutline(file);
+                      const isBinaryImg = isBinaryImageProjectFile(file);
                       const fileToks = estimateTextTokens(file.content);
                       return (
-                        <label
+                        <div
                           key={file.id}
-                          className="flex items-center justify-between gap-2 px-3.5 py-2 hover:bg-slate-800/45 cursor-pointer"
+                          className={`px-3.5 py-2 space-y-1.5 transition-colors ${
+                            checked ? 'hover:bg-slate-800/40' : 'bg-slate-950/35 opacity-75'
+                          }`}
                         >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => onToggleContextFile(file.id)}
-                              className="h-3.5 w-3.5 accent-emerald-500 cursor-pointer shrink-0"
-                            />
-                            {getFileIcon(file.filename)}
-                            <span
-                              className={`font-mono text-xs truncate ${
-                                checked ? 'text-slate-100' : 'text-slate-500 line-through'
-                              }`}
-                            >
-                              {file.filename}
+                          <label className="flex items-center justify-between gap-2 cursor-pointer">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => onToggleContextFile(file.id)}
+                                className="h-3.5 w-3.5 accent-emerald-500 cursor-pointer shrink-0"
+                              />
+                              {getFileIcon(file.filename)}
+                              <span
+                                className={`font-mono text-xs truncate ${
+                                  checked ? 'text-slate-100' : 'text-slate-500 line-through'
+                                }`}
+                              >
+                                {file.filename}
+                              </span>
+                            </div>
+                            <span className="font-mono text-[10.5px] text-slate-400 tabular-nums shrink-0">
+                              {!checked
+                                ? 'ปิดชั่วคราว'
+                                : isBinaryImg
+                                ? 'Vision'
+                                : effectiveOutline
+                                ? 'สารบัญ'
+                                : `~${formatTokenCount(fileToks)} tok`}
                             </span>
-                          </div>
-                          <span className="font-mono text-[10.5px] text-slate-500 tabular-nums shrink-0">
-                            {large ? 'Outline' : `~${formatTokenCount(fileToks)} tok`}
-                          </span>
-                        </label>
+                          </label>
+
+                          {checked && !isBinaryImg && onChangeFileAiReadMode && (
+                            <div className="flex items-center justify-between gap-2 pl-5">
+                              <span className="text-[10px] text-slate-500">การส่งให้ AI:</span>
+                              <div className="inline-flex items-center rounded-md border border-slate-800 bg-slate-950/75 p-0.5 text-[10px]">
+                                {(
+                                  [
+                                    { id: 'auto', label: 'อัตโนมัติ' },
+                                    { id: 'full', label: 'อ่านเต็ม' },
+                                    { id: 'outline', label: 'เฉพาะสารบัญ' },
+                                  ] as Array<{ id: FileAiReadMode; label: string }>
+                                ).map((opt) => {
+                                  const active = readMode === opt.id;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => onChangeFileAiReadMode(file.id, opt.id)}
+                                      className={`rounded px-1.5 py-0.5 transition-colors whitespace-nowrap ${
+                                        active
+                                          ? opt.id === 'full'
+                                            ? 'bg-amber-500/25 text-amber-200 font-semibold'
+                                            : opt.id === 'outline'
+                                            ? 'bg-emerald-500/25 text-emerald-200 font-semibold'
+                                            : 'bg-sky-500/25 text-sky-200 font-semibold'
+                                          : 'text-slate-400 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>

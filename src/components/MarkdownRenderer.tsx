@@ -11,7 +11,8 @@ import {
   FileText,
   Loader2,
 } from 'lucide-react';
-import { SelectionSnippet } from '../types';
+import { AgentMember, SelectionSnippet } from '../types';
+import { getAgentColorInlineStyles } from '../data/presets';
 import { MermaidBlock } from './MermaidBlock';
 import { buildSandboxedSrcDoc, detectPreviewableUI } from '../utils/uiPreviewBuilder';
 import { UIPreviewFrame } from './UIPreviewFrame';
@@ -30,6 +31,7 @@ interface MarkdownRendererProps {
   content: string;
   compact?: boolean;
   isStreaming?: boolean;
+  teamMembers?: AgentMember[];
   onSaveCodeToFile?: (code: string, lang: string) => void;
   onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
 }
@@ -365,7 +367,75 @@ const CodeBlockCard: React.FC<{
   );
 };
 
-function renderInline(text: string): React.ReactNode[] {
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function renderTextWithMentions(
+  text: string,
+  teamMembers: AgentMember[] | undefined,
+  keyPrefix: string
+): React.ReactNode {
+  if (!text.includes('@') || !teamMembers || teamMembers.length === 0) {
+    return text;
+  }
+
+  const names = teamMembers
+    .map((m) => m.name.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  if (names.length === 0) return text;
+
+  const alternation = names.map(escapeRegExp).join('|');
+  const pattern = new RegExp(`(@(?:${alternation}))(?=$|[\\s,.;:!?()\\[\\]{}"'“”’…/—–-])`, 'gi');
+  const out: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((m = pattern.exec(text)) !== null) {
+    const start = m.index;
+    const prevChar = start > 0 ? text[start - 1] : '';
+    // Avoid matching emails like user@Aris
+    if (prevChar && /[A-Za-z0-9._-]/.test(prevChar)) {
+      continue;
+    }
+    if (start > lastIdx) {
+      out.push(text.slice(lastIdx, start));
+    }
+    const token = m[1];
+    const matched = teamMembers.find(
+      (mem) => mem.name.toLowerCase() === token.slice(1).toLowerCase()
+    );
+    if (matched) {
+      const styles = getAgentColorInlineStyles(matched.color);
+      out.push(
+        <span
+          key={`${keyPrefix}-m-${idx++}`}
+          style={{
+            color: styles.hex,
+            backgroundColor: `${styles.hex}1c`,
+            borderColor: `${styles.hex}44`,
+          }}
+          className="inline rounded px-1 py-0.2 border font-semibold whitespace-nowrap align-baseline"
+        >
+          {token}
+        </span>
+      );
+    } else {
+      out.push(token);
+    }
+    lastIdx = pattern.lastIndex;
+  }
+
+  if (out.length === 0) return text;
+  if (lastIdx < text.length) {
+    out.push(text.slice(lastIdx));
+  }
+  return out;
+}
+
+function renderInline(text: string, teamMembers?: AgentMember[]): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   const regex =
     /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*]+\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
@@ -375,7 +445,12 @@ function renderInline(text: string): React.ReactNode[] {
 
   while ((match = regex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+      const plain = text.slice(lastIndex, match.index);
+      nodes.push(
+        <React.Fragment key={`p-${keyIdx++}`}>
+          {renderTextWithMentions(plain, teamMembers, `p${keyIdx}`)}
+        </React.Fragment>
+      );
     }
 
     const token = match[0];
@@ -389,9 +464,10 @@ function renderInline(text: string): React.ReactNode[] {
         </code>
       );
     } else if (token.startsWith('**') && token.endsWith('**')) {
+      const inner = token.slice(2, -2);
       nodes.push(
         <strong key={keyIdx++} className="font-semibold text-slate-50">
-          {token.slice(2, -2)}
+          {renderTextWithMentions(inner, teamMembers, `b${keyIdx}`)}
         </strong>
       );
     } else if (token.startsWith('~~') && token.endsWith('~~')) {
@@ -401,9 +477,10 @@ function renderInline(text: string): React.ReactNode[] {
         </del>
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
+      const inner = token.slice(1, -1);
       nodes.push(
         <em key={keyIdx++} className="italic text-slate-300">
-          {token.slice(1, -1)}
+          {renderTextWithMentions(inner, teamMembers, `i${keyIdx}`)}
         </em>
       );
     } else if (match[2] && match[3]) {
@@ -424,7 +501,12 @@ function renderInline(text: string): React.ReactNode[] {
   }
 
   if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
+    const tail = text.slice(lastIndex);
+    nodes.push(
+      <React.Fragment key={`t-${keyIdx++}`}>
+        {renderTextWithMentions(tail, teamMembers, `t${keyIdx}`)}
+      </React.Fragment>
+    );
   }
 
   return nodes;
@@ -459,6 +541,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content,
   compact = false,
   isStreaming = false,
+  teamMembers,
   onSaveCodeToFile,
   onPickElementToChat,
 }) => {
@@ -537,7 +620,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                     key={hIdx}
                     className="px-3 py-2 font-semibold text-slate-200 whitespace-nowrap"
                   >
-                    {renderInline(h)}
+                    {renderInline(h, teamMembers)}
                   </th>
                 ))}
               </tr>
@@ -547,7 +630,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                 <tr key={rIdx} className="hover:bg-slate-800/35">
                   {headers.map((_, cIdx) => (
                     <td key={cIdx} className="px-3 py-2 text-slate-300 align-top leading-relaxed">
-                      {renderInline(row[cIdx] ?? '')}
+                      {renderInline(row[cIdx] ?? '', teamMembers)}
                     </td>
                   ))}
                 </tr>
@@ -579,7 +662,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
 
       elements.push(
         <div key={blockKey++} className={cls}>
-          {renderInline(text)}
+          {renderInline(text, teamMembers)}
         </div>
       );
       i++;
@@ -607,7 +690,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         >
           {quoteLines.map((ql, idx) => (
             <p key={idx} className="leading-relaxed">
-              {renderInline(ql)}
+              {renderInline(ql, teamMembers)}
             </p>
           ))}
         </blockquote>
@@ -653,14 +736,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                     ✓
                   </span>
                   <span className={checked ? 'line-through text-slate-400' : ''}>
-                    {renderInline(checkboxMatch[2])}
+                    {renderInline(checkboxMatch[2], teamMembers)}
                   </span>
                 </li>
               );
             }
             return (
               <li key={idx} style={indentStyle} className="leading-relaxed">
-                {renderInline(item.text)}
+                {renderInline(item.text, teamMembers)}
               </li>
             );
           })}
@@ -683,7 +766,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         >
           {listItems.map((item, idx) => (
             <li key={idx} className="leading-relaxed">
-              {renderInline(item)}
+              {renderInline(item, teamMembers)}
             </li>
           ))}
         </ol>
@@ -717,7 +800,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         key={blockKey++}
         className={`${compact ? 'text-[13.5px]' : 'text-sm'} leading-[1.7] text-slate-200 my-2 whitespace-pre-wrap`}
       >
-        {renderInline(paraLines.join('\n'))}
+        {renderInline(paraLines.join('\n'), teamMembers)}
       </p>
     );
   }

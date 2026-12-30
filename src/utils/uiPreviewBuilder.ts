@@ -622,11 +622,76 @@ ${PREVIEW_PICKER_SCRIPT}
   return { srcDoc, bundledFiles, missingRefs };
 }
 
+function normalizeSvgForLivePreview(rawCode: string): {
+  svgHtml: string;
+  intrinsicWidth: number;
+  intrinsicHeight: number;
+} {
+  let cleaned = rawCode
+    .trim()
+    .replace(/^```(?:svg|xml|html)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const svgMatch = cleaned.match(/<svg[\s\S]*<\/svg>/i);
+  if (svgMatch) {
+    cleaned = svgMatch[0];
+  }
+
+  let intrinsicWidth = 800;
+  let intrinsicHeight = 600;
+
+  const openTagMatch = cleaned.match(/^<svg\b([^>]*)>/i);
+  if (openTagMatch) {
+    const attrs = openTagMatch[1] || '';
+    const vbMatch = attrs.match(/\bviewBox\s*=\s*["']\s*([-\d.]+)[\s,]+([-\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*["']/i);
+    const widthAttrMatch = attrs.match(/\bwidth\s*=\s*["']\s*([\d.]+)(px)?\s*["']/i);
+    const heightAttrMatch = attrs.match(/\bheight\s*=\s*["']\s*([\d.]+)(px)?\s*["']/i);
+
+    const vbW = vbMatch ? parseFloat(vbMatch[3]) : NaN;
+    const vbH = vbMatch ? parseFloat(vbMatch[4]) : NaN;
+    const attrW = widthAttrMatch ? parseFloat(widthAttrMatch[1]) : NaN;
+    const attrH = heightAttrMatch ? parseFloat(heightAttrMatch[1]) : NaN;
+
+    if (Number.isFinite(vbW) && vbW > 0 && Number.isFinite(vbH) && vbH > 0) {
+      intrinsicWidth = Math.round(vbW);
+      intrinsicHeight = Math.round(vbH);
+    } else if (Number.isFinite(attrW) && attrW > 0 && Number.isFinite(attrH) && attrH > 0) {
+      intrinsicWidth = Math.round(attrW);
+      intrinsicHeight = Math.round(attrH);
+    }
+
+    let nextAttrs = attrs
+      .replace(/\s+width\s*=\s*["'][^"']*["']/gi, '')
+      .replace(/\s+height\s*=\s*["'][^"']*["']/gi, '');
+
+    if (!/\bxmlns\s*=/i.test(nextAttrs)) {
+      nextAttrs += ' xmlns="http://www.w3.org/2000/svg"';
+    }
+    if (!/\bviewBox\s*=/i.test(nextAttrs)) {
+      nextAttrs += ` viewBox="0 0 ${intrinsicWidth} ${intrinsicHeight}"`;
+    }
+    nextAttrs += ` width="${intrinsicWidth}" height="${intrinsicHeight}"`;
+
+    cleaned = `<svg${nextAttrs}>${cleaned.slice(openTagMatch[0].length)}`;
+  }
+
+  return {
+    svgHtml: cleaned,
+    intrinsicWidth,
+    intrinsicHeight,
+  };
+}
+
 function buildSvgSrcDoc(code: string, canvasBg: 'dark' | 'light'): PreviewBundleResult {
   const bg =
     canvasBg === 'light'
       ? 'background-color:#f8fafc;background-image:radial-gradient(#cbd5e1 1px,transparent 1px);background-size:16px 16px;'
       : 'background-color:#0b1120;background-image:radial-gradient(#1e293b 1px,transparent 1px);background-size:16px 16px;';
+
+  const { svgHtml, intrinsicWidth, intrinsicHeight } = normalizeSvgForLivePreview(code);
+  const maxStageWidth = Math.min(Math.max(intrinsicWidth, 320), 1600);
+  const aspectRatio = `${intrinsicWidth} / ${intrinsicHeight}`;
 
   const srcDoc = `<!doctype html>
 <html lang="th">
@@ -634,26 +699,45 @@ function buildSvgSrcDoc(code: string, canvasBg: 'dark' | 'light'): PreviewBundle
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <style>
+    * { box-sizing: border-box; }
     html, body {
       margin: 0;
-      padding: 16px;
+      padding: 0;
+      width: 100%;
       min-height: 100vh;
-      box-sizing: border-box;
+      overflow: auto;
+      ${bg}
+    }
+    body {
+      padding: 16px;
       display: flex;
       align-items: center;
       justify-content: center;
-      ${bg}
     }
-    svg {
+    .svg-stage {
+      width: 100%;
+      max-width: ${maxStageWidth}px;
+      margin: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .svg-stage > svg {
+      width: 100%;
       max-width: 100%;
-      max-height: calc(100vh - 32px);
       height: auto;
+      aspect-ratio: ${aspectRatio};
+      max-height: calc(100vh - 32px);
       display: block;
+      flex-shrink: 0;
     }
   </style>
 </head>
 <body>
-${code.trim()}
+<div class="svg-stage">
+${svgHtml}
+</div>
+${PREVIEW_ERROR_SCRIPT}
 ${PREVIEW_PICKER_SCRIPT}
 </body>
 </html>`;

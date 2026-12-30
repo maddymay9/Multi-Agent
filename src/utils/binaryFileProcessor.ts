@@ -80,20 +80,52 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function loadImageDimensions(
+async function loadImageDimensions(
   dataUrl: string
 ): Promise<{ img: HTMLImageElement; width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.onload = () =>
+    img.onload = async () => {
+      try {
+        if (typeof img.decode === 'function') {
+          await img.decode();
+        }
+      } catch {
+        // Proceed with already-loaded image element
+      }
       resolve({
         img,
         width: img.naturalWidth || img.width,
         height: img.naturalHeight || img.height,
       });
+    };
     img.onerror = () => reject(new Error('ไม่สามารถถอดรหัสภาพได้'));
     img.src = dataUrl;
   });
+}
+
+function isCanvasSuspiciouslyBlack(ctx: CanvasRenderingContext2D, width: number, height: number): boolean {
+  try {
+    const cols = 6;
+    const rows = 6;
+    let sampled = 0;
+    let nonBlack = 0;
+    for (let r = 1; r <= rows; r += 1) {
+      const y = Math.min(height - 1, Math.max(0, Math.floor((height * r) / (rows + 1))));
+      for (let c = 1; c <= cols; c += 1) {
+        const x = Math.min(width - 1, Math.max(0, Math.floor((width * c) / (cols + 1))));
+        const data = ctx.getImageData(x, y, 1, 1).data;
+        sampled += 1;
+        // Count pixel as valid content if any RGB channel is non-black or pixel is transparent
+        if (data[0] > 3 || data[1] > 3 || data[2] > 3 || data[3] < 250) {
+          nonBlack += 1;
+        }
+      }
+    }
+    return sampled > 0 && nonBlack === 0;
+  } catch {
+    return false;
+  }
 }
 
 async function normalizeImageForStudio(
@@ -112,9 +144,13 @@ async function normalizeImageForStudio(
 
   try {
     const { img, width, height } = await loadImageDimensions(rawDataUrl);
-    const maxDim = 2048;
-    const needsResize = width > maxDim || height > maxDim || file.size > 2.5 * 1024 * 1024;
-    if (!needsResize) {
+    // Keep standard mobile/Android tall screenshots (e.g. 1080x2400) untouched so Canvas never corrupts them
+    const maxDim = 2560;
+    const maxRawBytes = 3.5 * 1024 * 1024;
+    const needsResize =
+      width > maxDim || height > maxDim || file.size > maxRawBytes;
+
+    if (!needsResize || width === 0 || height === 0) {
       return {
         dataUrl: rawDataUrl,
         mimeType: detectedMime,
@@ -130,19 +166,60 @@ async function normalizeImageForStudio(
     const canvas = document.createElement('canvas');
     canvas.width = targetW;
     canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) {
       return { dataUrl: rawDataUrl, mimeType: detectedMime, width, height, size: file.size };
     }
-    ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    // Keep PNG for small transparent graphics, use JPEG 0.88 when compressing large photos
     const outMime =
-      detectedMime === 'image/png' && file.size < 1.8 * 1024 * 1024
+      detectedMime === 'image/png' && file.size < 2.2 * 1024 * 1024
         ? 'image/png'
         : 'image/jpeg';
-    const outDataUrl = canvas.toDataURL(outMime, 0.88);
+
+    if (outMime === 'image/jpeg') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetW, targetH);
+    }
+
+    // Prefer createImageBitmap on mobile Chrome to avoid GPU blank/black canvas texture bugs
+    let drewWithBitmap = false;
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(file);
+        ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+        bitmap.close?.();
+        drewWithBitmap = true;
+      } catch {
+        drewWithBitmap = false;
+      }
+    }
+    if (!drewWithBitmap) {
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+    }
+
+    // Anti-black-image safeguard: if Android Chrome failed to rasterize onto Canvas, keep original image intact
+    if (file.size > 25 * 1024 && isCanvasSuspiciouslyBlack(ctx, targetW, targetH)) {
+      return {
+        dataUrl: rawDataUrl,
+        mimeType: detectedMime,
+        width,
+        height,
+        size: file.size,
+      };
+    }
+
+    const outDataUrl = canvas.toDataURL(outMime, 0.9);
     const estBytes = Math.round((outDataUrl.length * 3) / 4);
+    if (estBytes < 12 * 1024 && file.size > 60 * 1024) {
+      return {
+        dataUrl: rawDataUrl,
+        mimeType: detectedMime,
+        width,
+        height,
+        size: file.size,
+      };
+    }
+
     return {
       dataUrl: outDataUrl,
       mimeType: outMime,
