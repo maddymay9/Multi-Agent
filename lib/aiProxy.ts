@@ -36,9 +36,9 @@ export function sanitizeAttachments(raw: unknown): ProxyMultimodalAttachment[] {
   if (!Array.isArray(raw)) return [];
   const out: ProxyMultimodalAttachment[] = [];
   let totalChars = 0;
-  const maxTotalBase64Chars = 12 * 1024 * 1024;
+  const maxTotalBase64Chars = 28 * 1024 * 1024;
   for (const item of raw) {
-    if (out.length >= 5) break;
+    if (out.length >= 16) break;
     if (!item || typeof item !== 'object') continue;
     const rec = item as { filename?: unknown; mimeType?: unknown; base64Data?: unknown };
     const mimeType = typeof rec.mimeType === 'string' ? rec.mimeType.trim().toLowerCase() : '';
@@ -59,14 +59,15 @@ function buildGeminiUserParts(
 ): Array<Record<string, unknown>> {
   const parts: Array<Record<string, unknown>> = [{ text: promptText }];
   if (Array.isArray(attachments) && attachments.length > 0) {
-    for (const att of attachments) {
+    attachments.forEach((att, idx) => {
+      parts.push({ text: `[ภาพแนบที่ ${idx + 1}: ${att.filename}]` });
       parts.push({
         inlineData: {
           mimeType: att.mimeType,
           data: att.base64Data,
         },
       });
-    }
+    });
   }
   return parts;
 }
@@ -79,12 +80,15 @@ function buildOpenAIUserContent(
   if (images.length === 0) return promptText;
   return [
     { type: 'text', text: promptText },
-    ...images.map((img) => ({
-      type: 'image_url',
-      image_url: {
-        url: `data:${img.mimeType};base64,${img.base64Data}`,
+    ...images.flatMap((img, idx) => [
+      { type: 'text', text: `[ภาพแนบที่ ${idx + 1}: ${img.filename}]` },
+      {
+        type: 'image_url',
+        image_url: {
+          url: `data:${img.mimeType};base64,${img.base64Data}`,
+        },
       },
-    })),
+    ]),
   ];
 }
 

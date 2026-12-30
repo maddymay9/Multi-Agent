@@ -2,7 +2,7 @@
 
 > **Purpose:** Single source of truth for code-verified phase history, confirmed decisions, version tracking, ordered upcoming phases, and critical environment constraints. Update this file at the end of every implementation turn so any new chat or post-compaction session has full context with minimal tokens.
 
-- **Current Version:** `v3.10.4` (`2026-12-30` — **Phase 1–13 Complete + Roundtable Multi-Hop Search, Per-File AI Read Mode & Quick Hide, Live Attributed Activity Trace, Colored `@Mentions`, Smart File Consolidation, Android Image & SVG Preview Fixes**)
+- **Current Version:** `v3.10.5` (`2026-12-31` — **Phase 1–13 Complete + Local CLI Bridge Image Vision (`scripts/local-bridge.mjs`), 16-Image / 28MB Batch Vision & Per-Image Filename Labels**)
 - **In-App Changelog & QA Guide:** `/src/data/changelog.ts` + `/src/components/UpdateLogModal.tsx` (collapsible by version, section, and QA item)
 - **Stack:** React 19 + TypeScript + Tailwind CSS v4 + Vite PWA + Express (`server.ts`, port `3000`) + Vercel Serverless (`/api/gemini/*.ts`) + Local-first `localStorage` & `IndexedDB` (`ma_studio_files_db_v1`) + Standalone Local CLI Bridge (`scripts/local-bridge.mjs`, port `8901`).
 - **Primary User Environment:** Android Chrome PWA (mobile-first ergonomics, zero-overflow popovers) + Android Termux (`127.0.0.1:8901` Direct Browser Stream to `agy` / `claude` / `codex` CLIs).
@@ -118,7 +118,7 @@
   - Added dedicated **`แกลเลอรี`** (`WorkbenchViewMode = 'gallery'`) tab inside the single-line Workbench view switcher (`Code | Preview | Diff | แกลเลอรี`) plus 1-click **`รวมเล่ม`** toolbar button and `...` menu entries.
   - Responsive thumbnail card grid displaying live scaled inline SVG previews, miniature sandboxed HTML/Canvas iframe thumbnails, and editorial Markdown dossier cover cards (with extracted headings and miniature previews of embedded SVG diagrams), complete with category filters (`ภาพ & รายงาน`, `ภาพ SVG`, `HTML / UI`, `รายงาน .md`, `ทุกไฟล์`), live search, quick per-card export (`PDF`, `PNG`, `DOCX`, `.md`/`.svg`), and multi-select checkboxes feeding directly into `BookExportModal`.
 
-### Phase 13 (`v3.10.0` → `v3.10.4`) — GitHub Repo Studio, Native Multimodal Engine & Smart Agentic Search ✅ *(Current)*
+### Phase 13 (`v3.10.0` → `v3.10.5`) — GitHub Repo Studio, Native Multimodal Engine & Smart Agentic Search ✅ *(Current)*
 - **Server-Side GitHub OAuth 2.0 & Authenticated Proxy (`/lib/githubOAuth.ts`, `/server.ts`, `/.env.example`, `/vercel.json`):**
   - Enabled `app.set('trust proxy', 1)` in Express `server.ts` and mounted `GET /api/auth/github/status`, `GET /api/auth/github/url`, `GET ['/auth/callback', '/auth/callback/']`, `POST /api/auth/github/logout`, and `POST /api/github/proxy`.
   - Enforces single-use CSRF `state` bound to an unpartitioned `HttpOnly; Secure; SameSite=None` `oauth_state_nonce` cookie (verified in constant time via SHA-256 + `crypto.timingSafeEqual`), bounded `globalThis` TTL stores, server-side OAuth access token storage behind `HttpOnly; Secure; SameSite=None` session cookie (never exposed to browser), strict `Origin` header CSRF checks on cookie mutations, and strict `https://api.github.com` allowlist validation on proxy paths.
@@ -139,6 +139,9 @@
   - Moved Claude-style **`AgentActivityLog`** to the **top of agent cards** for both live streaming (`isLive` with running spinners & auto-expand) and completed messages with colored per-actor attribution; colorized inline **`@MemberName` mentions** inside `MarkdownRenderer` using each member's accent color.
   - Added **Smart File Consolidation & Patch-First rules** (`FILE_CONSOLIDATION_RULE`, `/pdf-report`, `/file-deliverable`) to prefer updating existing docs via `action="patch"` instead of spawning duplicate files every turn.
   - Fixed **Android black uploaded screenshots** (preserve original bytes up to `2560px` / `3.5MB`; use `createImageBitmap` + `img.decode()` + 6×6 pixel anti-black canvas safeguard) and **blank `Live Stage · svg` previews** (`normalizeSvgForLivePreview` derives explicit `width`/`height` from `viewBox` and eliminates CSS flex `0×0` collapse).
+- **Local CLI Bridge Image Vision & 16-Image Batch Support (`v3.10.5` — `scripts/local-bridge.mjs`, `services/geminiService.ts`, `lib/aiProxy.ts`, `server.ts`):**
+  - Replaced `flattenMessages()` in `scripts/local-bridge.mjs` (which previously discarded all `image_url` parts) with `extractMessagesAndMedia()` that decodes Base64 image payloads into temporary local files (`os.tmpdir()/studio-bridge-media-*`), appends explicit local file paths + inspection instructions to the prompt, passes `--add-dir <mediaDir>` (and `--dangerously-skip-permissions` when supported by probed `agy` flags) to `agy` and `claude`, logs `images=N`, and recursively cleans up temporary media directories after completion.
+  - Raised multimodal attachment caps from `5 images / 10–12MB` to **`16 images / 28MB`** across both Direct Browser Stream (`geminiService.ts`) and Server Proxy (`lib/aiProxy.ts`), raised Express JSON body limit (`server.ts`) to **`36mb`**, and prepended `[ภาพแนบที่ N: filename]` text labels before every `inlineData` / `image_url` part so vision models and `local-bridge.mjs` map each image cleanly to its Workbench filename.
 
 ---
 

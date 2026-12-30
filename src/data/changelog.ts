@@ -46,10 +46,40 @@ export interface PlannedPhaseItem {
   items: string[];
 }
 
-export const APP_VERSION = 'v3.10.4';
-export const APP_UPDATED_AT = '2026-12-30';
+export const APP_VERSION = 'v3.10.5';
+export const APP_UPDATED_AT = '2026-12-31';
 
 export const RELEASE_CHANGELOG: ReleaseEntry[] = [
+  {
+    version: 'v3.10.5',
+    phaseNumber: 13,
+    phaseLabel: 'Phase 13 · Multimodal Vision Fix (Local CLI & Batch Images)',
+    date: '2026-12-31',
+    title: 'แก้ AI มองไม่เห็นภาพผ่าน Local CLI Bridge (Termux/PC) + ขยายเพดานส่งภาพเป็น 16 ภาพ/รอบ พร้อมติดป้ายชื่อไฟล์ทุกภาพ',
+    summary:
+      'แก้สาเหตุหลักที่ส่งภาพหลายรูป (เช่น 12 สกรีนช็อต) แล้ว AI ตอบว่าเห็นแค่ชื่อไฟล์/Metadata ไม่เห็นเนื้อภาพจริง: อัปเกรด scripts/local-bridge.mjs ให้บันทึกภาพแนบจาก Base64 ลงโฟลเดอร์ชั่วคราวบนเครื่องและส่งสิทธิ์ --add-dir ให้ CLI (agy / claude / gemini) เปิดอ่านภาพจริงได้ครบทุกภาพ พร้อมขยายเพดานส่งภาพพร้อมกันจาก 5 ภาพ (10MB) เป็น 16 ภาพ (28MB) และติดป้าย [ภาพแนบที่ N: ชื่อไฟล์] กำกับทุกภาพทั้ง Direct Stream และ Server Proxy',
+    changes: [
+      'Local CLI Bridge Image Vision (scripts/local-bridge.mjs): แทนที่ flattenMessages() เดิมที่ตัดข้อมูล image_url ทิ้งด้วย extractMessagesAndMedia() ที่ถอดรหัสภาพ Base64 ทั้งหมดลงโฟลเดอร์ชั่วคราว (os.tmpdir()/studio-bridge-media-*), แนบรายการพาธไฟล์ภาพพร้อมคำสั่งให้ CLI เปิดดูภาพจริงทุกไฟล์, ส่ง --add-dir <mediaDir> ให้ agy และ claude อัตโนมัติ, แสดงจำนวน images=N ใน Log ของ Termux และลบโฟลเดอร์ชั่วคราวทิ้งหลังตอบเสร็จ',
+      'ขยายเพดานส่งภาพแบบกลุ่ม (Batch Vision): เพิ่มขีดจำกัดจาก 5 ภาพ / 10–12MB เป็น 16 ภาพ / 28MB ทั้งใน src/services/geminiService.ts และ lib/aiProxy.ts และขยายเพดาน JSON ของ Express (server.ts) เป็น 36MB ทำให้แนบสกรีนช็อต 10–16 รูปในรอบเดียวได้ครบไม่โดนตัดทิ้งกลางทาง',
+      'ติดป้ายชื่อไฟล์กำกับทุกภาพ ([ภาพแนบที่ N: filename]): แทรกป้ายชื่อไฟล์หน้าทุกพาร์ตภาพ (ทั้ง inlineData ของ Gemini และ image_url ของ OpenAI/Proxy/Bridge) เพื่อให้โมเดลรู้ชัดเจนว่าภาพไหนตรงกับไฟล์ไหนใน Workbench',
+    ],
+    testChecklist: [
+      {
+        id: 'qa-3105-local-bridge-vision',
+        where: 'Termux / PC (scripts/local-bridge.mjs) → git pull แล้วรันใหม่ → ส่งภาพแนบในแชท',
+        howToTest:
+          'อัปเดต scripts/local-bridge.mjs บน Termux แล้วลองแนบภาพสกรีนช็อต 1–12 รูปและถามรายละเอียดในภาพ สังเกตหน้าจอ Termux จะขึ้น log "| images=N" และ AI จะอ่านข้อความ/รายละเอียดจริงในภาพได้แทนที่จะเห็นแค่ Metadata',
+        action: 'api',
+        actionLabel: 'ตั้งค่า API / Bridge',
+      },
+      {
+        id: 'qa-3105-batch-images',
+        where: 'ห้องแชท → แนบภาพมากกว่า 5 รูปพร้อมกัน (สูงสุด 16 รูป)',
+        howToTest:
+          'แนบภาพ 6–12 รูปพร้อมกันแล้วส่งข้อความถามเจาะจงภาพที่ 1 และภาพท้ายๆ ตรวจสอบว่า AI อ้างอิงชื่อไฟล์และเนื้อหาจริงของภาพท้ายๆ ได้ครบไม่ถูกตัดที่ภาพที่ 5',
+      },
+    ],
+  },
   {
     version: 'v3.10.4',
     phaseNumber: 13,

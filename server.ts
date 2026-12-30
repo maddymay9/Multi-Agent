@@ -25,7 +25,7 @@ async function startServer() {
   const app = express();
   // Required behind AI Studio's TLS-terminating reverse proxy so Secure SameSite=None cookies work
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '16mb' }));
+  app.use(express.json({ limit: '36mb' }));
 
   app.get('/api/gemini/status', (_req, res) => {
     res.json({

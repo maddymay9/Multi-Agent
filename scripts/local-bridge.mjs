@@ -281,13 +281,19 @@ function resolveCliCommand(model, clis, prompt, options = {}) {
   const cleanModel = String(model || '').trim();
   const lower = cleanModel.toLowerCase();
   const effort = String(options.reasoningEffort || '').toLowerCase();
+  const mediaDir = options.mediaDir || null;
 
   if (lower.startsWith('claude') && clis.claude) {
+    const args = ['-p', '--model', cleanModel, '--output-format', 'text'];
+    if (mediaDir) {
+      args.push('--add-dir', mediaDir);
+    }
     return {
       provider: 'claude',
       cmd: clis.claude,
-      args: ['-p', '--model', cleanModel, '--output-format', 'text'],
+      args,
       useStdin: true,
+      mediaDir,
     };
   }
   if ((lower.startsWith('gpt') || lower.startsWith('codex')) && clis.codex) {
@@ -296,6 +302,7 @@ function resolveCliCommand(model, clis, prompt, options = {}) {
       cmd: clis.codex,
       args: ['exec', '--skip-git-repo-check', '-'],
       useStdin: true,
+      mediaDir,
     };
   }
   if (clis.agy) {
@@ -329,9 +336,11 @@ function resolveCliCommand(model, clis, prompt, options = {}) {
       if (!minimalOnly && flags.hasDisableSlash) {
         built.push('--disable-slash-commands');
       }
-      if (!minimalOnly && includeTempFilePerms) {
+      const needsDiskAccess = includeTempFilePerms || Boolean(mediaDir);
+      if (!minimalOnly && needsDiskAccess) {
         if (flags.hasAddDir) {
-          built.push('--add-dir', os.tmpdir());
+          if (mediaDir) built.push('--add-dir', mediaDir);
+          if (includeTempFilePerms) built.push('--add-dir', os.tmpdir());
         }
         if (flags.hasSkipPerms) {
           built.push('--dangerously-skip-permissions');
@@ -377,6 +386,7 @@ function resolveCliCommand(model, clis, prompt, options = {}) {
       env: { AGY_CLI_NONINTERACTIVE_HEADLESS: 'true', NO_COLOR: '1' },
       useStdin: !flags.promptFlag,
       tempFile,
+      mediaDir,
     };
   }
   if (clis.gemini) {
@@ -385,25 +395,104 @@ function resolveCliCommand(model, clis, prompt, options = {}) {
       cmd: clis.gemini,
       args: cleanModel ? ['-m', cleanModel] : [],
       useStdin: true,
+      mediaDir,
     };
   }
   return null;
 }
 
-function flattenMessages(messages) {
-  if (!Array.isArray(messages)) return '';
-  return messages
-    .map((m) => {
-      const role = String(m.role || 'user').toUpperCase();
-      const content =
-        typeof m.content === 'string'
-          ? m.content
-          : Array.isArray(m.content)
-          ? m.content.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('')
-          : '';
-      return `[${role}]\n${content}`;
-    })
-    .join('\n\n---\n\n');
+const MIME_TO_EXT = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/bmp': 'bmp',
+  'image/avif': 'avif',
+  'application/pdf': 'pdf',
+};
+
+function sanitizeMediaFilename(rawName, index, ext) {
+  const base = String(rawName || '')
+    .split('/')
+    .pop()
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 64);
+  if (base && /\.[a-z0-9]{2,5}$/i.test(base)) {
+    return `${String(index).padStart(2, '0')}_${base}`;
+  }
+  return `${String(index).padStart(2, '0')}_${base || 'image'}.${ext}`;
+}
+
+function extractMessagesAndMedia(messages) {
+  if (!Array.isArray(messages)) return { prompt: '', mediaDir: null, mediaPaths: [] };
+
+  let mediaDir = null;
+  const mediaPaths = [];
+
+  const ensureMediaDir = () => {
+    if (!mediaDir) {
+      mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-bridge-media-'));
+    }
+    return mediaDir;
+  };
+
+  const sections = messages.map((m) => {
+    const role = String(m.role || 'user').toUpperCase();
+    if (typeof m.content === 'string') {
+      return `[${role}]\n${m.content}`;
+    }
+    if (!Array.isArray(m.content)) {
+      return `[${role}]\n`;
+    }
+
+    const textParts = [];
+    let lastFilenameHint = '';
+
+    for (const part of m.content) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.type === 'text' && typeof part.text === 'string') {
+        const labelMatch = part.text.match(/\[ภาพแนบที่\s*\d+:\s*([^\]]+)\]/);
+        if (labelMatch && labelMatch[1]) {
+          lastFilenameHint = labelMatch[1].trim();
+        }
+        textParts.push(part.text);
+        continue;
+      }
+      if (part.type === 'image_url') {
+        const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url || '';
+        const dataMatch = String(url).match(/^data:([^;]+);base64,([\s\S]+)$/);
+        if (dataMatch) {
+          const mime = dataMatch[1].trim().toLowerCase();
+          const b64 = dataMatch[2].trim();
+          const ext = MIME_TO_EXT[mime] || 'png';
+          try {
+            const dir = ensureMediaDir();
+            const safeName = sanitizeMediaFilename(lastFilenameHint, mediaPaths.length + 1, ext);
+            const fullPath = path.join(dir, safeName);
+            fs.writeFileSync(fullPath, Buffer.from(b64, 'base64'));
+            mediaPaths.push({ path: fullPath, label: lastFilenameHint || safeName });
+            lastFilenameHint = '';
+          } catch (err) {
+            console.warn('[Bridge] Failed to materialize attached image:', err?.message || err);
+          }
+        }
+      }
+    }
+
+    return `[${role}]\n${textParts.join('\n')}`;
+  });
+
+  let prompt = sections.join('\n\n---\n\n');
+  if (mediaPaths.length > 0) {
+    const listText = mediaPaths
+      .map((item, idx) => `${idx + 1}. "${item.path}" (ชื่อไฟล์ต้นฉบับ: ${item.label})`)
+      .join('\n');
+    prompt += `\n\n=== ATTACHED IMAGES SAVED ON LOCAL DISK (${mediaPaths.length} IMAGE${mediaPaths.length > 1 ? 'S' : ''}) ===\nผู้ใช้แนบไฟล์ภาพจริงมาด้วยในรอบนี้ ระบบบันทึกลงดิสก์ชั่วคราวให้แล้วที่พาธด้านล่าง:\n${listText}\nคำสั่งสำคัญมาก: ให้ใช้เครื่องมืออ่านไฟล์/ดูภาพของคุณเปิดดูไฟล์ภาพทุกไฟล์ตามพาธด้านบนก่อนตอบคำถาม ห้ามสรุปว่าเห็นแค่ Metadata โดยยังไม่ได้เปิดดูภาพเหล่านี้เด็ดขาด\n=== END ATTACHED IMAGES ===`;
+  }
+
+  return { prompt, mediaDir, mediaPaths };
 }
 
 const server = http.createServer((req, res) => {
@@ -468,10 +557,21 @@ const server = http.createServer((req, res) => {
       const model = String(body.model || 'gemini-4-neon');
       const stream = Boolean(body.stream);
       const reasoningEffort = String(body.reasoning_effort || '').toLowerCase();
-      const prompt = flattenMessages(body.messages);
-      const cli = resolveCliCommand(model, clis, prompt, { reasoningEffort });
+      const { prompt, mediaDir, mediaPaths } = extractMessagesAndMedia(body.messages);
+      const cli = resolveCliCommand(model, clis, prompt, { reasoningEffort, mediaDir });
+
+      const cleanupMediaDir = () => {
+        if (mediaDir) {
+          try {
+            fs.rmSync(mediaDir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+        }
+      };
 
       if (!cli) {
+        cleanupMediaDir();
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -491,6 +591,7 @@ const server = http.createServer((req, res) => {
             // ignore
           }
         }
+        cleanupMediaDir();
       };
 
       const created = Math.floor(Date.now() / 1000);
@@ -514,7 +615,7 @@ const server = http.createServer((req, res) => {
       const runAttempt = (argsToRun, retryReason = '') => {
         const kb = Math.round(Buffer.byteLength(prompt, 'utf8') / 1024);
         console.log(
-          `[Bridge] -> ${path.basename(cli.cmd)}${retryReason ? ` (${retryReason})` : ''} | model=${model} | stream=${stream} | chars=${prompt.length} (~${kb}KB)${cli.usedTempFile && !retryReason ? ' (via temp file)' : ''}`
+          `[Bridge] -> ${path.basename(cli.cmd)}${retryReason ? ` (${retryReason})` : ''} | model=${model} | stream=${stream} | chars=${prompt.length} (~${kb}KB)${mediaPaths.length > 0 ? ` | images=${mediaPaths.length}` : ''}${cli.usedTempFile && !retryReason ? ' (via temp file)' : ''}`
         );
 
         const child = spawn(cli.cmd, argsToRun, {

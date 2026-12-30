@@ -873,10 +873,13 @@ async function tryDirectBrowserStream(params: {
         imageAttachments.length > 0
           ? [
               { type: 'text', text: params.promptText },
-              ...imageAttachments.map((img) => ({
-                type: 'image_url',
-                image_url: { url: `data:${img.mimeType};base64,${img.base64Data}` },
-              })),
+              ...imageAttachments.flatMap((img, idx) => [
+                { type: 'text', text: `[ภาพแนบที่ ${idx + 1}: ${img.filename}]` },
+                {
+                  type: 'image_url',
+                  image_url: { url: `data:${img.mimeType};base64,${img.base64Data}` },
+                },
+              ]),
             ]
           : params.promptText;
       const messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> =
@@ -1039,14 +1042,15 @@ async function tryDirectBrowserStream(params: {
     const makeBody = (withThinking: boolean, withSearch: boolean) => {
       const userParts: Array<Record<string, unknown>> = [{ text: params.promptText }];
       if (Array.isArray(params.attachments) && params.attachments.length > 0) {
-        for (const att of params.attachments) {
+        params.attachments.forEach((att, idx) => {
+          userParts.push({ text: `[ภาพแนบที่ ${idx + 1}: ${att.filename}]` });
           userParts.push({
             inlineData: {
               mimeType: att.mimeType,
               data: att.base64Data,
             },
           });
-        }
+        });
       }
       const b: Record<string, unknown> = {
         contents: [{ role: 'user', parts: userParts }],
@@ -1679,9 +1683,10 @@ function stripInspectTags(text: string): string {
 function extractMultimodalAttachments(files: ProjectFile[]): MultimodalAttachment[] {
   const out: MultimodalAttachment[] = [];
   let totalChars = 0;
-  const maxTotalBase64Chars = 10 * 1024 * 1024;
+  const maxAttachments = 16;
+  const maxTotalBase64Chars = 28 * 1024 * 1024;
   for (const f of files) {
-    if (out.length >= 5) break;
+    if (out.length >= maxAttachments) break;
     if (!f.binaryDataUrl || !f.mimeType) continue;
     const mime = f.mimeType.toLowerCase();
     if (!mime.startsWith('image/') && mime !== 'application/pdf') continue;
