@@ -46,10 +46,43 @@ export interface PlannedPhaseItem {
   items: string[];
 }
 
-export const APP_VERSION = 'v3.10.5';
+export const APP_VERSION = 'v3.10.6';
 export const APP_UPDATED_AT = '2026-12-31';
 
 export const RELEASE_CHANGELOG: ReleaseEntry[] = [
+  {
+    version: 'v3.10.6',
+    phaseNumber: 13,
+    phaseLabel: 'Phase 13 · Bulletproof Image Vision + Dual-Engine Image-to-Notes & Local OCR',
+    date: '2026-12-31',
+    title: 'แก้ Error 400 INVALID_ARGUMENT เวลาส่งภาพผ่าน CLI/Bridge + ระบบ Image-to-Notes & สแกน OCR ในเครื่อง (ไทย+อังกฤษ) พร้อมปุ่มสลับอัตโนมัติเมื่อโมเดลอ่านภาพไม่ได้',
+    summary:
+      'แก้ต้นเหตุของ AGY_ERROR INVALID_ARGUMENT (code 400: media data is empty, corrupted, or malformed) ที่เกิดจากนามสกุลไฟล์กับชนิดข้อมูลไบต์จริงของภาพไม่ตรงกัน (เช่น ไฟล์ชื่อ .png แต่ข้อมูลข้างในเป็น JPEG) พร้อมเปิดตัว Image-to-Notes & OCR Studio แบบ 2 เอนจิน (AI Vision ทยอยสรุปทีละชุด + Local Browser OCR ไทย+อังกฤษด้วย tesseract.js) ที่แปลงภาพทั้งชุดเป็นไฟล์ .md ครั้งเดียวแล้วซ่อนไฟล์ภาพต้นฉบับจาก AI Context อัตโนมัติ และขึ้นปุ่ม "เปลี่ยนเป็นการสแกน OCR → .md" ให้ทันทีเมื่อโมเดลหรือ CLI อ่านภาพไม่สำเร็จ',
+    changes: [
+      'แก้ Error 400 INVALID_ARGUMENT ด้วยการตรวจ Magic Bytes จริงของภาพ (scripts/local-bridge.mjs, geminiService.ts, lib/aiProxy.ts): ตรวจหัวไบต์จริง (PNG/JPEG/WebP/GIF/BMP/PDF) ทุกไฟล์ บังคับนามสกุลไฟล์ที่เซฟลงดิสก์ให้ตรงกับชนิดข้อมูลจริงเสมอ ตัดช่องว่าง Base64 และข้ามไฟล์ภาพว่าง/เสียหายอัตโนมัติ พร้อมแสดงขนาดและชนิดไฟล์จริงใน Termux Log + เพิ่ม vision: true ใน GET /health',
+      'Image-to-Notes & OCR Studio แบบ 2 เอนจิน (ImageToNotesModal.tsx + imageOcrEngine.ts): เลือกสลับได้อิสระระหว่าง (1) AI Vision สรุปภาพแบบทยอยส่งทีละ 2–4 รูปเพื่อกัน Error/เกินเพดาน และ (2) Local Browser OCR (tesseract.js ไทย+อังกฤษ) ที่รันตรงบนเบราว์เซอร์ 100% ฟรี ปรับภาพโหมดมืดเป็นพื้นขาวตัวดำอัตโนมัติ ใช้งานได้แม้โมเดลไม่รองรับภาพ',
+      'ซ่อนภาพต้นฉบับอัตโนมัติ & อ้างอิงโน้ต .md ระยะยาว: หลังสร้างและบันทึกไฟล์โน้ต .md ลง Workbench ระบบจะซ่อนไฟล์ภาพต้นฉบับจาก AI Context ให้ทันที (ไม่ลบไฟล์ภาพ) เพื่อให้ทุกเทิร์นถัดไปทีม AI อ่านข้อความจาก .md ได้เร็ว ประหยัด และไม่ติด Error ภาพอีก',
+      'ปุ่มกู้คืนอัตโนมัติเมื่อโมเดลอ่านภาพไม่สำเร็จ (ChatPane.tsx): หาก AI หรือ CLI ตอบ error 400 INVALID_ARGUMENT, โมเดลไม่รองรับภาพ, หรือตอบว่าเห็นแค่ชื่อไฟล์/Metadata จะมีแถบปุ่ม "เปลี่ยนเป็นการสแกน OCR → .md" และ "AI Vision ทยอยสรุปทีละชุด" ขึ้นใต้ข้อความทันที พร้อมตัวเลือกให้ทีมตอบคำถามเดิมใหม่หลังบันทึก .md อัตโนมัติ',
+    ],
+    testChecklist: [
+      {
+        id: 'qa-3106-ocr-studio',
+        where: 'ห้องแชท -> ปุ่ม + (เครื่องมือ) -> สแกน OCR / สรุปภาพเป็นโน้ต .md (หรือหน้า Workbench ตอนเปิดดูภาพ)',
+        howToTest:
+          'ลองเลือกภาพสกรีนช็อตในแชท แล้วกดสแกนด้วยโหมด "สแกน OCR ในเครื่อง (ไทย+อังกฤษ)" หรือ "AI Vision สรุปภาพ (ทีละ 3 รูป)" จากนั้นกดบันทึก .md และเช็กว่าไฟล์ภาพต้นฉบับถูกซ่อนจาก AI Context อัตโนมัติในขณะที่ไฟล์ .md ถูกเปิดใช้งานแทน',
+        action: 'workbench',
+        actionLabel: 'เปิดหน้าไฟล์',
+      },
+      {
+        id: 'qa-3106-bridge-magic-bytes',
+        where: 'Termux -> cd studio-bridge && git pull && node scripts/local-bridge.mjs',
+        howToTest:
+          'อัปเดต local-bridge.mjs แล้วลองส่งสกรีนช็อต สังเกตหน้าจอ Termux จะขึ้น log ชนิดไฟล์จริง (เช่น "media #1: 01_Screenshot_...jpg (142KB, image/jpeg)") และไม่ติด Error 400 นามสกุลไม่ตรงไบต์อีก',
+        action: 'api',
+        actionLabel: 'ตั้งค่า API / Bridge',
+      },
+    ],
+  },
   {
     version: 'v3.10.5',
     phaseNumber: 13,

@@ -67,6 +67,7 @@ import {
   Gamepad2,
   Download,
   Image as ImageIcon,
+  ScanText,
 } from 'lucide-react';
 import {
   AgentMember,
@@ -131,6 +132,7 @@ import {
   isLegacyCorruptedBinaryFile,
   isPdfProjectFile,
 } from '../utils/binaryFileProcessor';
+import { isMediaVisionFailureText } from '../utils/imageOcrEngine';
 
 interface ChatPaneProps {
   team: TeamPreset;
@@ -204,6 +206,11 @@ interface ChatPaneProps {
   onToggleMemberMute: (memberId: string) => void;
   onUploadProjectFile: (file: File, source?: 'upload' | 'paste' | 'drop') => void;
   onOpenFile: (filename: string, openDiff?: boolean, fileId?: string) => void;
+  onOpenImageToNotes?: (options?: {
+    mode?: 'local-ocr' | 'vision-ai';
+    triggerReason?: string;
+    retryMessageId?: string;
+  }) => void;
   onSaveCodeBlockToFile: (code: string, lang: string) => void;
   onPickElementToChat?: (snippet: SelectionSnippet, instruction?: string) => void;
   onDeleteMessage: (messageId: string) => void;
@@ -746,6 +753,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onToggleMemberMute,
   onUploadProjectFile,
   onOpenFile,
+  onOpenImageToNotes,
   onSaveCodeBlockToFile,
   onPickElementToChat,
   onDeleteMessage,
@@ -1889,6 +1897,60 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </div>
             )}
 
+            {/* Smart Media/Vision Failure Recovery Banner (Switch to Local OCR or Batched Vision -> .md) */}
+            {!isLiveStream &&
+              onOpenImageToNotes &&
+              isMediaVisionFailureText(msg.content) &&
+              existingFiles.some((f) => isBinaryImageProjectFile(f)) && (
+                <div className="mt-3 rounded-xl border border-emerald-500/40 bg-emerald-950/35 px-3 py-2.5 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <ScanText className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-emerald-200">
+                        โมเดลอ่านภาพไม่สำเร็จหรือไม่รองรับภาพโดยตรง
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed mt-0.5">
+                        แปลงภาพทั้งชุด ({existingFiles.filter((f) => isBinaryImageProjectFile(f)).length} ภาพ) เป็นไฟล์โน้ต <span className="font-mono text-emerald-300">.md</span> ครั้งเดียวแล้วซ่อนไฟล์ภาพจาก AI อัตโนมัติ เพื่อให้ทีมอ่านข้อความได้ 100% ทุกโมเดล
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() =>
+                        onOpenImageToNotes({
+                          mode: 'local-ocr',
+                          triggerReason:
+                            'ตรวจพบว่าโมเดลหรือ CLI ไม่สามารถอ่านไฟล์ภาพได้โดยตรง — ใช้โหมดสแกน OCR ในเครื่อง (ไทย+อังกฤษ) แปลงภาพเป็นไฟล์ .md แล้วส่งให้ทีมตอบใหม่ได้ทันที',
+                          retryMessageId: msg.id,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 px-3 py-1.5 text-[11.5px] font-semibold text-white transition-colors"
+                    >
+                      <ScanText className="h-3.5 w-3.5" />
+                      <span>เปลี่ยนเป็นการสแกน OCR → .md</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() =>
+                        onOpenImageToNotes({
+                          mode: 'vision-ai',
+                          triggerReason:
+                            'ให้ AI Vision ทยอยสรุปภาพทีละ 2–3 รูปเป็นไฟล์ .md เดียวแทนการส่งทั้งหมดพร้อมกันในรอบเดียว',
+                          retryMessageId: msg.id,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/15 hover:bg-indigo-500/25 disabled:opacity-45 px-2.5 py-1.5 text-[11px] font-medium text-indigo-200 transition-colors"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>AI Vision ทยอยสรุปทีละชุด</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
             {/* Truncated Output Detection & 1-Click In-Place Seamless Continue */}
             {!isLiveStream && msg.metrics?.truncated && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2">
@@ -2267,6 +2329,25 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <FileDown className="h-3.5 w-3.5 text-rose-400 shrink-0" />
             <span className="truncate font-medium">สร้างไฟล์ PDF</span>
           </button>
+
+          {onOpenImageToNotes && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowZenToolsMenu(false);
+                onOpenImageToNotes({ mode: 'vision-ai' });
+              }}
+              className="col-span-2 flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0B1120] px-3 py-2 text-left text-emerald-200 hover:border-emerald-500/45 hover:bg-slate-800/70 transition-colors"
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <ScanText className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate font-medium">สแกน OCR / สรุปภาพเป็นโน้ต .md</span>
+              </span>
+              <span className="rounded-md bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300 shrink-0">
+                {existingFiles.filter((f) => isBinaryImageProjectFile(f)).length} ภาพ
+              </span>
+            </button>
+          )}
 
           {(Boolean(activeSession.compactedMemory) || messages.length >= 12) && (
             <button

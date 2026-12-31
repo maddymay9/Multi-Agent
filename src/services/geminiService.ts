@@ -1680,20 +1680,35 @@ function stripInspectTags(text: string): string {
     .trim();
 }
 
-function extractMultimodalAttachments(files: ProjectFile[]): MultimodalAttachment[] {
+function detectRealMimeFromBase64(cleanB64: string): string | null {
+  if (cleanB64.length < 44) return null;
+  if (cleanB64.startsWith('iVBORw0KGgo')) return 'image/png';
+  if (cleanB64.startsWith('/9j/')) return 'image/jpeg';
+  if (cleanB64.startsWith('R0lGOD')) return 'image/gif';
+  if (cleanB64.startsWith('UklGR')) return 'image/webp';
+  if (cleanB64.startsWith('Qk')) return 'image/bmp';
+  if (cleanB64.startsWith('JVBERi0')) return 'application/pdf';
+  return null;
+}
+
+export function extractMultimodalAttachments(files: ProjectFile[]): MultimodalAttachment[] {
   const out: MultimodalAttachment[] = [];
   let totalChars = 0;
   const maxAttachments = 16;
   const maxTotalBase64Chars = 28 * 1024 * 1024;
   for (const f of files) {
     if (out.length >= maxAttachments) break;
-    if (!f.binaryDataUrl || !f.mimeType) continue;
-    const mime = f.mimeType.toLowerCase();
+    if (!f.binaryDataUrl) continue;
+    const dataPrefixMatch = f.binaryDataUrl.match(/^data:([^;]+);base64,/i);
+    const dataUriMime = dataPrefixMatch ? dataPrefixMatch[1].trim().toLowerCase() : '';
+    const commaIdx = f.binaryDataUrl.indexOf(',');
+    const rawBase64 = commaIdx >= 0 ? f.binaryDataUrl.slice(commaIdx + 1) : f.binaryDataUrl;
+    const base64Data = rawBase64.replace(/\s+/g, '');
+    if (base64Data.length < 44) continue;
+    const detectedMime = detectRealMimeFromBase64(base64Data);
+    const mime = (detectedMime || dataUriMime || f.mimeType || '').toLowerCase();
     if (!mime.startsWith('image/') && mime !== 'application/pdf') continue;
     if (mime === 'image/svg+xml') continue;
-    const commaIdx = f.binaryDataUrl.indexOf(',');
-    const base64Data = commaIdx >= 0 ? f.binaryDataUrl.slice(commaIdx + 1) : f.binaryDataUrl;
-    if (!base64Data) continue;
     if (totalChars + base64Data.length > maxTotalBase64Chars) continue;
     totalChars += base64Data.length;
     out.push({
@@ -3011,5 +3026,85 @@ export async function runPlaytestTurn(params: {
     usedDirect: result.metrics.usedDirectStream,
   };
 }
+
+export type VisionNoteStyle = 'detailed' | 'summary';
+
+export async function runVisionImageBatchToNotes(params: {
+  provider: BackendProvider;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  presetName?: string;
+  sessionId?: string;
+  teamId?: string;
+  fallbackPreset?: ApiPreset;
+  directBrowserStream?: boolean;
+  reasoningEffort?: ReasoningEffort;
+  files: ProjectFile[];
+  startIndex: number;
+  totalCount: number;
+  style: VisionNoteStyle;
+  extraInstruction?: string;
+  signal?: AbortSignal;
+  onDelta?: (textSoFar: string) => void;
+  onUsageRecord?: (record: ApiUsageRecord) => void;
+}): Promise<{ text: string }> {
+  const cleanModel = params.model.replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
+  const attachments = extractMultimodalAttachments(params.files);
+  if (attachments.length === 0) {
+    throw new Error('ไม่พบข้อมูลภาพที่ถูกต้องสำหรับส่งให้ AI Vision');
+  }
+
+  const fileList = attachments
+    .map((att, idx) => `${params.startIndex + idx + 1}. ${att.filename}`)
+    .join('\n');
+
+  const styleGuide =
+    params.style === 'detailed'
+      ? `ถอดข้อความทั้งหมดที่ปรากฏในแต่ละภาพให้ครบถ้วนแม่นยำ (ทั้งภาษาไทยและอังกฤษ ตัวเลข ชื่อ Handle ตัวละคร กฎ หรือค่าต่างๆ ห้ามตัดทอนหรือมโนเอง) พร้อมระบุรายละเอียดบริบท/UI ที่สำคัญแบบสั้นกระชับ`
+      : `สรุปประเด็นสำคัญ ข้อมูลหลัก ตัวละคร/โปรไฟล์ UI Layout และข้อความเด่นจากแต่ละภาพอย่างเป็นระเบียบ อ่านง่าย ครบถ้วนพร้อมนำไปอ้างอิงต่อได้ทันที`;
+
+  const promptText = [
+    `แปลงไฟล์ภาพแนบชุดนี้ (${attachments.length} ภาพ จากทั้งหมด ${params.totalCount} ภาพ) เป็นโน้ต Markdown สำหรับเก็บอ้างอิงระยะยาว:`,
+    fileList,
+    `แนวทางการสรุป: ${styleGuide}`,
+    params.extraInstruction?.trim()
+      ? `คำสั่งเพิ่มเติมจากผู้ใช้: ${params.extraInstruction.trim()}`
+      : '',
+    `รูปแบบคำตอบที่ต้องการ:
+- แยกหัวข้อระดับ \`## ภาพที่ N: <ชื่อไฟล์>\` เรียงตามลำดับทุกภาพ
+- ห้ามใส่ XML tag (<message>, <file_write> ฯลฯ) และห้ามพิมพ์บทนำ/บทสรุปฟุ่มเฟือย ให้ส่งเนื้อหา Markdown ของภาพแต่ละภาพโดยตรง
+- หากภาพใดมืดสนิทหรืออ่านข้อความไม่ได้ ให้ระบุชัดเจนว่า "[ภาพมืด/ไม่พบข้อความที่อ่านได้]" ห้ามเดาเอง`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const result = await fetchSseWithFallback({
+    provider: params.provider,
+    baseUrl: params.baseUrl,
+    apiKey: params.apiKey,
+    model: cleanModel,
+    presetName: params.presetName || 'Image-to-Notes',
+    sessionId: params.sessionId,
+    teamId: params.teamId,
+    fallbackPreset: params.fallbackPreset,
+    temperature: 0.2,
+    directBrowserStream: params.directBrowserStream,
+    reasoningEffort: params.reasoningEffort,
+    enableGoogleSearch: false,
+    systemInstruction:
+      'You are a precise bilingual (Thai + English) OCR & Visual Transcription Specialist. Transcribe and summarize attached screenshots accurately into clean Markdown notes without hallucinating unseen details.',
+    promptText,
+    attachments,
+    signal: params.signal,
+    onRawText: (fullText) => {
+      params.onDelta?.(fullText);
+    },
+    onUsageRecord: params.onUsageRecord,
+  });
+
+  return { text: result.text.trim() };
+}
+
 
 

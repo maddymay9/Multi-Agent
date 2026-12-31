@@ -119,8 +119,9 @@ import { HomeHubView, HomeStarterTemplateId } from './components/HomeHubView';
 import { SillyTavernCardModal } from './components/SillyTavernCardModal';
 import { RegexTesterModal } from './components/RegexTesterModal';
 import { GitHubStudioModal } from './components/GitHubStudioModal';
+import { ImageToNotesModal, ImageNotesEngineMode } from './components/ImageToNotesModal';
 import { GitHubPulledFile } from './utils/githubClient';
-import { processUploadedFile } from './utils/binaryFileProcessor';
+import { isBinaryImageProjectFile, processUploadedFile } from './utils/binaryFileProcessor';
 import { OfflineIndicator, PWAUpdateToast } from './components/PWAInstallButton';
 import {
   acquireGenerationWakeLock,
@@ -293,6 +294,13 @@ export default function App() {
   const [isCardStudioOpen, setIsCardStudioOpen] = useState(false);
   const [isRegexTesterOpen, setIsRegexTesterOpen] = useState(false);
   const [isGitHubStudioOpen, setIsGitHubStudioOpen] = useState(false);
+  const [imageNotesModal, setImageNotesModal] = useState<{
+    open: boolean;
+    mode: ImageNotesEngineMode;
+    triggerReason?: string | null;
+    retryMessageId?: string | null;
+  }>({ open: false, mode: 'vision-ai', triggerReason: null, retryMessageId: null });
+  const [pendingOcrRetryMsgId, setPendingOcrRetryMsgId] = useState<string | null>(null);
 
   // Modals
   const [isApiModalOpen, setIsApiModalOpen] = useState(false);
@@ -1932,6 +1940,140 @@ btn.addEventListener('click', () => {
     }));
     setWorkbenchViewMode('code');
   };
+
+  const handleOpenImageToNotes = (options?: {
+    mode?: ImageNotesEngineMode;
+    triggerReason?: string;
+    retryMessageId?: string;
+  }) => {
+    setImageNotesModal({
+      open: true,
+      mode: options?.mode || 'vision-ai',
+      triggerReason: options?.triggerReason || null,
+      retryMessageId: options?.retryMessageId || null,
+    });
+  };
+
+  const handleSaveImageNoteFile = (payload: {
+    filename: string;
+    content: string;
+    hideSourceImageIds: string[];
+    retryAfterSave?: boolean;
+  }) => {
+    const clean = payload.filename.trim();
+    if (!clean) return;
+    const now = Date.now();
+    const targetSessionId = activeSession.id;
+    const key = normalizeFileKey(clean);
+    const hideSet = new Set(payload.hideSourceImageIds);
+
+    updateWorkspace(activeTeam.id, (ws) => {
+      const existing = ws.files.find(
+        (f) =>
+          normalizeFileKey(f.filename) === key &&
+          (!f.sessionId || f.sessionId === targetSessionId)
+      );
+
+      let noteFileId: string;
+      let nextFiles: ProjectFile[];
+
+      if (existing) {
+        noteFileId = existing.id;
+        const nextVer = (existing.versions[existing.versions.length - 1]?.version || 1) + 1;
+        nextFiles = ws.files.map((f) =>
+          f.id !== existing.id
+            ? f
+            : {
+                ...f,
+                content: payload.content,
+                updatedAt: now,
+                versions: [
+                  ...f.versions,
+                  {
+                    version: nextVer,
+                    content: payload.content,
+                    timestamp: now,
+                    summary: 'อัปเดตโน้ตจากภาพ (OCR / Vision)',
+                    author: 'Image-to-Notes',
+                  },
+                ],
+              }
+        );
+      } else {
+        noteFileId = `file-${now}-${Math.random().toString(36).slice(2, 6)}`;
+        const newFile: ProjectFile = {
+          id: noteFileId,
+          filename: clean,
+          content: payload.content,
+          updatedAt: now,
+          sessionId: targetSessionId,
+          versions: [
+            {
+              version: 1,
+              content: payload.content,
+              timestamp: now,
+              summary: 'สร้างโน้ตจากภาพ (OCR / Vision)',
+              author: 'Image-to-Notes',
+            },
+          ],
+        };
+        nextFiles = [...ws.files, newFile];
+      }
+
+      const visibleIdsAfter = nextFiles
+        .filter((f) => !f.sessionId || f.sessionId === targetSessionId)
+        .map((f) => f.id);
+
+      const nextSessions = ws.sessions.map((s) => {
+        if (s.id !== targetSessionId) return s;
+        const baseContextIds = Array.isArray(s.contextFileIds)
+          ? s.contextFileIds
+          : visibleIdsAfter;
+        const filtered = baseContextIds.filter((id) => !hideSet.has(id));
+        const finalContextIds = filtered.includes(noteFileId)
+          ? filtered
+          : [...filtered, noteFileId];
+        return {
+          ...s,
+          activeFileId: noteFileId,
+          contextFileIds: finalContextIds,
+        };
+      });
+
+      return {
+        ...ws,
+        files: nextFiles,
+        activeFileId: noteFileId,
+        sessions: nextSessions,
+      };
+    });
+
+    setWorkbenchViewMode('preview');
+    setReparseToast({
+      message:
+        hideSet.size > 0
+          ? `บันทึก ${clean} และซ่อนภาพต้นฉบับ ${hideSet.size} ภาพจาก AI Context แล้ว`
+          : `บันทึกไฟล์โน้ต ${clean} ลง Workbench แล้ว`,
+    });
+
+    if (payload.retryAfterSave) {
+      const targetMsgId =
+        imageNotesModal.retryMessageId ||
+        [...activeSession.messages].reverse().find((m) => m.senderType === 'user')?.id ||
+        null;
+      if (targetMsgId) {
+        setPendingOcrRetryMsgId(targetMsgId);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingOcrRetryMsgId) return;
+    const msgId = pendingOcrRetryMsgId;
+    setPendingOcrRetryMsgId(null);
+    handleRegenerateFromMessage(msgId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingOcrRetryMsgId]);
 
   const handleSaveCodeBlockToFile = (code: string, lang: string) => {
     const ext = guessExtensionFromLang(lang);
@@ -4448,6 +4590,7 @@ btn.addEventListener('click', () => {
       onToggleMemberMute={handleToggleMemberMute}
       onUploadProjectFile={(file, source) => handleUploadFile(file, true, defaultFileScope, source || 'upload')}
       onOpenFile={handleOpenFileByName}
+      onOpenImageToNotes={handleOpenImageToNotes}
       onSaveCodeBlockToFile={handleSaveCodeBlockToFile}
       onPickElementToChat={handleSendSelectionToChat}
       onDeleteMessage={handleDeleteMessage}
@@ -4515,6 +4658,7 @@ btn.addEventListener('click', () => {
       onOpenRegexTester={() => setIsRegexTesterOpen(true)}
       onOpenCardStudio={() => setIsCardStudioOpen(true)}
       onOpenGitHubStudio={() => setIsGitHubStudioOpen(true)}
+      onOpenImageToNotes={(mode = 'vision-ai') => handleOpenImageToNotes({ mode })}
     />
   );
 
@@ -5029,6 +5173,37 @@ btn.addEventListener('click', () => {
           executeTeamTurn({ userText: promptText });
         }}
         onClose={() => setIsGitHubStudioOpen(false)}
+      />
+
+      <ImageToNotesModal
+        isOpen={imageNotesModal.open}
+        initialMode={imageNotesModal.mode}
+        triggerReason={imageNotesModal.triggerReason}
+        imageFiles={sessionVisibleFiles.filter((f) => isBinaryImageProjectFile(f))}
+        activeContextIds={activeSessionContextFileIds}
+        apiConfig={{
+          provider: apiSettings.provider,
+          baseUrl: apiSettings.baseUrl,
+          apiKey: apiSettings.apiKey,
+          model: apiSettings.selectedModel,
+          presetName: activeApiPreset?.name || 'Primary',
+          fallbackPreset: fallbackApiPreset,
+          directBrowserStream: apiSettings.directBrowserStream,
+          reasoningEffort: apiSettings.reasoningEffort,
+        }}
+        sessionId={activeSession.id}
+        teamId={activeTeam.id}
+        canRetryLastPrompt={activeSession.messages.some((m) => m.senderType === 'user')}
+        onUsageRecord={handleRecordUsage}
+        onSaveNoteFile={handleSaveImageNoteFile}
+        onClose={() =>
+          setImageNotesModal((prev) => ({
+            ...prev,
+            open: false,
+            triggerReason: null,
+            retryMessageId: null,
+          }))
+        }
       />
 
       <HandbookModal

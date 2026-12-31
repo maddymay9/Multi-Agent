@@ -44,6 +44,7 @@ import {
   LayoutGrid,
   BookOpen,
   FolderGit2,
+  ScanText,
 } from 'lucide-react';
 import { FileAiReadMode, ProjectFile, SelectionSnippet, WorkbenchViewMode } from '../types';
 import { applySelectedHunks, computeDiffHunks } from '../utils/diff';
@@ -118,6 +119,7 @@ interface ArtifactWorkbenchProps {
   onOpenRegexTester?: () => void;
   onOpenCardStudio?: () => void;
   onOpenGitHubStudio?: () => void;
+  onOpenImageToNotes?: (mode?: 'local-ocr' | 'vision-ai') => void;
 }
 
 function getFileIcon(filename: string) {
@@ -205,6 +207,7 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
   onOpenRegexTester,
   onOpenCardStudio,
   onOpenGitHubStudio,
+  onOpenImageToNotes,
 }) => {
   const [scopeFilter, setScopeFilter] = useState<'all' | 'chat' | 'shared'>('all');
   const [createScope, setCreateScope] = useState<FileScopeTarget>(defaultFileScope);
@@ -1211,6 +1214,20 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
                     </button>
                   )}
 
+                  {onOpenImageToNotes && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFileActionsMenu(false);
+                        onOpenImageToNotes('vision-ai');
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-emerald-200 hover:bg-slate-800/70 transition-colors"
+                    >
+                      <ScanText className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>สแกน OCR / สรุปภาพเป็นโน้ต .md</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
@@ -2009,11 +2026,38 @@ export const ArtifactWorkbench: React.FC<ArtifactWorkbenchProps> = ({
             </div>
           ) : viewMode === 'code' ? (
             isBinaryImageFile || isLegacyBinaryFile ? (
-              <BinaryMediaPreview
-                file={activeFile}
-                onRequestReupload={() => uploadInputRef.current?.click()}
-                onSendSelectionToChat={onSendSelectionToChat}
-              />
+              <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+                {isBinaryImageFile && onOpenImageToNotes && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/25 bg-emerald-950/20 px-3.5 py-2 text-xs shrink-0">
+                    <span className="text-emerald-200/90 text-[11.5px]">
+                      แปลงสกรีนช็อตเป็นโน้ต .md เก็บอ้างอิงระยะยาว (ไม่ต้องส่งภาพซ้ำทุกเทิร์น)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenImageToNotes('local-ocr')}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-100 hover:bg-emerald-500/30 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <ScanText className="h-3 w-3" />
+                        <span>สแกน OCR ในเครื่อง</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenImageToNotes('vision-ai')}
+                        className="inline-flex items-center gap-1 rounded-md border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[11px] font-medium text-indigo-100 hover:bg-indigo-500/30 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <FileText className="h-3 w-3" />
+                        <span>AI Vision สรุปเป็น .md</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <BinaryMediaPreview
+                  file={activeFile}
+                  onRequestReupload={() => uploadInputRef.current?.click()}
+                  onSendSelectionToChat={onSendSelectionToChat}
+                />
+              </div>
             ) : (
               <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
                 {isPdfFile && (

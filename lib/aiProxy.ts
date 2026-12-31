@@ -32,6 +32,17 @@ const ALLOWED_ATTACHMENT_MIMES = new Set([
   'application/pdf',
 ]);
 
+function detectRealMimeFromBase64(cleanB64: string): string | null {
+  if (cleanB64.length < 44) return null;
+  if (cleanB64.startsWith('iVBORw0KGgo')) return 'image/png';
+  if (cleanB64.startsWith('/9j/')) return 'image/jpeg';
+  if (cleanB64.startsWith('R0lGOD')) return 'image/gif';
+  if (cleanB64.startsWith('UklGR')) return 'image/webp';
+  if (cleanB64.startsWith('Qk')) return 'image/bmp';
+  if (cleanB64.startsWith('JVBERi0')) return 'application/pdf';
+  return null;
+}
+
 export function sanitizeAttachments(raw: unknown): ProxyMultimodalAttachment[] {
   if (!Array.isArray(raw)) return [];
   const out: ProxyMultimodalAttachment[] = [];
@@ -41,11 +52,14 @@ export function sanitizeAttachments(raw: unknown): ProxyMultimodalAttachment[] {
     if (out.length >= 16) break;
     if (!item || typeof item !== 'object') continue;
     const rec = item as { filename?: unknown; mimeType?: unknown; base64Data?: unknown };
-    const mimeType = typeof rec.mimeType === 'string' ? rec.mimeType.trim().toLowerCase() : '';
-    const base64Data = typeof rec.base64Data === 'string' ? rec.base64Data.trim() : '';
+    const declaredMime = typeof rec.mimeType === 'string' ? rec.mimeType.trim().toLowerCase() : '';
+    const base64Data =
+      typeof rec.base64Data === 'string' ? rec.base64Data.replace(/\s+/g, '') : '';
     const filename =
       typeof rec.filename === 'string' && rec.filename.trim() ? rec.filename.trim() : 'attachment';
-    if (!ALLOWED_ATTACHMENT_MIMES.has(mimeType) || !base64Data) continue;
+    const detectedMime = detectRealMimeFromBase64(base64Data);
+    const mimeType = detectedMime || declaredMime;
+    if (!ALLOWED_ATTACHMENT_MIMES.has(mimeType) || base64Data.length < 44) continue;
     if (totalChars + base64Data.length > maxTotalBase64Chars) continue;
     totalChars += base64Data.length;
     out.push({ filename, mimeType, base64Data });

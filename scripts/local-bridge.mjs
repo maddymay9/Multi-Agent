@@ -412,17 +412,65 @@ const MIME_TO_EXT = {
   'application/pdf': 'pdf',
 };
 
-function sanitizeMediaFilename(rawName, index, ext) {
-  const base = String(rawName || '')
+function detectMediaFromBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 32) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { mime: 'image/png', ext: 'png' };
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: 'jpg' };
+  }
+  // GIF: GIF87a / GIF89a
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return { mime: 'image/gif', ext: 'gif' };
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return { mime: 'image/webp', ext: 'webp' };
+  }
+  // BMP: 42 4D
+  if (buf[0] === 0x42 && buf[1] === 0x4d) {
+    return { mime: 'image/bmp', ext: 'bmp' };
+  }
+  // PDF: %PDF-
+  if (buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46 && buf[4] === 0x2d) {
+    return { mime: 'application/pdf', ext: 'pdf' };
+  }
+  return null;
+}
+
+function sanitizeMediaFilename(rawName, index, forcedExt) {
+  const leaf = String(rawName || '')
     .split('/')
     .pop()
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/\.[a-z0-9]{2,5}$/i, '');
+  const base = leaf
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
     .replace(/_+/g, '_')
-    .slice(0, 64);
-  if (base && /\.[a-z0-9]{2,5}$/i.test(base)) {
-    return `${String(index).padStart(2, '0')}_${base}`;
-  }
-  return `${String(index).padStart(2, '0')}_${base || 'image'}.${ext}`;
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 52);
+  // Always enforce extension matching real binary magic bytes so CLI/Gemini never rejects MIME mismatch
+  return `${String(index).padStart(2, '0')}_${base || 'image'}.${forcedExt}`;
 }
 
 function extractMessagesAndMedia(messages) {
@@ -464,15 +512,33 @@ function extractMessagesAndMedia(messages) {
         const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url || '';
         const dataMatch = String(url).match(/^data:([^;]+);base64,([\s\S]+)$/);
         if (dataMatch) {
-          const mime = dataMatch[1].trim().toLowerCase();
-          const b64 = dataMatch[2].trim();
-          const ext = MIME_TO_EXT[mime] || 'png';
+          const declaredMime = dataMatch[1].trim().toLowerCase();
+          const cleanB64 = dataMatch[2].replace(/\s+/g, '');
           try {
+            const buf = Buffer.from(cleanB64, 'base64');
+            const detected = detectMediaFromBuffer(buf);
+            if (!detected) {
+              console.warn(
+                `[Bridge] Skipping invalid/empty media "${lastFilenameHint || 'image'}" (${buf.length} bytes, declared=${declaredMime})`
+              );
+              lastFilenameHint = '';
+              continue;
+            }
+            const ext = detected.ext || MIME_TO_EXT[declaredMime] || 'jpg';
             const dir = ensureMediaDir();
             const safeName = sanitizeMediaFilename(lastFilenameHint, mediaPaths.length + 1, ext);
             const fullPath = path.join(dir, safeName);
-            fs.writeFileSync(fullPath, Buffer.from(b64, 'base64'));
-            mediaPaths.push({ path: fullPath, label: lastFilenameHint || safeName });
+            fs.writeFileSync(fullPath, buf);
+            const kb = Math.max(1, Math.round(buf.length / 1024));
+            console.log(
+              `[Bridge]   media #${mediaPaths.length + 1}: ${safeName} (${kb}KB, ${detected.mime}${declaredMime !== detected.mime ? ` [fixed from ${declaredMime}]` : ''})`
+            );
+            mediaPaths.push({
+              path: fullPath,
+              label: lastFilenameHint || safeName,
+              mime: detected.mime,
+              bytes: buf.length,
+            });
             lastFilenameHint = '';
           } catch (err) {
             console.warn('[Bridge] Failed to materialize attached image:', err?.message || err);
@@ -487,7 +553,10 @@ function extractMessagesAndMedia(messages) {
   let prompt = sections.join('\n\n---\n\n');
   if (mediaPaths.length > 0) {
     const listText = mediaPaths
-      .map((item, idx) => `${idx + 1}. "${item.path}" (ชื่อไฟล์ต้นฉบับ: ${item.label})`)
+      .map(
+        (item, idx) =>
+          `${idx + 1}. "${item.path}" (ชื่อไฟล์ต้นฉบับ: ${item.label}, ชนิดจริง: ${item.mime}, ขนาด: ${Math.max(1, Math.round(item.bytes / 1024))}KB)`
+      )
       .join('\n');
     prompt += `\n\n=== ATTACHED IMAGES SAVED ON LOCAL DISK (${mediaPaths.length} IMAGE${mediaPaths.length > 1 ? 'S' : ''}) ===\nผู้ใช้แนบไฟล์ภาพจริงมาด้วยในรอบนี้ ระบบบันทึกลงดิสก์ชั่วคราวให้แล้วที่พาธด้านล่าง:\n${listText}\nคำสั่งสำคัญมาก: ให้ใช้เครื่องมืออ่านไฟล์/ดูภาพของคุณเปิดดูไฟล์ภาพทุกไฟล์ตามพาธด้านบนก่อนตอบคำถาม ห้ามสรุปว่าเห็นแค่ Metadata โดยยังไม่ได้เปิดดูภาพเหล่านี้เด็ดขาด\n=== END ATTACHED IMAGES ===`;
   }
@@ -521,6 +590,8 @@ const server = http.createServer((req, res) => {
     res.end(
       JSON.stringify({
         ok: true,
+        bridgeVersion: '3.10.6',
+        vision: true,
         clis: summarizeDetected(clis),
         agyFlags: clis.agy ? probeAgyFlags(clis.agy) : null,
       })
